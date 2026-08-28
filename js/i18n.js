@@ -132,7 +132,7 @@ const I18N_DICTIONARY = {
     prefTheme: "HUD Visual Theme",
     themeDefault: "Cyber Cyan (Default)",
     themeMatrix: "Matrix Emerald",
-    themeAmber: "Amber Terminal",
+    themeAmber: "Terminale Ambra",
     themeCrimson: "Crimson Protocol",
     prefSound: "Audio Feedback Beeps",
     prefVolume: "Beep Volume (%)",
@@ -322,11 +322,13 @@ class I18nManager {
 
   init() {
     try {
-      const stored = localStorage.getItem('airgap_lang');
-      if (stored && (stored === 'en' || stored === 'it')) {
-        this.currentLang = stored;
-      } else {
-        this.currentLang = 'en'; // Default first-visit language is English
+      if (typeof localStorage !== 'undefined') {
+        const stored = localStorage.getItem('airgap_lang');
+        if (stored && (stored === 'en' || stored === 'it')) {
+          this.currentLang = stored;
+        } else {
+          this.currentLang = 'en'; // Default first-visit language is English
+        }
       }
     } catch (e) {
       this.currentLang = 'en';
@@ -338,7 +340,9 @@ class I18nManager {
     if (lang !== 'en' && lang !== 'it') return;
     this.currentLang = lang;
     try {
-      localStorage.setItem('airgap_lang', lang);
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('airgap_lang', lang);
+      }
     } catch (e) {}
     this.applyTranslations();
     this.listeners.forEach(fn => {
@@ -355,8 +359,10 @@ class I18nManager {
     return text;
   }
 
-  applyTranslations(rootElement = document) {
-    const elements = rootElement.querySelectorAll('[data-i18n]');
+  applyTranslations(rootElement) {
+    if (typeof document === 'undefined' && !rootElement) return;
+    const root = rootElement || document;
+    const elements = root.querySelectorAll('[data-i18n]');
     elements.forEach(el => {
       const key = el.getAttribute('data-i18n');
       if (key) {
@@ -368,7 +374,7 @@ class I18nManager {
       }
     });
 
-    const inputs = rootElement.querySelectorAll('[data-i18n-placeholder]');
+    const inputs = root.querySelectorAll('[data-i18n-placeholder]');
     inputs.forEach(el => {
       const key = el.getAttribute('data-i18n-placeholder');
       if (key) {
@@ -376,7 +382,7 @@ class I18nManager {
       }
     });
 
-    const titled = rootElement.querySelectorAll('[data-i18n-title]');
+    const titled = root.querySelectorAll('[data-i18n-title]');
     titled.forEach(el => {
       const key = el.getAttribute('data-i18n-title');
       if (key) {
@@ -384,7 +390,9 @@ class I18nManager {
       }
     });
 
-    document.documentElement.lang = this.currentLang;
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.lang = this.currentLang;
+    }
   }
 
   subscribe(listenerFn) {
