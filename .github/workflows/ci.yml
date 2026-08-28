@@ -34,3 +34,6 @@ jobs:
 
     - name: Run Standalone QR Matrix Generator Test Suite
       run: node tests/test-qr.js
+
+    - name: Run AirgapLogger Test Suite
+      run: node tests/test-logger.js
