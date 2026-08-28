@@ -321,11 +321,21 @@ class AirgapUtilities {
     });
   }
 
-  static formatBytes(bytes) {
-    if (bytes === 0) return '0 B';
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  static formatBytes(bytes, decimals = 2) {
+    if (bytes === 0 || bytes === '0') return '0 B';
+    const num = Number(bytes);
+    if (isNaN(num) || num < 0) return '0 B';
+    if (num < 1024) return `${num} B`;
+
+    const k = 1024;
+    const dm = decimals < 0 ? 0 : decimals;
+    const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB'];
+
+    const i = Math.floor(Math.log(num) / Math.log(k));
+    const unitIndex = Math.min(i, sizes.length - 1);
+    const value = num / Math.pow(k, unitIndex);
+
+    return `${value.toFixed(dm)} ${sizes[unitIndex]}`;
   }
 }
 
