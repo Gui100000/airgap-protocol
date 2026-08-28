@@ -168,6 +168,7 @@ cd airgap-protocol
 # 2. Run the verification test suites
 node tests/test-fountain.js
 node tests/test-qr.js
+node tests/test-utilities.js
 
 # 3. Serve locally (optional dual HTTP/HTTPS server)
 node server.js
