@@ -25,7 +25,11 @@
     return EXP_TABLE[LOG_TABLE[x] + LOG_TABLE[y]];
   }
 
+  const RS_POLY_CACHE = new Map();
+
   function rsGeneratorPoly(degree) {
+    const cached = RS_POLY_CACHE.get(degree);
+    if (cached) return cached;
     let poly = new Uint8Array([1]);
     for (let i = 0; i < degree; i++) {
       const next = new Uint8Array(poly.length + 1);
@@ -36,6 +40,7 @@
       }
       poly = next;
     }
+    RS_POLY_CACHE.set(degree, poly);
     return poly;
   }
 
