@@ -230,6 +230,92 @@ async function runTests() {
     console.log('❌ FAILED:', e.message);
   }
 
+
+  // TEST 8: File Manifest Serialization & Deserialization Coverage
+  process.stdout.write("• Testing: File Manifest (Serialize / Deserialize / Defaults / Edge Cases) ... ");
+  try {
+    // 8a. Happy path with all explicit parameters
+    const manifestInput = {
+      fileName: "document_2026.pdf",
+      fileSize: 1048576,
+      mimeType: "application/pdf",
+      sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      chunkSize: 512,
+      totalBlocksK: 2048,
+      isCompressed: true,
+      origSize: 2097152
+    };
+
+    const serialized = ProtocolEngine.serializeManifest(manifestInput);
+    assert(serialized instanceof Uint8Array, "Serialized output must be Uint8Array");
+
+    const jsonString = new TextDecoder().decode(serialized);
+    const rawObj = JSON.parse(jsonString);
+    assert(rawObj.n === "document_2026.pdf", "Key n mismatch");
+    assert(rawObj.s === 1048576, "Key s mismatch");
+    assert(rawObj.m === "application/pdf", "Key m mismatch");
+    assert(rawObj.h === "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "Key h mismatch");
+    assert(rawObj.c === 512, "Key c mismatch");
+    assert(rawObj.k === 2048, "Key k mismatch");
+    assert(rawObj.z === 1, "Key z mismatch for isCompressed=true");
+    assert(rawObj.o === 2097152, "Key o mismatch");
+
+    // Deserialization round-trip
+    const deserialized = ProtocolEngine.deserializeManifest(serialized);
+    assert(deserialized.fileName === manifestInput.fileName, "fileName roundtrip mismatch");
+    assert(deserialized.fileSize === manifestInput.fileSize, "fileSize roundtrip mismatch");
+    assert(deserialized.mimeType === manifestInput.mimeType, "mimeType roundtrip mismatch");
+    assert(deserialized.sha256 === manifestInput.sha256, "sha256 roundtrip mismatch");
+    assert(deserialized.chunkSize === manifestInput.chunkSize, "chunkSize roundtrip mismatch");
+    assert(deserialized.totalBlocksK === manifestInput.totalBlocksK, "totalBlocksK roundtrip mismatch");
+    assert(deserialized.isCompressed === true, "isCompressed roundtrip mismatch");
+    assert(deserialized.origSize === manifestInput.origSize, "origSize roundtrip mismatch");
+
+    // 8b. Default parameters
+    const defaultManifestInput = {
+      fileName: "test.txt",
+      fileSize: 100,
+      sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      chunkSize: 100,
+      totalBlocksK: 1
+    };
+
+    const defaultSerialized = ProtocolEngine.serializeManifest(defaultManifestInput);
+    const defaultDeserialized = ProtocolEngine.deserializeManifest(defaultSerialized);
+
+    assert(defaultDeserialized.mimeType === "application/octet-stream", "mimeType default fallback mismatch");
+    assert(defaultDeserialized.isCompressed === false, "isCompressed default fallback mismatch");
+    assert(defaultDeserialized.origSize === 100, "origSize default fallback to fileSize mismatch");
+
+    // 8c. Edge cases: unicode/special characters, 0-byte file size
+    const edgeManifestInput = {
+      fileName: "🚀_special-chars_&_symbols.bin",
+      fileSize: 0,
+      mimeType: "custom/x-test",
+      sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+      chunkSize: 0,
+      totalBlocksK: 0,
+      isCompressed: false,
+      origSize: 0
+    };
+
+    const edgeSerialized = ProtocolEngine.serializeManifest(edgeManifestInput);
+    const edgeDeserialized = ProtocolEngine.deserializeManifest(edgeSerialized);
+
+    assert(edgeDeserialized.fileName === "🚀_special-chars_&_symbols.bin", "Unicode fileName mismatch");
+    assert(edgeDeserialized.fileSize === 0, "0-byte fileSize mismatch");
+    assert(edgeDeserialized.mimeType === "custom/x-test", "Custom mimeType mismatch");
+
+    // Invalid payload deserialization fallback
+    const invalidDeserialized = ProtocolEngine.deserializeManifest(new Uint8Array([0xFF, 0xFF, 0xFF]));
+    assert(invalidDeserialized === null, "Invalid binary payload should deserialize to null");
+
+    console.log("✅ PASSED");
+    passedTests++;
+  } catch (e) {
+    console.log("❌ FAILED:", e.message);
+  }
+
   console.log('\n====================================================');
   console.log(`📊 TEST RESULTS: ${passedTests} Passed, ${failedTests} Failed`);
   console.log('====================================================\n');
