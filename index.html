@@ -263,9 +263,40 @@
                 <span id="rxCompletionSha" class="meta-val">—</span>
               </div>
             </div>
-            <button id="rxBtnDownload" class="btn-primary btn-success">
-              DOWNLOAD RECONSTRUCTED FILE
-            </button>
+            <div id="rxTextPreviewSection" class="text-preview-section" style="display: none;">
+              <div class="text-preview-header">
+                <span id="rxTextPreviewLabel" class="text-preview-label">Text Preview (UTF-8)</span>
+              </div>
+              <pre
+                id="rxTextPreview"
+                class="text-preview-box"
+                tabindex="0"
+                aria-label="Reconstructed UTF-8 text preview"
+              ></pre>
+              <div id="rxTextTruncationNote" class="text-preview-note" style="display: none;"></div>
+            </div>
+            <div id="rxCompletionActions" class="completion-actions">
+              <button
+                id="rxBtnCopyText"
+                class="btn-primary btn-success completion-btn"
+                type="button"
+                style="display: none;"
+              >
+                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <span id="rxBtnCopyLabel">COPY TEXT</span>
+              </button>
+              <button id="rxBtnDownload" class="btn-primary btn-success completion-btn" type="button">
+                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <span id="rxBtnDownloadLabel">DOWNLOAD RECONSTRUCTED FILE</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

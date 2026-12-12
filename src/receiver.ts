@@ -1,4 +1,5 @@
 import { OpticalScanner } from './scanner.ts';
+import { copyTextToClipboard, decodeInlineTextPreview } from './text-preview.ts';
 import type {
   ActiveDecoderBackend,
   DecoderPreference,
@@ -38,11 +39,21 @@ export class ReceiverController {
   private completionMime: HTMLElement;
   private completionSize: HTMLElement;
   private completionSha: HTMLElement;
+  private textPreviewSection: HTMLElement;
+  private textPreviewLabel: HTMLElement;
+  private textPreview: HTMLElement;
+  private textTruncationNote: HTMLElement;
+  private completionActions: HTMLElement;
+  private btnCopyText: HTMLButtonElement;
+  private btnCopyLabel: HTMLElement;
   private btnDownload: HTMLButtonElement;
+  private btnDownloadLabel: HTMLElement;
 
   private scanner: OpticalScanner;
   private wasmRx: WasmReceiver | null = null;
   private reconstructed: ReconstructedFile | null = null;
+  private decodedText: string | null = null;
+  private copyFeedbackTimer: number | null = null;
   private lastDownloadUrl: string | null = null;
   private isCameraActive = false;
 
@@ -71,7 +82,15 @@ export class ReceiverController {
     this.completionMime = document.getElementById('rxCompletionMime') as HTMLElement;
     this.completionSize = document.getElementById('rxCompletionSize') as HTMLElement;
     this.completionSha = document.getElementById('rxCompletionSha') as HTMLElement;
+    this.textPreviewSection = document.getElementById('rxTextPreviewSection') as HTMLElement;
+    this.textPreviewLabel = document.getElementById('rxTextPreviewLabel') as HTMLElement;
+    this.textPreview = document.getElementById('rxTextPreview') as HTMLElement;
+    this.textTruncationNote = document.getElementById('rxTextTruncationNote') as HTMLElement;
+    this.completionActions = document.getElementById('rxCompletionActions') as HTMLElement;
+    this.btnCopyText = document.getElementById('rxBtnCopyText') as HTMLButtonElement;
+    this.btnCopyLabel = document.getElementById('rxBtnCopyLabel') as HTMLElement;
     this.btnDownload = document.getElementById('rxBtnDownload') as HTMLButtonElement;
+    this.btnDownloadLabel = document.getElementById('rxBtnDownloadLabel') as HTMLElement;
 
     this.scanner = new OpticalScanner(this.video, {
       onQrDecoded: (text, backend, durationMs) => {
@@ -137,6 +156,10 @@ export class ReceiverController {
         void this.processSnapshotFiles(Array.from(files));
       }
       this.snapshotInput.value = '';
+    });
+
+    this.btnCopyText.addEventListener('click', () => {
+      void this.copyDecodedText();
     });
 
     this.btnDownload.addEventListener('click', () => {
@@ -274,10 +297,72 @@ export class ReceiverController {
       this.completionMime.textContent = file.mimeType;
       this.completionSize.textContent = `${formatBytes(file.originalSize)} (${file.originalSize.toLocaleString()} B)`;
       this.completionSha.textContent = file.sha256;
+
+      this.renderInlineTextPreview(file);
       this.statusText.textContent =
         'File reconstructed bit-for-bit and SHA-256 integrity verified!';
     } catch (err) {
       this.statusText.textContent = `Reconstruction failed: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  private renderInlineTextPreview(file: ReconstructedFile): void {
+    this.resetTextPreviewUi();
+    const preview = decodeInlineTextPreview(file);
+    if (!preview) return;
+
+    this.decodedText = preview.fullText;
+    const lineUnit = preview.lineCount === 1 ? 'line' : 'lines';
+    this.textPreviewLabel.textContent = `Text Preview (UTF-8 · ${preview.lineCount.toLocaleString()} ${lineUnit})`;
+    this.textPreview.textContent = preview.displayText;
+    this.textPreviewSection.style.display = 'block';
+
+    if (preview.truncated) {
+      this.textTruncationNote.textContent = `Preview truncated to first 64 KB — COPY TEXT copies full payload (${formatBytes(preview.byteLength)}).`;
+      this.textTruncationNote.style.display = 'block';
+    }
+
+    this.completionActions.classList.add('has-text-preview');
+    this.btnCopyText.style.display = 'inline-flex';
+    this.btnDownload.className = 'btn-secondary completion-btn';
+    this.btnDownloadLabel.textContent = 'DOWNLOAD FILE';
+  }
+
+  private resetTextPreviewUi(): void {
+    this.decodedText = null;
+    if (this.copyFeedbackTimer !== null) {
+      window.clearTimeout(this.copyFeedbackTimer);
+      this.copyFeedbackTimer = null;
+    }
+    this.textPreviewSection.style.display = 'none';
+    this.textPreviewLabel.textContent = 'Text Preview (UTF-8)';
+    this.textPreview.textContent = '';
+    this.textTruncationNote.textContent = '';
+    this.textTruncationNote.style.display = 'none';
+    this.completionActions.classList.remove('has-text-preview');
+    this.btnCopyText.style.display = 'none';
+    this.btnCopyLabel.textContent = 'COPY TEXT';
+    this.btnDownload.className = 'btn-primary btn-success completion-btn';
+    this.btnDownloadLabel.textContent = 'DOWNLOAD RECONSTRUCTED FILE';
+  }
+
+  private async copyDecodedText(): Promise<void> {
+    if (this.decodedText === null) return;
+    const copied = await copyTextToClipboard(this.decodedText);
+    if (copied) {
+      this.btnCopyLabel.textContent = 'COPIED';
+      this.statusText.textContent = 'Copied decoded UTF-8 text to clipboard.';
+      if (this.copyFeedbackTimer !== null) {
+        window.clearTimeout(this.copyFeedbackTimer);
+      }
+      this.copyFeedbackTimer = window.setTimeout(() => {
+        this.btnCopyLabel.textContent = 'COPY TEXT';
+        this.copyFeedbackTimer = null;
+      }, 1500);
+    } else {
+      this.btnCopyLabel.textContent = 'COPY TEXT';
+      this.statusText.textContent =
+        'Clipboard access unavailable — select and copy the text manually from the preview.';
     }
   }
 
@@ -310,6 +395,7 @@ export class ReceiverController {
 
   private clearReconstructed(): void {
     this.reconstructed = null;
+    this.resetTextPreviewUi();
     this.completionCard.style.display = 'none';
     if (this.lastDownloadUrl) {
       URL.revokeObjectURL(this.lastDownloadUrl);
