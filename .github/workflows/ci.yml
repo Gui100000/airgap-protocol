@@ -35,6 +35,9 @@ jobs:
     - name: Run Standalone QR Matrix Generator Test Suite
       run: node tests/test-qr.js
 
+    - name: Run WCAG 2.2 Interactive Border Contrast Verification
+      run: node tests/test-contrast.js
+
   verify-rust-wasm-pwa:
     name: Rust/WASM Core Tests & Vite PWA Build
     runs-on: ubuntu-latest
