@@ -26,3 +26,9 @@ cert.pem
 
 # Temporary scratch directories
 scratch/
+
+# Vite & Rust/WASM build artifacts
+dist/
+wasm/target/
+wasm/pkg/
+
