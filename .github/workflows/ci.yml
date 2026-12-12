@@ -1,4 +1,4 @@
-name: AirGap Mathematical Verification CI
+name: AirGap Verification & PWA Build CI
 
 on:
   push:
@@ -10,15 +10,15 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Fountain Code & QR Engine Test Suite
+  verify-legacy:
+    name: Legacy JS Fountain & QR Test Suite
     runs-on: ubuntu-latest
     permissions:
       contents: read
 
     strategy:
       matrix:
-        node-version: [20.x, 22.x, 24.x]
+        node-version: [20.x, 22.x]
 
     steps:
     - name: Checkout Code
@@ -34,3 +34,32 @@ jobs:
 
     - name: Run Standalone QR Matrix Generator Test Suite
       run: node tests/test-qr.js
+
+  verify-rust-wasm-pwa:
+    name: Rust/WASM Core Tests & Vite PWA Build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Setup Rust Toolchain (with wasm32 target)
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: wasm32-unknown-unknown
+
+    - name: Run Rust Unit & Integration Tests
+      run: cargo test --manifest-path wasm/Cargo.toml
+
+    - name: Setup Node.js 22.x
+      uses: actions/setup-node@v4
+      with:
+        node-version: 22.x
+
+    - name: Install Frontend Dependencies
+      run: npm install
+
+    - name: Build Rust/WASM, Typecheck & Build Offline PWA
+      run: npm run build

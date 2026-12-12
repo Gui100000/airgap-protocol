@@ -1,0 +1,23 @@
+{
+  "name": "airgap-protocol",
+  "version": "3.0.0",
+  "private": true,
+  "description": "100% Offline Air-Gapped QR File Transfer PWA powered by Rust/WebAssembly RaptorQ Fountain Codes",
+  "scripts": {
+    "build:wasm": "wasm-pack build wasm --target web --out-dir pkg --release",
+    "dev": "vite",
+    "build": "npm run build:wasm && tsc --noEmit && vite build",
+    "build:web": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "typecheck": "tsc --noEmit",
+    "test:rust": "cargo test --manifest-path wasm/Cargo.toml",
+    "test:legacy": "node tests/test-fountain.js && node tests/test-qr.js",
+    "test": "npm run test:rust && npm run test:legacy"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vite-plugin-pwa": "^0.21.1",
+    "wasm-pack": "^0.13.1"
+  }
+}

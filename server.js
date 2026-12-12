@@ -6,13 +6,19 @@ const os = require('os');
 
 const HTTP_PORT = 8080;
 const HTTPS_PORT = 8443;
-const PUBLIC_DIR = path.resolve(__dirname);
+const DIST_DIR = path.resolve(__dirname, 'dist');
+const PUBLIC_DIR = fs.existsSync(path.join(DIST_DIR, 'index.html'))
+  ? DIST_DIR
+  : path.resolve(__dirname);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.wasm': 'application/wasm',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.svg': 'image/svg+xml',

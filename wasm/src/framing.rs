@@ -1,0 +1,184 @@
+//! File container framing, smart LZ4 compression, and SHA-256 integrity verification.
+//!
+//! Container binary layout:
+//! ```text
+//! [0..4]     Magic: b"AGP1"
+//! [4]        Flags: bit 0 = LZ4 compressed
+//! [5..9]     Metadata JSON length (u32 LE)
+//! [9..9+M]   Metadata JSON UTF-8 bytes
+//! [9+M..13+M] Payload length (u32 LE)
+//! [13+M..]   Payload bytes (LZ4-compressed or raw)
+//! ```
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub const CONTAINER_MAGIC: &[u8; 4] = b"AGP1";
+pub const FLAG_LZ4_COMPRESSED: u8 = 0x01;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileMetadata {
+    pub filename: String,
+    pub mime_type: String,
+    pub original_size: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PackagedFile {
+    pub container: Vec<u8>,
+    pub metadata: FileMetadata,
+    pub compressed: bool,
+    pub payload_size: usize,
+    pub session_id: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct UnpackedFile {
+    pub metadata: FileMetadata,
+    pub data: Vec<u8>,
+    pub compressed: bool,
+    pub verified: bool,
+}
+
+/// Computes lowercase hex-encoded SHA-256 digest of `data`.
+pub fn sha256_hex(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{:02x}", b);
+    }
+    hex
+}
+
+/// Packages a raw file with metadata, SHA-256 digest, and smart LZ4 compression.
+/// Compression is applied automatically when it reduces payload size.
+pub fn pack_file(data: &[u8], filename: &str, mime_type: &str) -> Result<PackagedFile, String> {
+    let sha256 = sha256_hex(data);
+    let metadata = FileMetadata {
+        filename: if filename.is_empty() {
+            "airgap-file.bin".to_string()
+        } else {
+            filename.to_string()
+        },
+        mime_type: if mime_type.is_empty() {
+            "application/octet-stream".to_string()
+        } else {
+            mime_type.to_string()
+        },
+        original_size: data.len() as u64,
+        sha256,
+    };
+
+    let meta_json =
+        serde_json::to_vec(&metadata).map_err(|e| format!("Metadata serialization failed: {e}"))?;
+
+    // Smart LZ4 compression: only compress when it actually saves bytes.
+    let lz4_candidate = lz4_flex::compress_prepend_size(data);
+    let (compressed, payload): (bool, &[u8]) = if lz4_candidate.len() < data.len() {
+        (true, &lz4_candidate)
+    } else {
+        (false, data)
+    };
+
+    let flags = if compressed { FLAG_LZ4_COMPRESSED } else { 0 };
+    let total_len = 4 + 1 + 4 + meta_json.len() + 4 + payload.len();
+    let mut container = Vec::with_capacity(total_len);
+    container.extend_from_slice(CONTAINER_MAGIC);
+    container.push(flags);
+    container.extend_from_slice(&(meta_json.len() as u32).to_le_bytes());
+    container.extend_from_slice(&meta_json);
+    container.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    container.extend_from_slice(payload);
+
+    // Deterministic non-zero 32-bit session ID derived from the container digest.
+    let container_hash = Sha256::digest(&container);
+    let raw_id = u32::from_le_bytes([
+        container_hash[0],
+        container_hash[1],
+        container_hash[2],
+        container_hash[3],
+    ]);
+    let session_id = if raw_id == 0 { 1 } else { raw_id };
+
+    Ok(PackagedFile {
+        payload_size: payload.len(),
+        container,
+        metadata,
+        compressed,
+        session_id,
+    })
+}
+
+/// Unpacks a reconstructed container, decompresses if needed, and verifies SHA-256 bit-for-bit.
+pub fn unpack_file(container: &[u8]) -> Result<UnpackedFile, String> {
+    if container.len() < 13 {
+        return Err("Container truncated (header shorter than 13 bytes)".to_string());
+    }
+    if &container[0..4] != CONTAINER_MAGIC {
+        return Err("Invalid container magic header".to_string());
+    }
+
+    let flags = container[4];
+    let compressed = (flags & FLAG_LZ4_COMPRESSED) != 0;
+
+    let meta_len = u32::from_le_bytes([container[5], container[6], container[7], container[8]])
+        as usize;
+    let meta_end = 9usize
+        .checked_add(meta_len)
+        .ok_or_else(|| "Metadata length overflow".to_string())?;
+    if container.len() < meta_end + 4 {
+        return Err("Container truncated in metadata section".to_string());
+    }
+
+    let metadata: FileMetadata = serde_json::from_slice(&container[9..meta_end])
+        .map_err(|e| format!("Invalid metadata JSON: {e}"))?;
+
+    let payload_len = u32::from_le_bytes([
+        container[meta_end],
+        container[meta_end + 1],
+        container[meta_end + 2],
+        container[meta_end + 3],
+    ]) as usize;
+
+    let payload_start = meta_end + 4;
+    let payload_end = payload_start
+        .checked_add(payload_len)
+        .ok_or_else(|| "Payload length overflow".to_string())?;
+    if container.len() < payload_end {
+        return Err("Container truncated in payload section".to_string());
+    }
+
+    let payload = &container[payload_start..payload_end];
+    let data = if compressed {
+        lz4_flex::decompress_size_prepended(payload)
+            .map_err(|e| format!("LZ4 decompression failed: {e}"))?
+    } else {
+        payload.to_vec()
+    };
+
+    if data.len() as u64 != metadata.original_size {
+        return Err(format!(
+            "Size mismatch: expected {} bytes, got {} bytes",
+            metadata.original_size,
+            data.len()
+        ));
+    }
+
+    let computed_sha = sha256_hex(&data);
+    let verified = computed_sha == metadata.sha256;
+    if !verified {
+        return Err(format!(
+            "SHA-256 verification failed: expected {}, got {}",
+            metadata.sha256, computed_sha
+        ));
+    }
+
+    Ok(UnpackedFile {
+        metadata,
+        data,
+        compressed,
+        verified,
+    })
+}
