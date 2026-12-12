@@ -63,7 +63,10 @@ const I18N_DICTIONARY = {
     warnOver30Mb: "⚠️ Notice: Files over 30 MB may take several minutes to transfer optically. Consider splitting.",
     errorOver100Mb: "🛑 Error: Total file size ({size}) exceeds 100 MB limit. Please use 'Utility Suite' -> 'Split File' to transfer in smaller parts.",
     warnHighDuration: "⏱️ Warning: Estimated duration is high ({duration}). Tip: Increase FPS or enable compression to speed up transfer.",
-    settingsLockedToast: "🔒 Settings are locked during active transmission. Click 'Reset File' to change settings or frame rate.",
+    settingsLockedToast: "🔒 Encoding settings are locked during active streaming. Frame rate (FPS) remains live-adjustable.",
+    btnMaximizeQr: "Maximize QR",
+    qrFocusTitle: "Optical QR Focus Mode",
+    btnCloseModal: "Close",
     clipboardPastedNotice: "📋 Pasted payload from clipboard loaded successfully.",
 
     // Receiver
@@ -217,7 +220,10 @@ const I18N_DICTIONARY = {
     warnOver30Mb: "⚠️ Avviso: File superiori a 30 MB possono richiedere diversi minuti. Considera di comprimere o dividere il file.",
     errorOver100Mb: "🛑 Errore: La dimensione totale ({size}) supera il limite massimo di 100 MB. Usa 'Suite Strumenti' -> 'Dividi File' per trasmetterlo in parti più piccole.",
     warnHighDuration: "⏱️ Attenzione: Durata stimata elevata ({duration}). Suggerimento: aumenta gli FPS o attiva la compressione.",
-    settingsLockedToast: "🔒 Le impostazioni sono bloccate durante la trasmissione attiva. Clicca su 'Reimposta File' per modificarle.",
+    settingsLockedToast: "🔒 Le impostazioni di codifica sono bloccate durante lo streaming attivo. La frequenza (FPS) resta regolabile live.",
+    btnMaximizeQr: "Espandi QR",
+    qrFocusTitle: "Modalità Focus QR Ottico",
+    btnCloseModal: "Chiudi",
     clipboardPastedNotice: "📋 Dati incollati dagli appunti caricati con successo.",
 
     // Receiver

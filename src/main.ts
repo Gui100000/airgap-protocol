@@ -1,4 +1,5 @@
 import { registerSW } from 'virtual:pwa-register';
+import { I18nManager } from './i18n.ts';
 import { ReceiverController } from './receiver.ts';
 import './styles.css';
 import { TransmitterController } from './transmitter.ts';
@@ -9,6 +10,7 @@ declare global {
     __AIRGAP_APP__?: {
       tx: TransmitterController;
       rx: ReceiverController;
+      i18n: I18nManager;
     };
   }
 }
@@ -54,7 +56,10 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
   const panels = Array.from(document.querySelectorAll<HTMLElement>('.tab-panel'));
 
   const activate = (tab: string) => {
-    if (tab !== 'tx') tx.pause();
+    if (tab !== 'tx') {
+      tx.closeFocusModal();
+      tx.pause();
+    }
     if (tab !== 'rx') rx.stopCamera();
 
     buttons.forEach((btn) => {
@@ -75,15 +80,26 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
   });
 }
 
+function setupLanguageToggle(i18n: I18nManager): void {
+  i18n.applyToDom();
+  const btn = document.getElementById('langToggleBtn');
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    i18n.toggle();
+  });
+}
+
 async function bootstrap(): Promise<void> {
+  const i18n = new I18nManager();
+  setupLanguageToggle(i18n);
   setupOfflineBadge();
   await ensureWasmReady();
 
-  const tx = new TransmitterController();
+  const tx = new TransmitterController(i18n);
   const rx = new ReceiverController();
   setupTabs(tx, rx);
 
-  window.__AIRGAP_APP__ = { tx, rx };
+  window.__AIRGAP_APP__ = { tx, rx, i18n };
 }
 
 void bootstrap();
