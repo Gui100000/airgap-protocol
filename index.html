@@ -50,7 +50,39 @@
           <div id="txDropzone" class="dropzone">
             <input type="file" id="txFileInput" aria-label="Select file to transmit" />
             <div class="dropzone-title">Drop any file here, click to browse, or paste (Ctrl+V)</div>
-            <div class="dropzone-hint">Any file type · 100% client-side in Rust/WebAssembly</div>
+            <div class="dropzone-hint">Max 33 MB · Recommended under 10 MB for optical QR</div>
+          </div>
+
+          <div id="txSizeErrorBanner" class="size-banner size-banner--error" role="alert" style="display: none">
+            <div class="size-banner-header">
+              <svg class="size-banner-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="12" y1="8" x2="12" y2="12"></line>
+                <line x1="12" y1="16" x2="12.01" y2="16"></line>
+              </svg>
+              <div class="size-banner-content">
+                <div id="txErrorTitle" class="size-banner-title">File Too Large — Transfer Blocked</div>
+                <p id="txErrorBody" class="size-banner-body"></p>
+              </div>
+            </div>
+          </div>
+
+          <div id="txSizeWarningBanner" class="size-banner size-banner--warning" role="status" aria-live="polite" style="display: none">
+            <div class="size-banner-header">
+              <svg class="size-banner-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                <line x1="12" y1="9" x2="12" y2="13"></line>
+                <line x1="12" y1="17" x2="12.01" y2="17"></line>
+              </svg>
+              <div class="size-banner-content">
+                <div id="txWarnTitle" class="size-banner-title">Large Optical Transfer Warning</div>
+                <p id="txWarnBody" class="size-banner-body"></p>
+              </div>
+            </div>
+            <div class="size-banner-actions">
+              <button id="txBtnProceedLarge" type="button" class="btn-warn-proceed">Proceed Anyway</button>
+              <button id="txBtnCancelLarge" type="button" class="btn-warn-cancel">Cancel</button>
+            </div>
           </div>
 
           <div id="txMetaCard" class="meta-card">
@@ -73,6 +105,10 @@
             <div class="meta-row">
               <span class="meta-label">Fountain Blocks</span>
               <span id="txMetaPackets" class="meta-val">—</span>
+            </div>
+            <div class="meta-row">
+              <span class="meta-label">Est. Transfer Time</span>
+              <span id="txMetaEta" class="meta-val">—</span>
             </div>
             <div class="meta-row">
               <span class="meta-label">SHA-256</span>

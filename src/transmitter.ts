@@ -1,10 +1,37 @@
 import type { EccLevel, QrFrame, TxMetadata } from './types.ts';
 import { ensureWasmReady, WasmTransmitter } from './wasm-bridge.ts';
 
+export const MAX_FILE_SIZE_BYTES = 33 * 1024 * 1024; // 33 MiB hard optical transfer limit
+export const WARN_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MiB optical transfer warning threshold
+
+type PendingTransfer =
+  | { kind: 'file'; file: File; size: number; name: string }
+  | { kind: 'bytes'; bytes: Uint8Array; size: number; name: string; mime: string };
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 1) return '< 1s';
+  if (seconds < 60) return `~${Math.round(seconds)}s`;
+  if (seconds < 3600) return `~${Math.round(seconds / 60)} min`;
+  const totalMinutes = Math.round(seconds / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins > 0 ? `~${hours}h ${mins}m` : `~${hours}h`;
+}
+
+function nextAnimationFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => resolve());
+    } else {
+      setTimeout(resolve, 0);
+    }
+  });
 }
 
 export class TransmitterController {
@@ -19,7 +46,17 @@ export class TransmitterController {
   private metaSize: HTMLElement;
   private metaCompressed: HTMLElement;
   private metaPackets: HTMLElement;
+  private metaEta: HTMLElement;
   private metaSha: HTMLElement;
+
+  private sizeErrorBanner: HTMLElement;
+  private errorTitle: HTMLElement;
+  private errorBody: HTMLElement;
+  private sizeWarningBanner: HTMLElement;
+  private warnTitle: HTMLElement;
+  private warnBody: HTMLElement;
+  private btnProceedLarge: HTMLButtonElement;
+  private btnCancelLarge: HTMLButtonElement;
 
   private fpsSlider: HTMLInputElement;
   private fpsValue: HTMLElement;
@@ -38,6 +75,7 @@ export class TransmitterController {
   private statQrDim: HTMLElement;
 
   private currentFile: { bytes: Uint8Array; name: string; mime: string } | null = null;
+  private pendingFile: PendingTransfer | null = null;
   private wasmTx: WasmTransmitter | null = null;
   private metadata: TxMetadata | null = null;
 
@@ -61,7 +99,17 @@ export class TransmitterController {
     this.metaSize = document.getElementById('txMetaSize') as HTMLElement;
     this.metaCompressed = document.getElementById('txMetaCompressed') as HTMLElement;
     this.metaPackets = document.getElementById('txMetaPackets') as HTMLElement;
+    this.metaEta = document.getElementById('txMetaEta') as HTMLElement;
     this.metaSha = document.getElementById('txMetaSha') as HTMLElement;
+
+    this.sizeErrorBanner = document.getElementById('txSizeErrorBanner') as HTMLElement;
+    this.errorTitle = document.getElementById('txErrorTitle') as HTMLElement;
+    this.errorBody = document.getElementById('txErrorBody') as HTMLElement;
+    this.sizeWarningBanner = document.getElementById('txSizeWarningBanner') as HTMLElement;
+    this.warnTitle = document.getElementById('txWarnTitle') as HTMLElement;
+    this.warnBody = document.getElementById('txWarnBody') as HTMLElement;
+    this.btnProceedLarge = document.getElementById('txBtnProceedLarge') as HTMLButtonElement;
+    this.btnCancelLarge = document.getElementById('txBtnCancelLarge') as HTMLButtonElement;
 
     this.fpsSlider = document.getElementById('txFpsSlider') as HTMLInputElement;
     this.fpsValue = document.getElementById('txFpsValue') as HTMLElement;
@@ -134,6 +182,7 @@ export class TransmitterController {
     });
 
     const rebuildEncoder = () => {
+      this.updateThroughputEstimate();
       if (this.currentFile) {
         const wasPlaying = this.isPlaying;
         this.pause();
@@ -144,6 +193,14 @@ export class TransmitterController {
     };
     this.chunkSelect.addEventListener('change', rebuildEncoder);
     this.eccSelect.addEventListener('change', rebuildEncoder);
+
+    this.btnProceedLarge.addEventListener('click', () => {
+      void this.proceedPendingFile();
+    });
+
+    this.btnCancelLarge.addEventListener('click', () => {
+      this.reset();
+    });
 
     this.btnStartPause.addEventListener('click', () => {
       if (this.isPlaying) {
@@ -173,8 +230,20 @@ export class TransmitterController {
   }
 
   async loadFile(file: File): Promise<void> {
+    if (file.size > MAX_FILE_SIZE_BYTES) {
+      this.showSizeError(file.size, file.name);
+      return;
+    }
+
+    if (file.size > WARN_FILE_SIZE_BYTES) {
+      this.stagePendingTransfer({ kind: 'file', file, size: file.size, name: file.name });
+      return;
+    }
+
+    this.clearSizeBanners();
+    this.pendingFile = null;
     const buffer = await file.arrayBuffer();
-    await this.loadBytes(
+    await this.encodeBytes(
       new Uint8Array(buffer),
       file.name,
       file.type || 'application/octet-stream',
@@ -182,17 +251,133 @@ export class TransmitterController {
   }
 
   async loadBytes(bytes: Uint8Array, name: string, mime: string): Promise<void> {
+    if (bytes.byteLength > MAX_FILE_SIZE_BYTES) {
+      this.showSizeError(bytes.byteLength, name);
+      return;
+    }
+
+    if (bytes.byteLength > WARN_FILE_SIZE_BYTES) {
+      this.stagePendingTransfer({ kind: 'bytes', bytes, size: bytes.byteLength, name, mime });
+      return;
+    }
+
+    this.clearSizeBanners();
+    this.pendingFile = null;
+    await this.encodeBytes(bytes, name, mime);
+  }
+
+  private async encodeBytes(bytes: Uint8Array, name: string, mime: string): Promise<void> {
     this.pause();
     this.currentFile = { bytes, name, mime };
     this.statusText.textContent = 'Packaging file & initializing RaptorQ WASM encoder...';
     await this.initializeEncoder();
   }
 
+  private async proceedPendingFile(): Promise<void> {
+    const pending = this.pendingFile;
+    if (!pending) return;
+
+    this.pendingFile = null;
+    this.clearSizeBanners();
+    this.statusText.textContent = 'Reading file & initializing RaptorQ WASM encoder...';
+
+    if (pending.kind === 'file') {
+      const buffer = await pending.file.arrayBuffer();
+      await this.encodeBytes(
+        new Uint8Array(buffer),
+        pending.file.name,
+        pending.file.type || 'application/octet-stream',
+      );
+    } else {
+      await this.encodeBytes(pending.bytes, pending.name, pending.mime);
+    }
+  }
+
+  private showSizeError(sizeBytes: number, filename: string): void {
+    this.pause();
+    this.pendingFile = null;
+    this.fileInput.value = '';
+    this.sizeWarningBanner.style.display = 'none';
+    this.errorTitle.textContent = `File Too Large — Transfer Blocked (${formatBytes(sizeBytes)})`;
+    this.errorBody.textContent = `"${filename}" (${formatBytes(sizeBytes)}) exceeds the 33 MB optical QR transfer limit. Split the file into smaller chunks or compress it before transferring.`;
+    this.sizeErrorBanner.style.display = 'flex';
+    if (!this.metadata) {
+      this.statMode.textContent = 'IDLE';
+      delete this.statMode.dataset.mode;
+      this.statRate.textContent = '0.0 KB/s';
+      this.drawIdlePlaceholder();
+    }
+    this.statusText.textContent = `Blocked "${filename}" (${formatBytes(sizeBytes)}): exceeds 33 MB optical transfer limit.`;
+  }
+
+  private stagePendingTransfer(pending: PendingTransfer): void {
+    this.pause();
+    if (this.wasmTx) {
+      this.wasmTx.free();
+      this.wasmTx = null;
+    }
+    this.currentFile = null;
+    this.metadata = null;
+    this.currentIndex = 0;
+    this.pendingFile = pending;
+
+    this.metaCard.style.display = 'none';
+    this.metaEta.textContent = '—';
+    this.btnStartPause.disabled = true;
+    this.btnStepPrev.disabled = true;
+    this.btnStepNext.disabled = true;
+    this.btnReset.disabled = true;
+    this.btnStartPause.textContent = 'START QR STREAM';
+
+    this.sizeErrorBanner.style.display = 'none';
+    this.renderPendingWarning();
+    this.sizeWarningBanner.style.display = 'flex';
+
+    this.statFrame.textContent = '—';
+    this.statMode.textContent = 'AWAITING CONFIRM';
+    this.statMode.dataset.mode = 'awaiting';
+    this.statQrDim.textContent = '—';
+    this.updateThroughputEstimate();
+    this.drawIdlePlaceholder('Confirm large file to initialize encoder');
+    this.statusText.textContent = `Large file "${pending.name}" (${formatBytes(pending.size)}) awaiting confirmation.`;
+  }
+
+  private renderPendingWarning(): void {
+    if (!this.pendingFile) return;
+    const chunkSize = Number(this.chunkSelect.value) || 650;
+    const packets = Math.max(1, Math.ceil(this.pendingFile.size / chunkSize));
+    const eta = formatDuration(packets / this.targetFps);
+
+    this.warnTitle.textContent = `Large Optical Transfer Warning (${formatBytes(this.pendingFile.size)})`;
+    this.warnBody.textContent = '';
+    this.warnBody.append(
+      document.createTextNode(
+        'Files over 10 MB take significant time over optical QR. Estimated transfer time: ',
+      ),
+    );
+    const etaSpan = document.createElement('strong');
+    etaSpan.className = 'eta-highlight';
+    etaSpan.textContent = eta;
+    this.warnBody.append(
+      etaSpan,
+      document.createTextNode(` at ${this.targetFps} FPS (${chunkSize} B/frame).`),
+    );
+  }
+
+  private clearSizeBanners(): void {
+    this.sizeErrorBanner.style.display = 'none';
+    this.sizeWarningBanner.style.display = 'none';
+  }
+
   private async initializeEncoder(): Promise<void> {
     if (!this.currentFile) return;
 
     try {
+      this.statusText.textContent = 'Packaging file & initializing RaptorQ WASM encoder...';
       await ensureWasmReady();
+      // Yield one animation frame so the packaging status message paints before synchronous WASM encoding.
+      await nextAnimationFrame();
+
       if (this.wasmTx) {
         this.wasmTx.free();
         this.wasmTx = null;
@@ -249,12 +434,31 @@ export class TransmitterController {
   }
 
   private updateThroughputEstimate(): void {
-    if (!this.metadata) {
-      this.statRate.textContent = '0.0 KB/s';
+    const chunkSize = Number(this.chunkSelect.value) || 650;
+
+    if (this.pendingFile) {
+      const kbps = (chunkSize * this.targetFps) / 1024;
+      this.statRate.textContent = `${kbps.toFixed(1)} KB/s`;
+      this.renderPendingWarning();
       return;
     }
-    const kbps = (this.metadata.symbolSize * this.targetFps) / 1024;
+
+    if (!this.metadata) {
+      this.statRate.textContent = '0.0 KB/s';
+      this.metaEta.textContent = '—';
+      return;
+    }
+
+    const effectiveSymbolSize = chunkSize || this.metadata.symbolSize;
+    const kbps = (effectiveSymbolSize * this.targetFps) / 1024;
     this.statRate.textContent = `${kbps.toFixed(1)} KB/s`;
+
+    const packets =
+      effectiveSymbolSize === this.metadata.symbolSize
+        ? this.metadata.totalSourcePackets
+        : Math.max(1, Math.ceil(this.metadata.containerSize / effectiveSymbolSize));
+    const etaSeconds = packets / this.targetFps;
+    this.metaEta.textContent = `${formatDuration(etaSeconds)} @ ${this.targetFps} FPS`;
   }
 
   start(): void {
@@ -288,10 +492,13 @@ export class TransmitterController {
       this.wasmTx = null;
     }
     this.currentFile = null;
+    this.pendingFile = null;
     this.metadata = null;
     this.currentIndex = 0;
     this.fileInput.value = '';
+    this.clearSizeBanners();
     this.metaCard.style.display = 'none';
+    this.metaEta.textContent = '—';
     this.btnStartPause.disabled = true;
     this.btnStepPrev.disabled = true;
     this.btnStepNext.disabled = true;
@@ -299,6 +506,7 @@ export class TransmitterController {
     this.btnStartPause.textContent = 'START QR STREAM';
     this.statFrame.textContent = '—';
     this.statMode.textContent = 'IDLE';
+    delete this.statMode.dataset.mode;
     this.statRate.textContent = '0.0 KB/s';
     this.statQrDim.textContent = '—';
     this.statusText.textContent = 'Select or drop any file to initialize the Rust/WASM RaptorQ fountain encoder.';
@@ -362,7 +570,7 @@ export class TransmitterController {
     }
   }
 
-  private drawIdlePlaceholder(): void {
+  private drawIdlePlaceholder(subtitle = 'Select a file to emit RaptorQ QR stream'): void {
     const dim = 420;
     this.canvas.width = dim;
     this.canvas.height = dim;
@@ -381,7 +589,7 @@ export class TransmitterController {
     this.ctx.fillText('AIRGAP OPTICAL VIEWPORT', dim / 2, dim / 2 - 10);
     this.ctx.fillStyle = '#57606a';
     this.ctx.font = '13px ui-monospace, SFMono-Regular, Menlo, monospace';
-    this.ctx.fillText('Select a file to emit RaptorQ QR stream', dim / 2, dim / 2 + 16);
+    this.ctx.fillText(subtitle, dim / 2, dim / 2 + 16);
   }
 
   getCanvas(): HTMLCanvasElement {
