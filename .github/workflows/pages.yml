@@ -1,0 +1,172 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify & Stage Pages Assets
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+
+      - name: Run Fountain Code Mathematical Verification Suite
+        run: node tests/test-fountain.js
+
+      - name: Run Standalone QR Matrix Generator Test Suite
+        run: node tests/test-qr.js
+
+      - name: Stage Allowlisted Production Assets
+        run: |
+          set -euo pipefail
+          rm -rf _site
+          mkdir -p _site
+
+          ALLOWLIST=(
+            "index.html"
+            "manifest.json"
+            "css/style.css"
+            "assets/logo.jpg"
+            "assets/icon-192.png"
+            "assets/icon-512.png"
+            "js/logger.js"
+            "js/i18n.js"
+            "js/protocol.js"
+            "js/fountain.js"
+            "js/qr-engine.js"
+            "js/jsqr.js"
+            "js/qr-scanner.js"
+            "js/utilities.js"
+            "js/worker-encoder.js"
+            "js/worker-decoder.js"
+            "js/app.js"
+            "sw.js"
+            "robots.txt"
+            "sitemap.xml"
+            "assets/icon.svg"
+          )
+
+          for asset in "${ALLOWLIST[@]}"; do
+            if [ ! -f "${asset}" ]; then
+              echo "Missing required production asset: ${asset}" >&2
+              exit 1
+            fi
+            mkdir -p "_site/$(dirname "${asset}")"
+            cp "${asset}" "_site/${asset}"
+          done
+
+      - name: Validate Staged Pages Output
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+
+            const swSource = fs.readFileSync("sw.js", "utf8");
+            const match = swSource.match(/const\s+ASSETS_TO_CACHE\s*=\s*\[([\s\S]*?)\];/);
+            if (!match) {
+              console.error("Failed to parse ASSETS_TO_CACHE from sw.js");
+              process.exit(1);
+            }
+
+            const swEntries = Array.from(match[1].matchAll(/["\x27]([^"\x27]+)["\x27]/g), (m) => m[1]);
+            const swFiles = swEntries
+              .filter((entry) => entry !== "./")
+              .map((entry) => entry.replace(/^\.\//, ""));
+
+            if (swFiles.length === 0) {
+              console.error("No cached asset file paths found in sw.js");
+              process.exit(1);
+            }
+
+            const requiredExtras = ["sw.js", "robots.txt", "sitemap.xml", "assets/icon.svg"];
+            const expectedFiles = [...new Set([...swFiles, ...requiredExtras])];
+
+            for (const relPath of expectedFiles) {
+              const fullPath = path.join("_site", relPath);
+              if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+                console.error(`Missing expected staged file: ${relPath}`);
+                process.exit(1);
+              }
+            }
+
+            const forbiddenPaths = [
+              "server.js",
+              "cert.pfx",
+              "cert.crt",
+              "key.key",
+              "generate_cert.ps1",
+              "tests"
+            ];
+
+            for (const forbidden of forbiddenPaths) {
+              if (fs.existsSync(path.join("_site", forbidden))) {
+                console.error(`Forbidden non-production path found in _site: ${forbidden}`);
+                process.exit(1);
+              }
+            }
+
+            function listFiles(dir) {
+              const results = [];
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) {
+                  results.push(...listFiles(full));
+                } else {
+                  results.push(path.relative("_site", full));
+                }
+              }
+              return results;
+            }
+
+            const stagedFiles = listFiles("_site");
+            if (stagedFiles.length !== 21) {
+              console.error(`Expected exactly 21 staged files, found ${stagedFiles.length}`);
+              process.exit(1);
+            }
+
+            console.log(`Validated ${stagedFiles.length} allowlisted production assets in _site.`);
+          '
+
+      - name: Upload Pages Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+          name: github-pages
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages
