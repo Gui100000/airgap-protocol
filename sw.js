@@ -1,9 +1,9 @@
 /**
- * AirGap Protocol - Service Worker v2.4.0
+ * AirGap Protocol - Service Worker v2.4.1
  * 100% Offline PWA with Instant Auto-Update on Reconnect
  */
 
-const CACHE_NAME = 'airgap-cache-v2.4.0';
+const CACHE_NAME = 'airgap-cache-v2.4.1';
 
 const ASSETS_TO_CACHE = [
   './',
