@@ -9,14 +9,20 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify-legacy:
     name: Legacy JS Fountain & QR Test Suite
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
 
     strategy:
+      fail-fast: false
       matrix:
         node-version: [20.x, 22.x]
 
@@ -38,6 +44,7 @@ jobs:
   verify-rust-wasm-pwa:
     name: Rust/WASM Core Tests & Vite PWA Build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
 
