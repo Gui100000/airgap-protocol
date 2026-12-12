@@ -25,9 +25,82 @@ export interface QrFrame {
   isRepair: boolean;
   wireBytes: number;
   width: number;
-  modules: Uint8Array | number[];
+  modules: Uint8Array;
   qrText: string;
 }
+
+export interface TransferredQrFrame {
+  packetIndex: number;
+  sessionId: number;
+  sourceBlock: number;
+  esi: number;
+  isRepair: boolean;
+  wireBytes: number;
+  width: number;
+  modulesBuffer: ArrayBuffer;
+  qrText: string;
+}
+
+export interface TxWorkerLoadMsg {
+  type: 'load';
+  generationId: number;
+  buffer: ArrayBuffer;
+  filename: string;
+  mimeType: string;
+  chunkSize: number;
+  eccLevel: EccLevel;
+}
+
+export interface TxWorkerRebuildMsg {
+  type: 'rebuild';
+  generationId: number;
+  chunkSize: number;
+  eccLevel: EccLevel;
+}
+
+export interface TxWorkerFrameAtMsg {
+  type: 'frame-at';
+  generationId: number;
+  index: number;
+  requestId: number;
+}
+
+export interface TxWorkerResetMsg {
+  type: 'reset';
+  generationId: number;
+}
+
+export type TxEncodeWorkerRequest =
+  | TxWorkerLoadMsg
+  | TxWorkerRebuildMsg
+  | TxWorkerFrameAtMsg
+  | TxWorkerResetMsg;
+
+export interface TxWorkerLoadedMsg {
+  type: 'loaded';
+  generationId: number;
+  metadata: TxMetadata;
+}
+
+export interface TxWorkerFrameMsg {
+  type: 'frame';
+  generationId: number;
+  requestId: number;
+  frame: TransferredQrFrame;
+}
+
+export interface TxWorkerErrorMsg {
+  type: 'error';
+  generationId: number;
+  phase: 'load' | 'rebuild' | 'frame';
+  message: string;
+  requestId?: number;
+}
+
+export type TxEncodeWorkerResponse =
+  | TxWorkerLoadedMsg
+  | TxWorkerFrameMsg
+  | TxWorkerErrorMsg;
 
 export interface IngestStatus {
   accepted: boolean;

@@ -50,7 +50,26 @@
           <div id="txDropzone" class="dropzone">
             <input type="file" id="txFileInput" aria-label="Select file to transmit" />
             <div class="dropzone-title">Drop any file here, click to browse, or paste (Ctrl+V)</div>
-            <div class="dropzone-hint">Any file type · 100% client-side in Rust/WebAssembly</div>
+            <div class="dropzone-hint">Any file type · 100% client-side in Rust/WebAssembly · Up to 10 MB</div>
+          </div>
+
+          <div
+            id="txGuardrailBanner"
+            class="guardrail-banner"
+            data-variant="warning"
+            role="status"
+            aria-live="polite"
+            hidden
+          >
+            <div class="guardrail-header">
+              <span id="txBannerIcon" class="guardrail-icon" aria-hidden="true"></span>
+              <h2 id="txBannerTitle" class="guardrail-title"></h2>
+            </div>
+            <p id="txBannerBody" class="guardrail-body"></p>
+            <div id="txBannerActions" class="guardrail-actions">
+              <button id="txBannerPrimaryBtn" class="btn-primary" type="button"></button>
+              <button id="txBannerSecondaryBtn" class="btn-secondary" type="button"></button>
+            </div>
           </div>
 
           <div id="txMetaCard" class="meta-card">
