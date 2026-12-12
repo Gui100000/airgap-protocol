@@ -11,6 +11,12 @@ export interface ScannerCallbacks {
   onError: (message: string) => void;
 }
 
+type DecodeResult = {
+  text: string | null;
+  backend: ActiveDecoderBackend;
+  durationMs: number;
+};
+
 /** Central square crop ratio matching the on-screen reticle. */
 const CROP_RATIO = 0.78;
 /** Maximum square crop side sent to the decode worker to keep latency low. */
@@ -36,10 +42,7 @@ export class OpticalScanner {
 
   // Sliding window for scan FPS telemetry
   private processedTimestamps: number[] = [];
-  private snapshotResolvers = new Map<
-    number,
-    (res: { text: string | null; backend: ActiveDecoderBackend; durationMs: number }) => void
-  >();
+  private snapshotResolvers = new Map<number, (res: DecodeResult) => void>();
 
   constructor(video: HTMLVideoElement, callbacks: ScannerCallbacks) {
     this.video = video;
@@ -178,9 +181,7 @@ export class OpticalScanner {
   /**
    * Decodes a static image file or canvas frame through the dedicated decode worker.
    */
-  async decodeCanvas(
-    sourceCanvas: HTMLCanvasElement,
-  ): Promise<{ text: string | null; backend: ActiveDecoderBackend; durationMs: number }> {
+  async decodeCanvas(sourceCanvas: HTMLCanvasElement): Promise<DecodeResult> {
     const w = sourceCanvas.width;
     const h = sourceCanvas.height;
     const ctx = sourceCanvas.getContext('2d', { willReadFrequently: true });
@@ -190,9 +191,7 @@ export class OpticalScanner {
     return this.dispatchSingleBuffer(copy, w, h);
   }
 
-  async decodeImageFile(
-    file: File,
-  ): Promise<{ text: string | null; backend: ActiveDecoderBackend; durationMs: number }> {
+  async decodeImageFile(file: File): Promise<DecodeResult> {
     const bitmap = await createImageBitmap(file);
     const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
     const w = Math.max(1, Math.round(bitmap.width * scale));
@@ -207,30 +206,39 @@ export class OpticalScanner {
     }
     ctx.drawImage(bitmap, 0, 0, w, h);
     bitmap.close();
-    const imgData = ctx.getImageData(0, 0, w, h);
-    const copy = imgData.data.buffer.slice(0);
-    return this.dispatchSingleBuffer(copy, w, h);
+    return this.decodeCanvas(tmp);
   }
 
   private dispatchSingleBuffer(
     rgbaBuffer: ArrayBuffer,
     width: number,
     height: number,
-  ): Promise<{ text: string | null; backend: ActiveDecoderBackend; durationMs: number }> {
+  ): Promise<DecodeResult> {
     return new Promise((resolve) => {
-      const id = ++this.frameId;
-      this.snapshotResolvers.set(id, resolve);
-      this.worker.postMessage(
-        {
-          type: 'decode-frame',
-          id,
-          width,
-          height,
-          rgbaBuffer,
-        },
-        [rgbaBuffer],
-      );
+      this.postDecodeFrame(rgbaBuffer, width, height, resolve);
     });
+  }
+
+  private postDecodeFrame(
+    rgbaBuffer: ArrayBuffer,
+    width: number,
+    height: number,
+    resolver?: (res: DecodeResult) => void,
+  ): void {
+    const id = ++this.frameId;
+    if (resolver) {
+      this.snapshotResolvers.set(id, resolver);
+    }
+    this.worker.postMessage(
+      {
+        type: 'decode-frame',
+        id,
+        width,
+        height,
+        rgbaBuffer,
+      },
+      [rgbaBuffer],
+    );
   }
 
   private scheduleNextFrame(): void {
@@ -287,17 +295,7 @@ export class OpticalScanner {
     }
 
     this.workerBusy = true;
-    const id = ++this.frameId;
-    this.worker.postMessage(
-      {
-        type: 'decode-frame',
-        id,
-        width: targetDim,
-        height: targetDim,
-        rgbaBuffer: transferBuf,
-      },
-      [transferBuf],
-    );
+    this.postDecodeFrame(transferBuf, targetDim, targetDim);
   }
 
   private handleWorkerMessage(msg: DecodeWorkerResponse): void {
