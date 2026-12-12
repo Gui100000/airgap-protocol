@@ -230,6 +230,117 @@ async function runTests() {
     console.log('❌ FAILED:', e.message);
   }
 
+  // TEST 8: Sparse Fisher-Yates Wire-Compatibility & Boundary Verification
+  process.stdout.write('• Testing: Sparse Fisher-Yates Wire-Compatibility & Boundaries ... ');
+  try {
+    function referenceGetPacketNeighbors(fileId, packetIndex, totalBlocksK, soliton) {
+      if (totalBlocksK <= 1) return [0];
+      if (packetIndex < totalBlocksK) return [packetIndex];
+
+      const seed = (fileId ^ Math.imul(packetIndex >>> 0, 0x9e3779b9)) >>> 0;
+      const prng = new SplitMix32(seed);
+      const degree = soliton ? soliton.sampleDegree(prng) : 2;
+
+      const neighbors = [];
+      const available = new Uint32Array(totalBlocksK);
+      for (let i = 0; i < totalBlocksK; i++) available[i] = i;
+
+      let remaining = totalBlocksK;
+      for (let i = 0; i < degree; i++) {
+        const idx = prng.nextInt(remaining);
+        neighbors.push(available[idx]);
+        available[idx] = available[remaining - 1];
+        remaining--;
+      }
+      return neighbors;
+    }
+
+    function assertArraysEqual(actual, expected, label) {
+      assert(
+        actual.length === expected.length,
+        `${label}: length mismatch (got ${actual.length}, expected ${expected.length})`
+      );
+      for (let i = 0; i < expected.length; i++) {
+        assert(
+          actual[i] === expected[i],
+          `${label}: element[${i}] mismatch (got ${actual[i]}, expected ${expected[i]})`
+        );
+      }
+    }
+
+    const fileId = 0x12345678;
+    const kValues = [1, 2, 8, 500, 4000, 16000];
+
+    for (const K of kValues) {
+      const soliton = new RobustSolitonDistribution(K);
+
+      // Systematic indices (start, middle, end)
+      const sysIndices = K === 1 ? [0] : [0, Math.floor(K / 2), K - 1];
+      for (const idx of sysIndices) {
+        assertArraysEqual(
+          FountainCodec.getPacketNeighbors(fileId, idx, K, soliton),
+          referenceGetPacketNeighbors(fileId, idx, K, soliton),
+          `K=${K} systematic pkt=${idx}`
+        );
+      }
+
+      // Repair indices with RobustSolitonDistribution
+      const repairCount = K >= 4000 ? 40 : 100;
+      for (let p = 0; p < repairCount; p++) {
+        const pkt = K + p;
+        assertArraysEqual(
+          FountainCodec.getPacketNeighbors(fileId, pkt, K, soliton),
+          referenceGetPacketNeighbors(fileId, pkt, K, soliton),
+          `K=${K} repair pkt=${pkt}`
+        );
+      }
+
+      // Boundary: degree === 1
+      const deg1Soliton = { sampleDegree: () => 1 };
+      for (let p = 0; p < 10; p++) {
+        const pkt = K + p;
+        assertArraysEqual(
+          FountainCodec.getPacketNeighbors(fileId, pkt, K, deg1Soliton),
+          referenceGetPacketNeighbors(fileId, pkt, K, deg1Soliton),
+          `K=${K} degree=1 pkt=${pkt}`
+        );
+      }
+
+      // Boundary: degree === K (full permutation)
+      const degKSoliton = { sampleDegree: () => K };
+      const fullPermCount = K >= 4000 ? 2 : 5;
+      for (let p = 0; p < fullPermCount; p++) {
+        const pkt = K + p;
+        const actual = FountainCodec.getPacketNeighbors(fileId, pkt, K, degKSoliton);
+        const expected = referenceGetPacketNeighbors(fileId, pkt, K, degKSoliton);
+        assertArraysEqual(actual, expected, `K=${K} degree=K pkt=${pkt}`);
+        assert(new Set(actual).size === K, `K=${K} degree=K pkt=${pkt}: expected ${K} distinct neighbors`);
+      }
+
+      // Boundary: soliton = null (defaults to degree 2)
+      for (let p = 0; p < 10; p++) {
+        const pkt = K + p;
+        assertArraysEqual(
+          FountainCodec.getPacketNeighbors(fileId, pkt, K, null),
+          referenceGetPacketNeighbors(fileId, pkt, K, null),
+          `K=${K} soliton=null pkt=${pkt}`
+        );
+      }
+    }
+
+    // Boundary: totalBlocksK === 0
+    assertArraysEqual(
+      FountainCodec.getPacketNeighbors(fileId, 5, 0, null),
+      [0],
+      'K=0 boundary'
+    );
+
+    console.log('✅ PASSED');
+    passedTests++;
+  } catch (e) {
+    console.log('❌ FAILED:', e.message);
+  }
+
   console.log('\n====================================================');
   console.log(`📊 TEST RESULTS: ${passedTests} Passed, ${failedTests} Failed`);
   console.log('====================================================\n');
