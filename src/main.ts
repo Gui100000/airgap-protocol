@@ -1,4 +1,5 @@
 import { registerSW } from 'virtual:pwa-register';
+import { announcePolite } from './a11y.ts';
 import { ReceiverController } from './receiver.ts';
 import './styles.css';
 import { TransmitterController } from './transmitter.ts';
@@ -17,34 +18,47 @@ function setupOfflineBadge(): void {
   const badge = document.getElementById('pwaOfflineBadge');
   if (!badge) return;
 
-  const updateNetworkLabel = (swReady: boolean) => {
+  let prevState = badge.dataset.state || 'loading';
+
+  const updateNetworkLabel = (swReady: boolean, announce = true) => {
+    let nextState: 'offline' | 'ready' | 'loading';
     if (!navigator.onLine) {
       badge.textContent = 'AIR-GAPPED (OFFLINE)';
-      badge.dataset.state = 'offline';
+      nextState = 'offline';
     } else if (swReady) {
       badge.textContent = '100% OFFLINE READY';
-      badge.dataset.state = 'ready';
+      nextState = 'ready';
     } else {
       badge.textContent = 'CACHING ASSETS...';
-      badge.dataset.state = 'loading';
+      nextState = 'loading';
     }
+    badge.dataset.state = nextState;
+
+    if (announce && nextState !== prevState) {
+      if (nextState === 'offline') {
+        announcePolite('Air-gapped offline mode active.', 'pwa-network');
+      } else if (nextState === 'ready') {
+        announcePolite('Offline assets cached. Application ready for air-gapped use.', 'pwa-network');
+      }
+    }
+    prevState = nextState;
   };
 
   let isSwReady = Boolean(navigator.serviceWorker?.controller);
-  updateNetworkLabel(isSwReady);
+  updateNetworkLabel(isSwReady, false);
 
-  window.addEventListener('online', () => updateNetworkLabel(isSwReady));
-  window.addEventListener('offline', () => updateNetworkLabel(isSwReady));
+  window.addEventListener('online', () => updateNetworkLabel(isSwReady, true));
+  window.addEventListener('offline', () => updateNetworkLabel(isSwReady, true));
 
   registerSW({
     immediate: true,
     onOfflineReady() {
       isSwReady = true;
-      updateNetworkLabel(true);
+      updateNetworkLabel(true, true);
     },
     onRegisteredSW() {
       isSwReady = true;
-      updateNetworkLabel(true);
+      updateNetworkLabel(true, false);
     },
   });
 }

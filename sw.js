@@ -1,9 +1,9 @@
 /**
- * AirGap Protocol - Service Worker v2.4.0
+ * AirGap Protocol - Service Worker v2.5.0
  * 100% Offline PWA with Instant Auto-Update on Reconnect
  */
 
-const CACHE_NAME = 'airgap-cache-v2.4.0';
+const CACHE_NAME = 'airgap-cache-v2.5.0';
 
 const ASSETS_TO_CACHE = [
   './',
@@ -15,6 +15,7 @@ const ASSETS_TO_CACHE = [
   './assets/icon-512.png',
   './js/logger.js',
   './js/i18n.js',
+  './js/a11y.js',
   './js/protocol.js',
   './js/fountain.js',
   './js/qr-engine.js',

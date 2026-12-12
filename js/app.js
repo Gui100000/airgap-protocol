@@ -22,6 +22,8 @@ class AirgapApp {
     this.txStopAt100 = true;
     this.txStartTime = 0;
     this.txBytesStreamed = 0;
+    this._txFpsWarningAnnounced = false;
+    this._txCanvasPhase = null;
 
     // Receiver State
     this.rxState = 'STANDBY'; // STANDBY, SCANNING, RECEIVING, COMPLETED
@@ -183,9 +185,11 @@ class AirgapApp {
         const next = i18n.currentLang === 'it' ? 'en' : 'it';
         i18n.setLanguage(next);
         langBtn.textContent = next.toUpperCase();
-        this._updateTxUIState();
-        this._updateRxUIState();
-        this._renderConstellation();
+        const fpsWarning = document.getElementById('txFpsWarning');
+        if (fpsWarning) fpsWarning.textContent = i18n.t('txFpsWarning');
+        this._updateTxUIState({ silent: true });
+        this._updateRxUIState({ silent: true });
+        this._renderConstellation(true);
         if (this.txState === 'IDLE' && !this.txMeta) {
           this._renderTestPattern();
         }
@@ -294,10 +298,19 @@ class AirgapApp {
       this.txFps = parseInt(e.target.value, 10);
       fpsVal.textContent = `${this.txFps} FPS`;
       if (this.txFps > 25) {
+        const fpsWarnText = i18n.t('txFpsWarning');
+        fpsWarning.textContent = fpsWarnText;
         fpsWarning.style.display = 'block';
+        if (!this._txFpsWarningAnnounced) {
+          this._txFpsWarningAnnounced = true;
+          if (typeof AirgapA11y !== 'undefined') {
+            AirgapA11y.announcePolite(fpsWarnText, 'tx-fps-warning', { forceRepeat: true });
+          }
+        }
         Logger.warn('TX', `High FPS selected (${this.txFps} FPS). May challenge slower smartphone cameras.`);
       } else {
         fpsWarning.style.display = 'none';
+        this._txFpsWarningAnnounced = false;
       }
       this._updateTxEta();
       if (this.txState === 'STREAMING') {
@@ -353,6 +366,15 @@ class AirgapApp {
         size: 380,
         margin: 3
       });
+      this._txCanvasPhase = 'DEMO';
+      if (typeof AirgapA11y !== 'undefined') {
+        AirgapA11y.updateCanvasDescription(canvas, {
+          label: i18n.t('txCanvasLabel'),
+          descriptionId: 'txQrCanvasDesc',
+          description: i18n.t('txCanvasDescDemo', { ecc: this.txEcc, density: this.txChunkSize }),
+          fallbackText: i18n.t('txCanvasFallback')
+        });
+      }
     } catch (e) {}
   }
 
@@ -374,14 +396,20 @@ class AirgapApp {
       const errText = i18n.t('errorOver100Mb', { size: AirgapUtilities.formatBytes(totalSize) });
       errBanner.textContent = errText;
       errBanner.style.display = 'block';
+      if (typeof AirgapA11y !== 'undefined') {
+        AirgapA11y.announceAssertive(errText, 'tx-size-error', { forceRepeat: true });
+      }
       Logger.error('TX', `Ingestion blocked: Total size (${AirgapUtilities.formatBytes(totalSize)}) exceeds 100 MB limit.`);
       this.txState = 'IDLE';
-      this._updateTxUIState();
+      this._updateTxUIState({ silent: true });
       return;
     } else if (totalSize > 30 * 1024 * 1024) {
       const warnText = i18n.t('warnOver30Mb');
       warnBanner.textContent = warnText;
       warnBanner.style.display = 'block';
+      if (typeof AirgapA11y !== 'undefined') {
+        AirgapA11y.announcePolite(warnText, 'tx-size-warning');
+      }
       Logger.warn('TX', `Large file warning: ${AirgapUtilities.formatBytes(totalSize)} may take several minutes optically.`);
     }
 
@@ -520,8 +548,12 @@ class AirgapApp {
     if (etaEl) etaEl.textContent = timeStr;
 
     if (totalSecs > 180 && durationWarn) {
-      durationWarn.textContent = i18n.t('warnHighDuration', { duration: timeStr });
+      const durationText = i18n.t('warnHighDuration', { duration: timeStr });
+      durationWarn.textContent = durationText;
       durationWarn.style.display = 'block';
+      if (typeof AirgapA11y !== 'undefined') {
+        AirgapA11y.announcePolite(durationText, 'tx-duration-warning');
+      }
       Logger.warn('TX', `Estimated transmission duration is high (${timeStr}). Consider increasing FPS or compression.`);
     } else if (durationWarn) {
       durationWarn.style.display = 'none';
@@ -546,7 +578,11 @@ class AirgapApp {
       if (this.txStopAt100 && this.txMeta && this.txPacketIndex >= this.txMeta.totalBlocksK) {
         this._pauseTxStreaming();
         const statusText = document.getElementById('txStatusText');
-        if (statusText) statusText.textContent = i18n.t('txStatusComplete100');
+        const completeMsg = i18n.t('txStatusComplete100');
+        if (statusText) statusText.textContent = completeMsg;
+        if (typeof AirgapA11y !== 'undefined') {
+          AirgapA11y.announcePolite(completeMsg, 'tx-status');
+        }
         return;
       }
       this._requestNextTxPacket();
@@ -660,24 +696,34 @@ class AirgapApp {
 
       const isManifest = (packetPayload.flags & FLAGS.MANIFEST) !== 0 || packetPayload.packetIndex === 0xFFFFFFFF;
       const K = this.txMeta.totalBlocksK;
+      let nextPhase = 'SYSTEMATIC';
 
       if (isManifest) {
+        nextPhase = 'MANIFEST';
         pktEl.textContent = 'MANIFEST';
         progEl.textContent = `0% (0/${K})`;
         fountainEl.textContent = '0';
       } else {
         const frameNum = packetPayload.packetIndex + 1;
         if (frameNum <= K) {
+          nextPhase = 'SYSTEMATIC';
           pktEl.textContent = `#${frameNum}`;
           const pct = Math.min(100, Math.round((frameNum / K) * 100));
           progEl.textContent = `${pct}% (${frameNum}/${K})`;
           fountainEl.textContent = '0';
         } else {
+          nextPhase = 'FOUNTAIN';
           pktEl.textContent = `FOUNTAIN`;
           progEl.textContent = '100% (Completed)';
           const repairCount = frameNum - K;
           fountainEl.textContent = `+${repairCount}`;
         }
+      }
+
+      // Only update canvas description on phase transitions (never at 60 FPS)
+      if (nextPhase !== this._txCanvasPhase && typeof AirgapA11y !== 'undefined') {
+        this._txCanvasPhase = nextPhase;
+        this._updateTxCanvasA11y(nextPhase);
       }
 
       const elapsedSec = Math.max(0.1, (Date.now() - this.txStartTime) / 1000);
@@ -689,7 +735,41 @@ class AirgapApp {
     }
   }
 
-  _updateTxUIState() {
+  _updateTxCanvasA11y(phaseOverride) {
+    if (typeof AirgapA11y === 'undefined') return;
+    const canvas = document.getElementById('txQrCanvas');
+    if (!canvas) return;
+
+    const name = this.txMeta ? this.txMeta.fileName : '';
+    const blocks = this.txMeta ? this.txMeta.totalBlocksK : 0;
+    const phase = phaseOverride || this._txCanvasPhase || 'SYSTEMATIC';
+    let description;
+
+    if (!this.txMeta || this.txState === 'IDLE') {
+      description = i18n.t('txCanvasDescDemo', { ecc: this.txEcc, density: this.txChunkSize });
+    } else if (this.txState === 'PAUSED') {
+      description = i18n.t('txCanvasDescPaused', { name, frame: this.txPacketIndex });
+    } else if (this.txState === 'STOPPED') {
+      description = i18n.t('txCanvasDescStopped', { name });
+    } else if (phase === 'MANIFEST') {
+      description = i18n.t('txCanvasDescManifest', { name, blocks });
+    } else {
+      const phaseLabel = phase === 'FOUNTAIN'
+        ? i18n.t('txCanvasPhaseFountain')
+        : i18n.t('txCanvasPhaseSystematic');
+      description = i18n.t('txCanvasDescStreaming', { name, fps: this.txFps, phase: phaseLabel });
+    }
+
+    AirgapA11y.updateCanvasDescription(canvas, {
+      label: i18n.t('txCanvasLabel'),
+      descriptionId: 'txQrCanvasDesc',
+      description,
+      fallbackText: i18n.t('txCanvasFallback')
+    });
+  }
+
+  _updateTxUIState(options) {
+    const silent = options && options.silent;
     const btnStart = document.getElementById('btnStartTx');
     const btnPause = document.getElementById('btnPauseTx');
     const btnStop = document.getElementById('btnStopTx');
@@ -713,23 +793,31 @@ class AirgapApp {
     compressToggle.disabled = isStreamingOrPaused;
     stopAt100Toggle.disabled = isStreamingOrPaused;
 
+    let statusMsg = '';
     switch (this.txState) {
       case 'IDLE':
-        statusText.textContent = hasFile ? i18n.t('txStatusIdle') : i18n.t('txStatusIdle');
+        statusMsg = i18n.t('txStatusIdle');
         break;
       case 'ENCODING':
-        statusText.textContent = i18n.t('txStatusEncoding');
+        statusMsg = i18n.t('txStatusEncoding');
         break;
       case 'STREAMING':
-        statusText.textContent = i18n.t('txStatusStreaming');
+        statusMsg = i18n.t('txStatusStreaming');
         break;
       case 'PAUSED':
-        statusText.textContent = i18n.t('txStatusPaused');
+        statusMsg = i18n.t('txStatusPaused');
         break;
       case 'STOPPED':
-        statusText.textContent = i18n.t('txStatusStopped');
+        statusMsg = i18n.t('txStatusStopped');
         break;
     }
+    if (statusText && statusMsg) {
+      statusText.textContent = statusMsg;
+    }
+    if (!silent && statusMsg && typeof AirgapA11y !== 'undefined') {
+      AirgapA11y.announcePolite(statusMsg, 'tx-status');
+    }
+    this._updateTxCanvasA11y();
   }
 
   // ==========================================
@@ -944,9 +1032,21 @@ class AirgapApp {
     this._renderConstellation();
   }
 
-  _renderConstellation() {
+  _renderConstellation(forceA11yUpdate) {
     const canvas = document.getElementById('rxConstellationCanvas');
-    if (!canvas || !this.rxBlockMap) return;
+    if (!canvas) return;
+    if (!this.rxBlockMap || this.rxBlockMap.length === 0) {
+      if (typeof AirgapA11y !== 'undefined') {
+        AirgapA11y.updateCanvasDescription(canvas, {
+          label: i18n.t('rxConstellationLabel'),
+          descriptionId: 'rxConstellationDesc',
+          description: i18n.t('rxConstellationDescEmpty'),
+          fallbackText: i18n.t('rxConstellationFallback'),
+          force: true
+        });
+      }
+      return;
+    }
 
     const ctx = canvas.getContext('2d');
     const width = canvas.width = canvas.clientWidth;
@@ -961,6 +1061,10 @@ class AirgapApp {
     const cellW = width / cols;
     const cellH = height / rows;
 
+    let systematicCount = 0;
+    let fountainCount = 0;
+    let pendingCount = 0;
+
     for (let i = 0; i < K; i++) {
       const col = i % cols;
       const row = Math.floor(i / cols);
@@ -969,21 +1073,44 @@ class AirgapApp {
 
       const state = this.rxBlockMap[i];
       if (state === 1) {
+        systematicCount++;
         ctx.fillStyle = '#39ff14';
       } else if (state === 2) {
+        fountainCount++;
         ctx.fillStyle = '#00f0ff';
       } else {
+        pendingCount++;
         ctx.fillStyle = '#1c2128';
       }
 
       ctx.fillRect(x + 1, y + 1, Math.max(1, cellW - 2), Math.max(1, cellH - 2));
+    }
+
+    if (typeof AirgapA11y !== 'undefined') {
+      const solved = systematicCount + fountainCount;
+      const percent = Math.round((solved / K) * 100);
+      AirgapA11y.updateCanvasDescription(canvas, {
+        label: i18n.t('rxConstellationLabel'),
+        descriptionId: 'rxConstellationDesc',
+        description: i18n.t('rxConstellationDescActive', {
+          percent,
+          systematic: systematicCount,
+          fountain: fountainCount,
+          pending: pendingCount,
+          total: K
+        }),
+        fallbackText: i18n.t('rxConstellationFallback'),
+        throttleMs: 1000,
+        throttleKey: 'rx-constellation',
+        force: Boolean(forceA11yUpdate) || percent === 0 || percent === 100
+      });
     }
   }
 
   _onDecodingComplete(result) {
     this.rxState = 'COMPLETED';
     this._releaseWakeLock();
-    this._updateRxUIState();
+    this._updateRxUIState({ silent: true });
     this._playChimeSuccess();
 
     this.rxCompletedBlob = new Blob([result.reconstructedBuffer], { type: result.mimeType });
@@ -993,26 +1120,51 @@ class AirgapApp {
     const title = document.getElementById('rxCompletionTitle');
     const shaText = document.getElementById('rxCompletionSha');
 
-    title.textContent = i18n.t('rxStatusComplete');
+    const statusMsg = i18n.t('rxStatusComplete');
+    title.textContent = statusMsg;
     shaText.textContent = `SHA-256: ${result.sha256} ${result.hashMatched ? '✓ (Bit-Exact)' : '⚠️ (Mismatch)'}`;
     banner.classList.add('active');
+
+    if (typeof AirgapA11y !== 'undefined') {
+      const verification = result.hashMatched
+        ? i18n.t('rxVerificationPassed')
+        : i18n.t('rxVerificationFailed');
+      const announceText = i18n.t('rxCompletionAnnounce', {
+        status: statusMsg,
+        name: result.fileName,
+        verification
+      });
+      if (result.hashMatched) {
+        AirgapA11y.announcePolite(announceText, 'rx-complete');
+      } else {
+        AirgapA11y.announceAssertive(announceText, 'rx-complete', { forceRepeat: true });
+      }
+    }
 
     Logger.success('RX', `100% RECOVERY COMPLETE in ${(result.durationMs / 1000).toFixed(2)}s! SHA-256: ${result.sha256}`);
   }
 
-  _updateRxUIState() {
+  _updateRxUIState(options) {
+    const silent = options && options.silent;
     const statusText = document.getElementById('rxStatusText');
+    let statusMsg = '';
     switch (this.rxState) {
       case 'STANDBY':
       case 'SCANNING':
-        statusText.textContent = i18n.t('rxStatusWaiting');
+        statusMsg = i18n.t('rxStatusWaiting');
         break;
       case 'RECEIVING':
-        statusText.textContent = i18n.t('rxStatusReceiving');
+        statusMsg = i18n.t('rxStatusReceiving');
         break;
       case 'COMPLETED':
-        statusText.textContent = i18n.t('rxStatusComplete');
+        statusMsg = i18n.t('rxStatusComplete');
         break;
+    }
+    if (statusText && statusMsg) {
+      statusText.textContent = statusMsg;
+    }
+    if (!silent && statusMsg && typeof AirgapA11y !== 'undefined') {
+      AirgapA11y.announcePolite(statusMsg, 'rx-status');
     }
   }
 
@@ -1153,6 +1305,16 @@ class AirgapApp {
         splitResults.appendChild(hintDiv);
         splitResults.appendChild(listEl);
 
+        if (typeof AirgapA11y !== 'undefined') {
+          AirgapA11y.announcePolite(
+            i18n.t('splitResultAnnounce', {
+              parts: res.totalParts,
+              size: AirgapUtilities.formatBytes(zipBlob.size)
+            }),
+            'util-split'
+          );
+        }
+
         Logger.success('TOOLS', `File split successfully into ${res.totalParts} parts.`);
       } catch (err) {
         if (err.message === 'MAX_PARTS_EXCEEDED') {
@@ -1227,6 +1389,17 @@ class AirgapApp {
           warnDiv.textContent = i18n.t('errorMergerNoParts');
           mergeResults.appendChild(warnDiv);
           Logger.warn('TOOLS', 'Merged files without .part1, .part2 naming.');
+        }
+
+        if (typeof AirgapA11y !== 'undefined') {
+          const mergeKey = merged.hasUnnumberedFiles ? 'mergeResultUnnumberedAnnounce' : 'mergeResultAnnounce';
+          AirgapA11y.announcePolite(
+            i18n.t(mergeKey, {
+              name: merged.name,
+              size: AirgapUtilities.formatBytes(merged.size)
+            }),
+            'util-merge'
+          );
         }
 
         Logger.success('TOOLS', `Assembled unified file: ${merged.name}`);
@@ -1337,6 +1510,19 @@ class AirgapApp {
         optResults.appendChild(origRow);
         optResults.appendChild(optRow);
         optResults.appendChild(optLink);
+
+        if (typeof AirgapA11y !== 'undefined') {
+          const optKey = res.isReduced ? 'optResultAnnounceReduced' : 'optResultAnnounceLarger';
+          AirgapA11y.announcePolite(
+            i18n.t(optKey, {
+              name: res.name,
+              orig: AirgapUtilities.formatBytes(res.originalSize),
+              opt: AirgapUtilities.formatBytes(res.optimizedSize),
+              pct: res.percentChange
+            }),
+            'util-opt'
+          );
+        }
         
         Logger.success('TOOLS', `Image processed: ${percentText}`);
       } catch (err) {

@@ -1,3 +1,4 @@
+import { announceAssertive, announcePolite, updateCanvasDescription } from './a11y.ts';
 import type { EccLevel, QrFrame, TxMetadata } from './types.ts';
 import { ensureWasmReady, WasmTransmitter } from './wasm-bridge.ts';
 
@@ -44,6 +45,8 @@ export class TransmitterController {
   private isPlaying = false;
   private currentIndex = 0;
   private targetFps = 10;
+  private highFpsWarned = false;
+  private lastCanvasPhase: string | null = null;
   private timerId: number | null = null;
   private wakeLock: WakeLockSentinel | null = null;
 
@@ -127,6 +130,18 @@ export class TransmitterController {
     this.fpsSlider.addEventListener('input', () => {
       this.targetFps = Number(this.fpsSlider.value) || 10;
       this.fpsValue.textContent = `${this.targetFps} FPS`;
+      if (this.targetFps > 25) {
+        if (!this.highFpsWarned) {
+          this.highFpsWarned = true;
+          announcePolite(
+            'High frame rate above 25 FPS selected. Slower smartphone cameras may drop frames.',
+            'tx-fps-warning',
+            { forceRepeat: true },
+          );
+        }
+      } else {
+        this.highFpsWarned = false;
+      }
       if (this.isPlaying) {
         this.restartTimer();
       }
@@ -181,10 +196,55 @@ export class TransmitterController {
     );
   }
 
+  private setStatus(
+    message: string,
+    politeness: 'polite' | 'assertive' | 'silent' = 'polite',
+    key = 'tx-status',
+  ): void {
+    this.statusText.textContent = message;
+    if (politeness === 'assertive') {
+      announceAssertive(message, key);
+    } else if (politeness === 'polite') {
+      announcePolite(message, key);
+    }
+  }
+
+  private updateCanvasA11y(
+    state: 'idle' | 'ready' | 'streaming' | 'paused',
+    detail?: string,
+  ): void {
+    const filename = this.metadata?.filename;
+    let description: string;
+    let fallbackText: string;
+
+    if (state === 'idle') {
+      description =
+        'Idle placeholder displayed. Select or drop a file to initialize the Rust/WASM RaptorQ fountain encoder.';
+      fallbackText =
+        'AirGap optical transmitter QR code viewport. Select a file to generate a RaptorQ QR stream.';
+    } else if (state === 'ready') {
+      description = `Ready to transmit ${filename ?? 'file'}. ${detail ?? 'Showing initial QR frame for camera alignment.'}`;
+      fallbackText = `QR code ready for ${filename ?? 'selected file'}.`;
+    } else if (state === 'streaming') {
+      description = `Actively streaming QR fountain packets for ${filename ?? 'file'} at ${this.targetFps} FPS.${detail ? ` ${detail}` : ''}`;
+      fallbackText = `Streaming RaptorQ QR frames for ${filename ?? 'selected file'}.`;
+    } else {
+      description = `Transmission paused for ${filename ?? 'file'} at frame #${this.currentIndex + 1}.${detail ? ` ${detail}` : ''}`;
+      fallbackText = `Paused QR code frame #${this.currentIndex + 1} for ${filename ?? 'selected file'}.`;
+    }
+
+    updateCanvasDescription(this.canvas, {
+      label: 'Optical transmitter QR code display',
+      descriptionId: 'txQrCanvasDesc',
+      description,
+      fallbackText,
+    });
+  }
+
   async loadBytes(bytes: Uint8Array, name: string, mime: string): Promise<void> {
     this.pause();
     this.currentFile = { bytes, name, mime };
-    this.statusText.textContent = 'Packaging file & initializing RaptorQ WASM encoder...';
+    this.setStatus('Packaging file & initializing RaptorQ WASM encoder...', 'polite', 'tx-status');
     await this.initializeEncoder();
   }
 
@@ -211,6 +271,7 @@ export class TransmitterController {
 
       this.metadata = this.wasmTx.metadata() as TxMetadata;
       this.currentIndex = 0;
+      this.lastCanvasPhase = null;
 
       this.renderMetadata(this.metadata);
       this.btnStartPause.disabled = false;
@@ -221,9 +282,21 @@ export class TransmitterController {
 
       // Render frame 0 immediately so the user can align the receiver camera.
       this.renderFrameAt(0);
-      this.statusText.textContent = `Ready to stream ${this.metadata.totalSourcePackets} source blocks + unlimited RaptorQ repair packets.`;
+      this.updateCanvasA11y(
+        'ready',
+        `Showing frame #1 of ${this.metadata.totalSourcePackets} source blocks.`,
+      );
+      this.setStatus(
+        `Ready to stream ${this.metadata.totalSourcePackets} source blocks + unlimited RaptorQ repair packets.`,
+        'polite',
+        'tx-status',
+      );
     } catch (err) {
-      this.statusText.textContent = `Encoder error: ${err instanceof Error ? err.message : String(err)}`;
+      this.setStatus(
+        `Encoder error: ${err instanceof Error ? err.message : String(err)}`,
+        'assertive',
+        'tx-error',
+      );
     }
   }
 
@@ -262,12 +335,18 @@ export class TransmitterController {
     this.isPlaying = true;
     this.btnStartPause.textContent = 'PAUSE STREAM';
     this.btnStartPause.classList.add('active-stream');
-    this.statusText.textContent = `Streaming RaptorQ fountain codes at ${this.targetFps} FPS. Receiver can join at any frame.`;
+    this.setStatus(
+      `Streaming RaptorQ fountain codes at ${this.targetFps} FPS. Receiver can join at any frame.`,
+      'polite',
+      'tx-status',
+    );
+    this.updateCanvasA11y('streaming');
     void this.requestWakeLock();
     this.restartTimer();
   }
 
   pause(): void {
+    const wasPlaying = this.isPlaying;
     this.isPlaying = false;
     if (this.timerId !== null) {
       window.clearInterval(this.timerId);
@@ -277,7 +356,12 @@ export class TransmitterController {
     if (this.wasmTx) {
       this.btnStartPause.textContent = 'RESUME STREAM';
       this.btnStartPause.classList.remove('active-stream');
-      this.statusText.textContent = `Paused at frame #${this.currentIndex}.`;
+      if (wasPlaying) {
+        this.setStatus(`Paused at frame #${this.currentIndex}.`, 'polite', 'tx-status');
+        this.updateCanvasA11y('paused');
+      } else {
+        this.statusText.textContent = `Paused at frame #${this.currentIndex}.`;
+      }
     }
   }
 
@@ -290,6 +374,7 @@ export class TransmitterController {
     this.currentFile = null;
     this.metadata = null;
     this.currentIndex = 0;
+    this.lastCanvasPhase = null;
     this.fileInput.value = '';
     this.metaCard.style.display = 'none';
     this.btnStartPause.disabled = true;
@@ -301,7 +386,11 @@ export class TransmitterController {
     this.statMode.textContent = 'IDLE';
     this.statRate.textContent = '0.0 KB/s';
     this.statQrDim.textContent = '—';
-    this.statusText.textContent = 'Select or drop any file to initialize the Rust/WASM RaptorQ fountain encoder.';
+    this.setStatus(
+      'Select or drop any file to initialize the Rust/WASM RaptorQ fountain encoder.',
+      'polite',
+      'tx-status',
+    );
     this.drawIdlePlaceholder();
   }
 
@@ -326,9 +415,24 @@ export class TransmitterController {
     this.statFrame.textContent = frame.isRepair
       ? `#${frame.packetIndex} (R+${frame.packetIndex - k + 1})`
       : `#${frame.packetIndex + 1} / ${k}`;
+    const phase = frame.isRepair ? 'repair' : 'systematic';
     this.statMode.textContent = frame.isRepair ? 'RAPTORQ REPAIR' : 'SYSTEMATIC';
-    this.statMode.dataset.mode = frame.isRepair ? 'repair' : 'systematic';
+    this.statMode.dataset.mode = phase;
     this.statQrDim.textContent = `${frame.width}×${frame.width} (${frame.wireBytes} B)`;
+
+    // Update canvas description only on phase transition (never every 60 FPS frame)
+    if (this.isPlaying && phase !== this.lastCanvasPhase) {
+      this.lastCanvasPhase = phase;
+      const phaseDetail = frame.isRepair
+        ? 'Emitting RaptorQ repair packets.'
+        : `Emitting systematic source blocks (${k} total).`;
+      this.updateCanvasA11y('streaming', phaseDetail);
+    } else if (!this.isPlaying) {
+      this.lastCanvasPhase = phase;
+      const phaseLabel = frame.isRepair ? 'RaptorQ repair frame' : `source block #${frame.packetIndex + 1} of ${k}`;
+      this.updateCanvasA11y('paused', `Displaying ${phaseLabel}.`);
+    }
+
     return frame;
   }
 
@@ -382,6 +486,7 @@ export class TransmitterController {
     this.ctx.fillStyle = '#57606a';
     this.ctx.font = '13px ui-monospace, SFMono-Regular, Menlo, monospace';
     this.ctx.fillText('Select a file to emit RaptorQ QR stream', dim / 2, dim / 2 + 16);
+    this.updateCanvasA11y('idle');
   }
 
   getCanvas(): HTMLCanvasElement {

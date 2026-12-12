@@ -1,3 +1,4 @@
+import { announceAssertive, announcePolite } from './a11y.ts';
 import { OpticalScanner } from './scanner.ts';
 import type {
   ActiveDecoderBackend,
@@ -85,7 +86,7 @@ export class ReceiverController {
         this.statScanFps.textContent = `${scanFps} FPS (${lastDecodeMs.toFixed(1)} ms)`;
       },
       onError: (msg) => {
-        this.statusText.textContent = msg;
+        this.setStatus(msg, 'assertive', 'rx-error');
       },
     });
 
@@ -144,19 +145,37 @@ export class ReceiverController {
     });
   }
 
+  private setStatus(
+    message: string,
+    politeness: 'polite' | 'assertive' | 'silent' = 'polite',
+    key = 'rx-status',
+    throttleMs?: number,
+  ): void {
+    this.statusText.textContent = message;
+    if (politeness === 'assertive') {
+      announceAssertive(message, key, { throttleMs });
+    } else if (politeness === 'polite') {
+      announcePolite(message, key, { throttleMs });
+    }
+  }
+
   async startCamera(deviceId?: string): Promise<void> {
     try {
       await this.initWasmReceiver();
-      this.statusText.textContent = 'Requesting rear camera (720p, continuous autofocus)...';
+      this.setStatus('Requesting rear camera (720p, continuous autofocus)...', 'polite', 'rx-status');
       await this.scanner.startCamera(deviceId || this.cameraSelect.value || undefined);
       this.isCameraActive = true;
       this.btnStartCam.style.display = 'none';
       this.btnStopCam.style.display = 'block';
       this.scanline.classList.add('active');
-      this.statusText.textContent = 'Scanning optical QR stream — align QR inside the reticle.';
+      this.setStatus('Scanning optical QR stream — align QR inside the reticle.', 'polite', 'rx-status');
       await this.populateCameras();
     } catch (err) {
-      this.statusText.textContent = `Camera error: ${err instanceof Error ? err.message : String(err)}`;
+      this.setStatus(
+        `Camera error: ${err instanceof Error ? err.message : String(err)}`,
+        'assertive',
+        'rx-error',
+      );
     }
   }
 
@@ -208,7 +227,7 @@ export class ReceiverController {
       }
     }
     if (decodedCount === 0) {
-      this.statusText.textContent = 'No valid AirGap QR code detected in uploaded image(s).';
+      this.setStatus('No valid AirGap QR code detected in uploaded image(s).', 'assertive', 'rx-error');
     }
   }
 
@@ -252,6 +271,11 @@ export class ReceiverController {
       } else if (status.accepted) {
         const kind = status.isRepair ? 'repair' : 'source';
         this.statusText.textContent = `Receiving ${kind} packets via ${backend} (${durationMs.toFixed(1)} ms)...`;
+        announcePolite(
+          `Receiving optical stream: ${pct}% complete, ${status.uniquePackets} of ${status.estimatedTotal} packets.`,
+          'rx-progress',
+          { throttleMs: 2000 },
+        );
       }
 
       return status;
@@ -276,8 +300,16 @@ export class ReceiverController {
       this.completionSha.textContent = file.sha256;
       this.statusText.textContent =
         'File reconstructed bit-for-bit and SHA-256 integrity verified!';
+      announcePolite(
+        `Reconstruction complete for ${file.filename} (${formatBytes(file.originalSize)}). SHA-256 integrity verified bit-exact.`,
+        'rx-complete',
+      );
     } catch (err) {
-      this.statusText.textContent = `Reconstruction failed: ${err instanceof Error ? err.message : String(err)}`;
+      this.setStatus(
+        `Reconstruction failed: ${err instanceof Error ? err.message : String(err)}`,
+        'assertive',
+        'rx-error',
+      );
     }
   }
 
@@ -325,7 +357,7 @@ export class ReceiverController {
     this.statUnique.textContent = '0 / 0';
     this.statDuplicates.textContent = '0';
     this.statSession.textContent = '—';
-    this.statusText.textContent = 'Session cleared. Awaiting AirGap QR frames...';
+    this.setStatus('Session cleared. Awaiting AirGap QR frames...', 'polite', 'rx-status');
   }
 
   getReconstructedFile(): ReconstructedFile | null {
