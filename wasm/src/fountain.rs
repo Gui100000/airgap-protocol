@@ -144,7 +144,6 @@ pub struct IngestStatus {
 
 pub struct FountainReceiver {
     session_id: Option<u32>,
-    oti: Option<ObjectTransmissionInformation>,
     decoder: Option<Decoder>,
     seen_packets: HashSet<(u8, u32)>,
     duplicate_count: u32,
@@ -162,7 +161,6 @@ impl FountainReceiver {
     pub fn new() -> Self {
         Self {
             session_id: None,
-            oti: None,
             decoder: None,
             seen_packets: HashSet::new(),
             duplicate_count: 0,
@@ -173,7 +171,6 @@ impl FountainReceiver {
 
     pub fn reset(&mut self) {
         self.session_id = None;
-        self.oti = None;
         self.decoder = None;
         self.seen_packets.clear();
         self.duplicate_count = 0;
@@ -187,10 +184,6 @@ impl FountainReceiver {
 
     pub fn take_reconstructed(&mut self) -> Option<Vec<u8>> {
         self.reconstructed.take()
-    }
-
-    pub fn reconstructed_ref(&self) -> Option<&[u8]> {
-        self.reconstructed.as_deref()
     }
 
     /// Parses an `"AG1:..."` QR payload and feeds it into the RaptorQ decoder.
@@ -222,7 +215,6 @@ impl FountainReceiver {
         if self.session_id != Some(session_id) {
             self.reset();
             self.session_id = Some(session_id);
-            self.oti = Some(oti);
             self.decoder = Some(Decoder::new(oti));
             let sym = oti.symbol_size() as u64;
             self.estimated_total = ((oti.transfer_length() + sym - 1) / sym).max(1) as u32;

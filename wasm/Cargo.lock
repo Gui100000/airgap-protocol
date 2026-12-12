@@ -6,7 +6,6 @@ version = 4
 name = "airgap-wasm"
 version = "0.1.0"
 dependencies = [
- "js-sys",
  "lz4_flex",
  "qrcode",
  "raptorq",
