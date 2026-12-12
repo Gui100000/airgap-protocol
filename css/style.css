@@ -811,6 +811,9 @@ body::before {
   box-shadow: 0 0 16px rgba(0, 240, 255, 0.4), inset 0 0 16px rgba(0, 240, 255, 0.2);
   border-radius: 14px;
   position: relative;
+}
+
+.camera-wrapper.scanning .target-box {
   animation: scan-pulse 2s infinite ease-in-out;
 }
 
@@ -820,10 +823,15 @@ body::before {
 }
 
 .laser-scanline {
+  display: none;
   position: absolute;
   top: 0; left: 0; width: 100%; height: 2px;
   background: var(--neon-green);
   box-shadow: 0 0 12px var(--neon-green);
+}
+
+.camera-wrapper.scanning .laser-scanline {
+  display: block;
   animation: laser-sweep 2.2s infinite linear;
 }
 
@@ -896,4 +904,63 @@ body::before {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--neon-cyan);
+}
+
+/* Reduced Motion Support (WCAG 2.2 SC 2.2.2 & SC 2.3.3 / C39) */
+@media (prefers-reduced-motion: reduce) {
+  body:not([data-reduced-motion="false"]) .airgap-badge::before,
+  body:not([data-reduced-motion="false"]) .target-box,
+  body:not([data-reduced-motion="false"]) .camera-wrapper.scanning .target-box,
+  body:not([data-reduced-motion="false"]) .laser-scanline,
+  body:not([data-reduced-motion="false"]) .camera-wrapper.scanning .laser-scanline,
+  body:not([data-reduced-motion="false"]) .tab-panel.active,
+  body:not([data-reduced-motion="false"]) .completion-banner.active {
+    animation: none;
+  }
+
+  body:not([data-reduced-motion="false"]) .laser-scanline,
+  body:not([data-reduced-motion="false"]) .camera-wrapper.scanning .laser-scanline {
+    display: none;
+  }
+
+  body:not([data-reduced-motion="false"]) .lang-toggle,
+  body:not([data-reduced-motion="false"]) .tab-btn,
+  body:not([data-reduced-motion="false"]) .btn-primary,
+  body:not([data-reduced-motion="false"]) .btn-secondary,
+  body:not([data-reduced-motion="false"]) .dropzone {
+    transition: none;
+  }
+
+  body:not([data-reduced-motion="false"]) .lang-toggle:hover,
+  body:not([data-reduced-motion="false"]) .lang-toggle:active {
+    transform: none;
+  }
+}
+
+body[data-reduced-motion="true"] .airgap-badge::before,
+body[data-reduced-motion="true"] .target-box,
+body[data-reduced-motion="true"] .camera-wrapper.scanning .target-box,
+body[data-reduced-motion="true"] .laser-scanline,
+body[data-reduced-motion="true"] .camera-wrapper.scanning .laser-scanline,
+body[data-reduced-motion="true"] .tab-panel.active,
+body[data-reduced-motion="true"] .completion-banner.active {
+  animation: none;
+}
+
+body[data-reduced-motion="true"] .laser-scanline,
+body[data-reduced-motion="true"] .camera-wrapper.scanning .laser-scanline {
+  display: none;
+}
+
+body[data-reduced-motion="true"] .lang-toggle,
+body[data-reduced-motion="true"] .tab-btn,
+body[data-reduced-motion="true"] .btn-primary,
+body[data-reduced-motion="true"] .btn-secondary,
+body[data-reduced-motion="true"] .dropzone {
+  transition: none;
+}
+
+body[data-reduced-motion="true"] .lang-toggle:hover,
+body[data-reduced-motion="true"] .lang-toggle:active {
+  transform: none;
 }

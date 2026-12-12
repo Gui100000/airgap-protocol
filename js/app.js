@@ -756,6 +756,8 @@ class AirgapApp {
         const deviceId = camSelect.value || null;
         await this.scanner.startCamera(deviceId);
         this.rxState = 'SCANNING';
+        const cameraWrapper = document.querySelector('.camera-wrapper');
+        if (cameraWrapper) cameraWrapper.classList.add('scanning');
         this._requestWakeLock();
         this._updateRxUIState();
         btnStartCam.style.display = 'none';
@@ -842,6 +844,8 @@ class AirgapApp {
       this.scanner.stopCamera();
     }
     this.rxState = 'STANDBY';
+    const cameraWrapper = document.querySelector('.camera-wrapper');
+    if (cameraWrapper) cameraWrapper.classList.remove('scanning');
     this._releaseWakeLock();
     this._updateRxUIState();
     document.getElementById('btnStartCam').style.display = 'inline-block';
@@ -1352,11 +1356,82 @@ class AirgapApp {
   _bindSettingsAndLogs() {
     const themeSelect = document.getElementById('prefThemeSelect');
     const soundToggle = document.getElementById('prefSoundToggle');
+    const reducedMotionToggle = document.getElementById('prefReducedMotionToggle');
+    const motionToggleBtn = document.getElementById('motionToggleBtn');
     const volumeSlider = document.getElementById('prefVolumeSlider');
     const volumeVal = document.getElementById('prefVolumeVal');
     const btnClearLogs = document.getElementById('btnClearLogs');
     const btnExportLogs = document.getElementById('btnExportLogs');
     const logFilter = document.getElementById('logsFilterSelect');
+
+    let hasReducedMotionOverride = false;
+    let isReducedMotion = false;
+    try {
+      const storedMotion = localStorage.getItem('airgap_reduced_motion');
+      if (storedMotion === 'true' || storedMotion === 'false') {
+        hasReducedMotionOverride = true;
+        isReducedMotion = storedMotion === 'true';
+      } else if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        isReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      }
+    } catch (e) {
+      if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        isReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      }
+    }
+
+    const applyReducedMotionState = (reduced, persist = false) => {
+      isReducedMotion = Boolean(reduced);
+      document.body.dataset.reducedMotion = String(isReducedMotion);
+      if (persist) {
+        hasReducedMotionOverride = true;
+        try {
+          localStorage.setItem('airgap_reduced_motion', String(isReducedMotion));
+        } catch (e) {}
+      }
+      if (reducedMotionToggle) {
+        reducedMotionToggle.checked = isReducedMotion;
+      }
+      if (motionToggleBtn) {
+        motionToggleBtn.setAttribute('aria-pressed', String(isReducedMotion));
+        motionToggleBtn.textContent = i18n.t(isReducedMotion ? 'motionToggleOff' : 'motionToggleOn');
+      }
+    };
+
+    applyReducedMotionState(isReducedMotion, false);
+
+    if (motionToggleBtn) {
+      motionToggleBtn.addEventListener('click', () => {
+        this._vibrate(10);
+        applyReducedMotionState(!isReducedMotion, true);
+      });
+    }
+
+    if (reducedMotionToggle) {
+      reducedMotionToggle.addEventListener('change', (e) => {
+        this._vibrate(10);
+        applyReducedMotionState(e.target.checked, true);
+      });
+    }
+
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+      if (typeof mql.addEventListener === 'function') {
+        mql.addEventListener('change', (event) => {
+          if (!hasReducedMotionOverride) {
+            applyReducedMotionState(event.matches, false);
+          }
+        });
+      }
+    }
+
+    if (typeof i18n !== 'undefined' && typeof i18n.onLanguageChange === 'function') {
+      i18n.onLanguageChange(() => {
+        if (motionToggleBtn) {
+          motionToggleBtn.textContent = i18n.t(isReducedMotion ? 'motionToggleOff' : 'motionToggleOn');
+        }
+      });
+    }
 
     themeSelect.addEventListener('change', (e) => {
       this._vibrate(10);

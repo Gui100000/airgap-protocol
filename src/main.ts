@@ -1,5 +1,6 @@
 import { registerSW } from 'virtual:pwa-register';
 import { ReceiverController } from './receiver.ts';
+import { setupReducedMotion, type ReducedMotionController } from './reduced-motion.ts';
 import './styles.css';
 import { TransmitterController } from './transmitter.ts';
 import { ensureWasmReady } from './wasm-bridge.ts';
@@ -9,6 +10,7 @@ declare global {
     __AIRGAP_APP__?: {
       tx: TransmitterController;
       rx: ReceiverController;
+      reducedMotion: ReducedMotionController;
     };
   }
 }
@@ -76,6 +78,7 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
 }
 
 async function bootstrap(): Promise<void> {
+  const reducedMotion = setupReducedMotion();
   setupOfflineBadge();
   await ensureWasmReady();
 
@@ -83,7 +86,7 @@ async function bootstrap(): Promise<void> {
   const rx = new ReceiverController();
   setupTabs(tx, rx);
 
-  window.__AIRGAP_APP__ = { tx, rx };
+  window.__AIRGAP_APP__ = { tx, rx, reducedMotion };
 }
 
 void bootstrap();
