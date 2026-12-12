@@ -47,6 +47,20 @@ self.onmessage = async function(e) {
         if (packet.flags & FLAGS.MANIFEST) {
           const manifest = ProtocolEngine.deserializeManifest(packet.payload);
           if (manifest) {
+            if (manifest.origSize !== undefined && manifest.origSize !== null && manifest.origSize !== 0) {
+              if (
+                typeof manifest.origSize !== 'number' ||
+                !Number.isInteger(manifest.origSize) ||
+                manifest.origSize < 0 ||
+                manifest.origSize > MAX_DECOMPRESSED_BYTES
+              ) {
+                self.postMessage({
+                  type: 'DECODER_ERROR',
+                  payload: { error: `Invalid manifest origSize: ${manifest.origSize}` }
+                });
+                return;
+              }
+            }
             if (!session || session.fileId !== packet.fileId) {
               initSession(packet.fileId, manifest.totalBlocksK, manifest.chunkSize);
             }
@@ -103,11 +117,24 @@ self.onmessage = async function(e) {
           // Reconstruct raw buffer
           let reconstructed = session.solver.reconstructBuffer();
 
+          // Slice to declared fileSize when valid (trims trailing fountain block padding)
+          if (
+            session.manifest &&
+            typeof session.manifest.fileSize === 'number' &&
+            Number.isInteger(session.manifest.fileSize) &&
+            session.manifest.fileSize > 0 &&
+            session.manifest.fileSize < reconstructed.byteLength
+          ) {
+            reconstructed = reconstructed.subarray(0, session.manifest.fileSize);
+          }
+
           // Decompress if flag set
           if (session.manifest && session.manifest.isCompressed) {
-            reconstructed = await ProtocolEngine.decompress(reconstructed);
-          } else if (session.manifest && session.manifest.fileSize) {
-            reconstructed = reconstructed.subarray(0, session.manifest.fileSize);
+            const maxDecompressedBytes = Math.min(
+              session.manifest.origSize || MAX_DECOMPRESSED_BYTES,
+              MAX_DECOMPRESSED_BYTES
+            );
+            reconstructed = await ProtocolEngine.decompress(reconstructed, maxDecompressedBytes);
           }
 
           // Compute SHA-256
