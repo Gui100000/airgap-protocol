@@ -882,6 +882,15 @@ body::before {
   margin-bottom: 8px;
 }
 
+.completion-banner.verification-failed {
+  background: rgba(255, 0, 85, 0.12);
+  border-color: var(--neon-crimson);
+}
+
+.completion-banner.verification-failed .completion-title {
+  color: var(--neon-crimson);
+}
+
 /* Custom Scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

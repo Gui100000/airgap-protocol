@@ -806,7 +806,7 @@ class AirgapApp {
 
     btnDownload.addEventListener('click', () => {
       this._vibrate([20, 40, 20]);
-      if (this.rxCompletedBlob) {
+      if (this.rxState === 'COMPLETED' && this.rxCompletedBlob) {
         const url = URL.createObjectURL(this.rxCompletedBlob);
         const a = document.createElement('a');
         a.href = url;
@@ -981,27 +981,83 @@ class AirgapApp {
   }
 
   _onDecodingComplete(result) {
-    this.rxState = 'COMPLETED';
     this._releaseWakeLock();
+
+    const banner = document.getElementById('rxCompletionBanner');
+    const title = document.getElementById('rxCompletionTitle');
+    const shaText = document.getElementById('rxCompletionSha');
+    const btnDownload = document.getElementById('btnDownloadReconstructed');
+
+    const isVerified = Boolean(
+      result &&
+      result.hashMatched === true &&
+      typeof result.expectedSha256 === 'string' &&
+      /^[0-9a-f]{64}$/i.test(result.expectedSha256)
+    );
+
+    if (!isVerified) {
+      this.rxState = 'VERIFICATION_FAILED';
+      this.rxCompletedBlob = null;
+      this.rxCompletedName = '';
+      this._updateRxUIState();
+
+      if (btnDownload) {
+        btnDownload.disabled = true;
+        btnDownload.style.display = 'none';
+      }
+
+      if (title) {
+        title.textContent = i18n.t('rxVerificationFailed');
+      }
+      if (shaText) {
+        const computedSha = result && result.sha256 ? result.sha256 : 'N/A';
+        if (result && result.expectedSha256) {
+          shaText.textContent = `SHA-256: ${computedSha} ⚠️ (Mismatch — Expected: ${result.expectedSha256})`;
+        } else {
+          shaText.textContent = `SHA-256: ${computedSha} ⚠️ (Missing or Invalid Manifest)`;
+        }
+      }
+      if (banner) {
+        banner.classList.add('active');
+        banner.classList.add('verification-failed');
+      }
+
+      const failureReason = (result && result.expectedSha256)
+        ? `SHA-256 mismatch (computed=${result.sha256}, expected=${result.expectedSha256})`
+        : `missing or invalid manifest SHA-256 (computed=${result ? result.sha256 : 'N/A'})`;
+      Logger.error('RX', `Verification failed: ${failureReason}. Download blocked.`);
+      return;
+    }
+
+    this.rxState = 'COMPLETED';
     this._updateRxUIState();
     this._playChimeSuccess();
 
     this.rxCompletedBlob = new Blob([result.reconstructedBuffer], { type: result.mimeType });
     this.rxCompletedName = result.fileName;
 
-    const banner = document.getElementById('rxCompletionBanner');
-    const title = document.getElementById('rxCompletionTitle');
-    const shaText = document.getElementById('rxCompletionSha');
+    if (btnDownload) {
+      btnDownload.disabled = false;
+      btnDownload.style.display = '';
+    }
 
-    title.textContent = i18n.t('rxStatusComplete');
-    shaText.textContent = `SHA-256: ${result.sha256} ${result.hashMatched ? '✓ (Bit-Exact)' : '⚠️ (Mismatch)'}`;
-    banner.classList.add('active');
+    if (title) {
+      title.textContent = i18n.t('rxStatusComplete');
+    }
+    if (shaText) {
+      shaText.textContent = `SHA-256: ${result.sha256} ✓ (Bit-Exact)`;
+    }
+    if (banner) {
+      banner.classList.remove('verification-failed');
+      banner.classList.add('active');
+    }
 
     Logger.success('RX', `100% RECOVERY COMPLETE in ${(result.durationMs / 1000).toFixed(2)}s! SHA-256: ${result.sha256}`);
   }
 
   _updateRxUIState() {
     const statusText = document.getElementById('rxStatusText');
+    if (!statusText) return;
     switch (this.rxState) {
       case 'STANDBY':
       case 'SCANNING':
@@ -1012,6 +1068,9 @@ class AirgapApp {
         break;
       case 'COMPLETED':
         statusText.textContent = i18n.t('rxStatusComplete');
+        break;
+      case 'VERIFICATION_FAILED':
+        statusText.textContent = i18n.t('rxVerificationFailed');
         break;
     }
   }
@@ -1427,7 +1486,13 @@ class AirgapApp {
   }
 }
 
-window.addEventListener('DOMContentLoaded', () => {
-  window.app = new AirgapApp();
-  window.app.init();
-});
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('DOMContentLoaded', () => {
+    window.app = new AirgapApp();
+    window.app.init();
+  });
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { AirgapApp };
+}

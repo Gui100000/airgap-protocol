@@ -35,6 +35,9 @@ jobs:
     - name: Run Standalone QR Matrix Generator Test Suite
       run: node tests/test-qr.js
 
+    - name: Run Receiver Manifest & SHA-256 Verification Test Suite
+      run: node tests/test-rx-verification.js
+
   verify-rust-wasm-pwa:
     name: Rust/WASM Core Tests & Vite PWA Build
     runs-on: ubuntu-latest
