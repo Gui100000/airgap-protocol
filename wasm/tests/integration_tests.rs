@@ -75,6 +75,35 @@ fn framing_detects_sha256_corruption() {
 }
 
 #[test]
+fn framing_rejects_overflowing_meta_len() {
+    // Cover meta_len from u32::MAX - 13 (0xFFFFFFF2, just below 32-bit meta_end + 4 overflow)
+    // through u32::MAX - 12..=u32::MAX - 9 (0xFFFFFFF3..=0xFFFFFFF6, where 9 + meta_len fits
+    // in 32-bit usize but meta_end + 4 wraps) and u32::MAX - 8..=u32::MAX (where 9 + meta_len
+    // overflows 32-bit usize).
+    for meta_len in (u32::MAX - 13)..=u32::MAX {
+        let mut container = Vec::with_capacity(13);
+        container.extend_from_slice(b"AGP1");
+        container.push(0x00); // flags = uncompressed
+        container.extend_from_slice(&meta_len.to_le_bytes());
+        container.extend_from_slice(&0u32.to_le_bytes()); // 4 trailing bytes (total length 13)
+
+        let err = unpack_file(&container)
+            .expect_err(&format!("meta_len=0x{meta_len:08X} must return Err"));
+        if usize::BITS == 32 && meta_len >= u32::MAX - 12 {
+            assert!(
+                err.contains("Metadata length overflow"),
+                "expected overflow error for meta_len=0x{meta_len:08X}, got: {err}"
+            );
+        } else {
+            assert!(
+                err.contains("Container truncated in metadata section"),
+                "expected truncation error for meta_len=0x{meta_len:08X}, got: {err}"
+            );
+        }
+    }
+}
+
+#[test]
 fn fountain_round_trip_with_40_percent_packet_loss_and_duplicates() {
     let original = pseudo_random_bytes(16 * 1024, 1337);
     let packaged = pack_file(&original, "firmware.bin", "application/octet-stream").expect("pack");
