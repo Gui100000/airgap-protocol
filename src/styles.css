@@ -193,9 +193,14 @@ body {
 }
 
 .dropzone:hover,
-.dropzone.dragover {
+.dropzone.dragover,
+.dropzone:focus-within {
   border-color: var(--neon-cyan);
   background: rgba(0, 240, 255, 0.08);
+}
+
+.dropzone:focus-within {
+  box-shadow: 0 0 0 2px rgba(0, 240, 255, 0.35);
 }
 
 .dropzone input[type='file'] {
@@ -548,11 +553,30 @@ body {
   transition: width 0.18s ease;
 }
 
+/* Screen-reader-only visually hidden utility */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* Snapshot upload label */
 .snapshot-label {
+  position: relative;
   display: block;
   text-align: center;
   margin-top: 10px;
+}
+
+.snapshot-label:focus-within {
+  border-color: var(--neon-cyan);
+  box-shadow: 0 0 0 2px rgba(0, 240, 255, 0.35);
 }
 
 /* Completion Banner */

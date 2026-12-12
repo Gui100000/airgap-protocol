@@ -29,17 +29,31 @@
   </header>
 
   <nav class="tab-bar" role="tablist" aria-label="Transfer Mode">
-    <button class="tab-btn active" role="tab" aria-selected="true" data-tab="tx">
+    <button
+      id="tab-tx"
+      class="tab-btn active"
+      role="tab"
+      aria-selected="true"
+      aria-controls="panel-tx"
+      data-tab="tx"
+    >
       Transmitter (TX)
     </button>
-    <button class="tab-btn" role="tab" aria-selected="false" data-tab="rx">
+    <button
+      id="tab-rx"
+      class="tab-btn"
+      role="tab"
+      aria-selected="false"
+      aria-controls="panel-rx"
+      data-tab="rx"
+    >
       Receiver (RX)
     </button>
   </nav>
 
   <main class="main-content">
     <!-- TRANSMITTER PANEL -->
-    <section id="panel-tx" class="tab-panel active" role="tabpanel">
+    <section id="panel-tx" class="tab-panel active" role="tabpanel" aria-labelledby="tab-tx">
       <div class="hud-grid">
         <div class="hud-card">
           <h1 class="card-title">Optical Transmitter (TX)</h1>
@@ -48,9 +62,14 @@
           </p>
 
           <div id="txDropzone" class="dropzone">
-            <input type="file" id="txFileInput" aria-label="Select file to transmit" />
-            <div class="dropzone-title">Drop any file here, click to browse, or paste (Ctrl+V)</div>
-            <div class="dropzone-hint">Any file type · 100% client-side in Rust/WebAssembly</div>
+            <input
+              type="file"
+              id="txFileInput"
+              aria-labelledby="txDropzoneTitle"
+              aria-describedby="txDropzoneHint"
+            />
+            <div id="txDropzoneTitle" class="dropzone-title">Drop any file here, click to browse, or paste (Ctrl+V)</div>
+            <div id="txDropzoneHint" class="dropzone-hint">Any file type · 100% client-side in Rust/WebAssembly</div>
           </div>
 
           <div id="txMetaCard" class="meta-card">
@@ -81,10 +100,10 @@
           </div>
 
           <div class="control-group">
-            <label class="control-label" for="txFpsSlider">
-              <span>Frame Rate (FPS)</span>
+            <div class="control-label">
+              <label for="txFpsSlider">Frame Rate (FPS)</label>
               <strong id="txFpsValue">10 FPS</strong>
-            </label>
+            </div>
             <input
               type="range"
               id="txFpsSlider"
@@ -157,7 +176,7 @@
     </section>
 
     <!-- RECEIVER PANEL -->
-    <section id="panel-rx" class="tab-panel" role="tabpanel">
+    <section id="panel-rx" class="tab-panel" role="tabpanel" aria-labelledby="tab-rx">
       <div class="hud-grid">
         <div class="hud-card">
           <h2 class="card-title">Optical Receiver (RX)</h2>
@@ -175,7 +194,8 @@
           </div>
 
           <div class="control-group">
-            <select id="rxCameraSelect" class="select-input" style="display: none" aria-label="Select camera">
+            <label for="rxCameraSelect" class="sr-only">Select camera</label>
+            <select id="rxCameraSelect" class="select-input" style="display: none">
             </select>
           </div>
 
@@ -199,7 +219,7 @@
 
           <label class="btn-secondary snapshot-label">
             Decode QR Snapshot Image(s)
-            <input type="file" id="rxSnapshotInput" accept="image/*" multiple style="display: none" />
+            <input type="file" id="rxSnapshotInput" accept="image/*" multiple class="sr-only" />
           </label>
 
           <p id="rxStatusText" class="status-line">
