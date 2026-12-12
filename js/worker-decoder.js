@@ -20,8 +20,55 @@ function initSession(fileId, totalBlocksK, chunkSize) {
     packetsReceived: 0,
     startTime: Date.now(),
     lastFrameTime: Date.now(),
-    isComplete: false
+    isComplete: false,
+    awaitingManifest: false,
+    solvedRawBuffer: null
   };
+}
+
+async function finalizeDecodedSession() {
+  if (!session || !session.manifest || !session.solvedRawBuffer || session.isComplete) {
+    return;
+  }
+
+  session.isComplete = true;
+  session.awaitingManifest = false;
+  const durationMs = Date.now() - session.startTime;
+
+  let reconstructed = session.solvedRawBuffer;
+  session.solvedRawBuffer = null;
+
+  // Decompress if flag set, then trim to exact fileSize
+  if (session.manifest.isCompressed) {
+    reconstructed = await ProtocolEngine.decompress(reconstructed);
+  }
+  if (typeof session.manifest.fileSize === 'number') {
+    reconstructed = reconstructed.slice(0, session.manifest.fileSize);
+  } else if (reconstructed.byteOffset !== 0 || reconstructed.byteLength !== reconstructed.buffer.byteLength) {
+    reconstructed = reconstructed.slice(0);
+  }
+
+  // Compute SHA-256 and strictly verify against manifest hash (never default to true)
+  const reconstructedSha = await ProtocolEngine.computeSHA256(reconstructed);
+  const expectedSha = typeof session.manifest.sha256 === 'string' && session.manifest.sha256.length > 0
+    ? session.manifest.sha256
+    : null;
+  const hashMatched = expectedSha !== null && (reconstructedSha.toLowerCase() === expectedSha.toLowerCase());
+
+  self.postMessage({
+    type: 'DECODING_COMPLETE',
+    payload: {
+      reconstructedBuffer: reconstructed.buffer,
+      fileName: session.manifest.fileName,
+      fileSize: reconstructed.byteLength,
+      mimeType: session.manifest.mimeType || 'application/octet-stream',
+      sha256: reconstructedSha,
+      expectedSha256: expectedSha,
+      hashMatched,
+      totalPacketsReceived: session.packetsReceived,
+      durationMs
+    }
+  }, [reconstructed.buffer]);
 }
 
 self.onmessage = async function(e) {
@@ -59,9 +106,14 @@ self.onmessage = async function(e) {
                 mimeType: manifest.mimeType,
                 sha256: manifest.sha256,
                 totalBlocksK: manifest.totalBlocksK,
+                chunkSize: manifest.chunkSize,
                 isCompressed: manifest.isCompressed
               }
             });
+
+            if (session.awaitingManifest && !session.isComplete) {
+              await finalizeDecodedSession();
+            }
           }
           return;
         }
@@ -75,7 +127,7 @@ self.onmessage = async function(e) {
         session.packetsReceived++;
         session.lastFrameTime = Date.now();
 
-        if (session.isComplete) {
+        if (session.isComplete || session.awaitingManifest) {
           return;
         }
 
@@ -97,37 +149,23 @@ self.onmessage = async function(e) {
 
         // Check completion
         if (solverStatus.isComplete && !session.isComplete) {
-          session.isComplete = true;
-          const durationMs = Date.now() - session.startTime;
+          session.solvedRawBuffer = session.solver.reconstructBuffer();
 
-          // Reconstruct raw buffer
-          let reconstructed = session.solver.reconstructBuffer();
-
-          // Decompress if flag set
-          if (session.manifest && session.manifest.isCompressed) {
-            reconstructed = await ProtocolEngine.decompress(reconstructed);
-          } else if (session.manifest && session.manifest.fileSize) {
-            reconstructed = reconstructed.subarray(0, session.manifest.fileSize);
+          if (!session.manifest) {
+            session.awaitingManifest = true;
+            self.postMessage({
+              type: 'WAITING_FOR_MANIFEST',
+              payload: {
+                fileId: session.fileId,
+                resolvedCount: solverStatus.resolvedCount,
+                totalBlocksK: solverStatus.totalBlocksK,
+                packetsReceived: session.packetsReceived
+              }
+            });
+            return;
           }
 
-          // Compute SHA-256
-          const reconstructedSha = await ProtocolEngine.computeSHA256(reconstructed);
-          const hashMatched = session.manifest ? (reconstructedSha.toLowerCase() === session.manifest.sha256.toLowerCase()) : true;
-
-          self.postMessage({
-            type: 'DECODING_COMPLETE',
-            payload: {
-              reconstructedBuffer: reconstructed.buffer,
-              fileName: session.manifest ? session.manifest.fileName : `airgap-received-${session.fileId}.bin`,
-              fileSize: reconstructed.byteLength,
-              mimeType: session.manifest ? session.manifest.mimeType : 'application/octet-stream',
-              sha256: reconstructedSha,
-              expectedSha256: session.manifest ? session.manifest.sha256 : null,
-              hashMatched,
-              totalPacketsReceived: session.packetsReceived,
-              durationMs
-            }
-          }, [reconstructed.buffer]);
+          await finalizeDecodedSession();
         }
       } catch (err) {
         self.postMessage({

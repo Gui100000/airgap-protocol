@@ -14,17 +14,20 @@ class AirgapApp {
     this.txFiles = [];
     this.txMeta = null;
     this.txPacketIndex = 0;
+    this.txDataPacketIndex = 0;
+    this.txLastDataBlockIndex = -1;
+    this.txManifestInterval = 10;
     this.txTimer = null;
     this.txFps = 15;
     this.txChunkSize = 380;
     this.txEcc = 'M';
     this.txCompress = true;
-    this.txStopAt100 = true;
+    this.txStopAt100 = false;
     this.txStartTime = 0;
     this.txBytesStreamed = 0;
 
     // Receiver State
-    this.rxState = 'STANDBY'; // STANDBY, SCANNING, RECEIVING, COMPLETED
+    this.rxState = 'STANDBY'; // STANDBY, SCANNING, RECEIVING, WAITING_FOR_MANIFEST, COMPLETED, VERIFICATION_FAILED
     this.rxMeta = null;
     this.rxStartTime = 0;
     this.rxPacketsHistory = [];
@@ -328,9 +331,12 @@ class AirgapApp {
       if (this.txFiles.length > 0) this._reencodeTxFiles();
     });
 
-    stopAt100Toggle.addEventListener('change', (e) => {
-      this.txStopAt100 = e.target.checked;
-    });
+    if (stopAt100Toggle) {
+      stopAt100Toggle.checked = this.txStopAt100;
+      stopAt100Toggle.addEventListener('change', (e) => {
+        this.txStopAt100 = e.target.checked;
+      });
+    }
 
     // Buttons
     btnStart.addEventListener('click', () => { this._vibrate(15); this._startTxStreaming(); });
@@ -453,6 +459,8 @@ class AirgapApp {
       case 'ENCODER_READY':
         this.txMeta = payload;
         this.txPacketIndex = 0;
+        this.txDataPacketIndex = 0;
+        this.txLastDataBlockIndex = -1;
         this.txState = 'IDLE';
         this._displayTxMetadata(payload);
         this._updateTxUIState();
@@ -539,11 +547,68 @@ class AirgapApp {
     Logger.info('TX', `Optical broadcast started at ${this.txFps} FPS.`);
   }
 
+  _getTxClosingManifestFrame(totalBlocksK) {
+    const K = Math.max(1, totalBlocksK);
+    const interval = this.txManifestInterval;
+    const lastSystematicFrame = K + Math.floor((K - 1) / interval);
+    return lastSystematicFrame + 1;
+  }
+
+  _getTxScheduleEntry(frameIndex, totalBlocksK) {
+    const K = Math.max(1, totalBlocksK);
+    const interval = this.txManifestInterval;
+    const groupSize = interval + 1;
+    const lastSystematicFrame = K + Math.floor((K - 1) / interval);
+    const closingManifestFrame = lastSystematicFrame + 1;
+
+    if (frameIndex <= lastSystematicFrame) {
+      if (frameIndex % groupSize === 0) {
+        return {
+          includeManifest: true,
+          packetIndex: 0xFFFFFFFF,
+          isClosingManifest: false
+        };
+      }
+      const dataBlockIndex = frameIndex - Math.floor(frameIndex / groupSize) - 1;
+      return {
+        includeManifest: false,
+        packetIndex: dataBlockIndex,
+        isClosingManifest: false
+      };
+    }
+
+    if (frameIndex === closingManifestFrame) {
+      return {
+        includeManifest: true,
+        packetIndex: 0xFFFFFFFF,
+        isClosingManifest: true
+      };
+    }
+
+    const repairPhaseOffset = frameIndex - closingManifestFrame;
+    if (repairPhaseOffset % groupSize === 0) {
+      return {
+        includeManifest: true,
+        packetIndex: 0xFFFFFFFF,
+        isClosingManifest: false
+      };
+    }
+
+    const repairOffset = repairPhaseOffset - Math.floor(repairPhaseOffset / groupSize) - 1;
+    return {
+      includeManifest: false,
+      packetIndex: K + repairOffset,
+      isClosingManifest: false
+    };
+  }
+
   _restartTxTimer() {
     if (this.txTimer) clearInterval(this.txTimer);
     const intervalMs = Math.max(16, Math.floor(1000 / this.txFps));
     this.txTimer = setInterval(() => {
-      if (this.txStopAt100 && this.txMeta && this.txPacketIndex >= this.txMeta.totalBlocksK) {
+      if (!this.txMeta) return;
+      const closingManifestFrame = this._getTxClosingManifestFrame(this.txMeta.totalBlocksK);
+      if (this.txStopAt100 && this.txPacketIndex > closingManifestFrame) {
         this._pauseTxStreaming();
         const statusText = document.getElementById('txStatusText');
         if (statusText) statusText.textContent = i18n.t('txStatusComplete100');
@@ -572,6 +637,8 @@ class AirgapApp {
       this.txTimer = null;
     }
     this.txPacketIndex = 0;
+    this.txDataPacketIndex = 0;
+    this.txLastDataBlockIndex = -1;
     this._releaseWakeLock();
     this._updateTxUIState();
     Logger.info('TX', 'Transmission stopped.');
@@ -595,6 +662,8 @@ class AirgapApp {
     this.txMeta = null;
     this.txState = 'IDLE';
     this.txPacketIndex = 0;
+    this.txDataPacketIndex = 0;
+    this.txLastDataBlockIndex = -1;
     this.txBytesStreamed = 0;
 
     document.getElementById('txFileMetaCard').style.display = 'none';
@@ -617,27 +686,19 @@ class AirgapApp {
 
   _requestNextTxPacket() {
     if (!this.txWorker || !this.txMeta) return;
-    
-    // Frame 0 is the Manifest descriptor frame
-    if (this.txPacketIndex === 0) {
-      this.txWorker.postMessage({
-        type: 'GET_PACKET',
-        payload: {
-          packetIndex: 0xFFFFFFFF,
-          includeManifest: true
-        }
-      });
-    } else {
-      // Frame 1..K are Systematic data blocks 0..K-1; Frame >K are Fountain repair droplets
-      const dataBlockIndex = this.txPacketIndex - 1;
-      this.txWorker.postMessage({
-        type: 'GET_PACKET',
-        payload: {
-          packetIndex: dataBlockIndex,
-          includeManifest: false
-        }
-      });
+
+    const schedule = this._getTxScheduleEntry(this.txPacketIndex, this.txMeta.totalBlocksK);
+    if (!schedule.includeManifest) {
+      this.txDataPacketIndex = schedule.packetIndex + 1;
     }
+
+    this.txWorker.postMessage({
+      type: 'GET_PACKET',
+      payload: {
+        packetIndex: schedule.packetIndex,
+        includeManifest: schedule.includeManifest
+      }
+    });
   }
 
   _renderTxPacket(packetPayload) {
@@ -663,9 +724,20 @@ class AirgapApp {
 
       if (isManifest) {
         pktEl.textContent = 'MANIFEST';
-        progEl.textContent = `0% (0/${K})`;
-        fountainEl.textContent = '0';
+        const dataEmitted = this.txLastDataBlockIndex + 1;
+        if (dataEmitted <= 0) {
+          progEl.textContent = `0% (0/${K})`;
+          fountainEl.textContent = '0';
+        } else if (dataEmitted <= K) {
+          const pct = Math.min(100, Math.round((dataEmitted / K) * 100));
+          progEl.textContent = `${pct}% (${dataEmitted}/${K})`;
+          fountainEl.textContent = '0';
+        } else {
+          progEl.textContent = '100% (Completed)';
+          fountainEl.textContent = `+${dataEmitted - K}`;
+        }
       } else {
+        this.txLastDataBlockIndex = packetPayload.packetIndex;
         const frameNum = packetPayload.packetIndex + 1;
         if (frameNum <= K) {
           pktEl.textContent = `#${frameNum}`;
@@ -875,13 +947,21 @@ class AirgapApp {
     switch (type) {
       case 'MANIFEST_ACQUIRED':
         this.rxMeta = payload;
-        this.rxBlockMap = new Uint8Array(payload.totalBlocksK);
+        if (!this.rxBlockMap || this.rxBlockMap.length !== payload.totalBlocksK) {
+          this.rxBlockMap = new Uint8Array(payload.totalBlocksK);
+        }
         Logger.success('RX', `Manifest received: ${payload.fileName} (${AirgapUtilities.formatBytes(payload.fileSize)}, K=${payload.totalBlocksK})`);
         this._renderConstellation();
         break;
 
       case 'DECODER_PROGRESS':
         this._updateRxTelemetry(payload);
+        break;
+
+      case 'WAITING_FOR_MANIFEST':
+        this.rxState = 'WAITING_FOR_MANIFEST';
+        this._updateRxUIState();
+        Logger.info('RX', `All ${payload.totalBlocksK} blocks solved. Waiting for interleaved manifest to verify SHA-256...`);
         break;
 
       case 'DECODING_COMPLETE':
@@ -981,27 +1061,51 @@ class AirgapApp {
   }
 
   _onDecodingComplete(result) {
-    this.rxState = 'COMPLETED';
+    const isVerified = result.hashMatched === true;
+    this.rxState = isVerified ? 'COMPLETED' : 'VERIFICATION_FAILED';
     this._releaseWakeLock();
     this._updateRxUIState();
-    this._playChimeSuccess();
-
-    this.rxCompletedBlob = new Blob([result.reconstructedBuffer], { type: result.mimeType });
-    this.rxCompletedName = result.fileName;
 
     const banner = document.getElementById('rxCompletionBanner');
     const title = document.getElementById('rxCompletionTitle');
     const shaText = document.getElementById('rxCompletionSha');
+    const btnDownload = document.getElementById('btnDownloadReconstructed');
 
-    title.textContent = i18n.t('rxStatusComplete');
-    shaText.textContent = `SHA-256: ${result.sha256} ${result.hashMatched ? '✓ (Bit-Exact)' : '⚠️ (Mismatch)'}`;
-    banner.classList.add('active');
+    if (isVerified) {
+      this._playChimeSuccess();
+      this.rxCompletedBlob = new Blob([result.reconstructedBuffer], { type: result.mimeType });
+      this.rxCompletedName = result.fileName;
 
-    Logger.success('RX', `100% RECOVERY COMPLETE in ${(result.durationMs / 1000).toFixed(2)}s! SHA-256: ${result.sha256}`);
+      if (title) title.textContent = i18n.t('rxStatusComplete');
+      if (shaText) shaText.textContent = `SHA-256: ${result.sha256} ✓ (Bit-Exact)`;
+      if (btnDownload) btnDownload.disabled = false;
+      if (banner) {
+        banner.classList.remove('verification-failed');
+        banner.classList.add('active');
+      }
+
+      Logger.success('RX', `100% RECOVERY COMPLETE in ${(result.durationMs / 1000).toFixed(2)}s! SHA-256: ${result.sha256}`);
+    } else {
+      this.rxCompletedBlob = null;
+      this.rxCompletedName = '';
+
+      if (title) title.textContent = i18n.t('rxVerificationFailed');
+      if (shaText) {
+        const expected = result.expectedSha256 ? ` | Expected: ${result.expectedSha256}` : '';
+        shaText.textContent = `⚠️ ${i18n.t('rxVerificationFailed')} SHA-256: ${result.sha256}${expected}`;
+      }
+      if (btnDownload) btnDownload.disabled = true;
+      if (banner) {
+        banner.classList.add('active', 'verification-failed');
+      }
+
+      Logger.error('RX', `SHA-256 verification failed! Computed: ${result.sha256}, Expected: ${result.expectedSha256 || 'none'}`);
+    }
   }
 
   _updateRxUIState() {
     const statusText = document.getElementById('rxStatusText');
+    if (!statusText) return;
     switch (this.rxState) {
       case 'STANDBY':
       case 'SCANNING':
@@ -1010,8 +1114,14 @@ class AirgapApp {
       case 'RECEIVING':
         statusText.textContent = i18n.t('rxStatusReceiving');
         break;
+      case 'WAITING_FOR_MANIFEST':
+        statusText.textContent = i18n.t('rxStatusWaitingManifest');
+        break;
       case 'COMPLETED':
         statusText.textContent = i18n.t('rxStatusComplete');
+        break;
+      case 'VERIFICATION_FAILED':
+        statusText.textContent = i18n.t('rxStatusHashMismatch');
         break;
     }
   }
@@ -1427,7 +1537,11 @@ class AirgapApp {
   }
 }
 
-window.addEventListener('DOMContentLoaded', () => {
-  window.app = new AirgapApp();
-  window.app.init();
-});
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { AirgapApp };
+} else if (typeof window !== 'undefined') {
+  window.addEventListener('DOMContentLoaded', () => {
+    window.app = new AirgapApp();
+    window.app.init();
+  });
+}
