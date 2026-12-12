@@ -11,6 +11,10 @@
   --neon-amber: #ffb703;
   --neon-crimson: #ff3b5c;
 
+  --danger-text: #ff6b81;
+  --danger-border: #ff6b81;
+  --danger-bg-hover: rgba(255, 107, 129, 0.12);
+
   --text-main: #f0f6fc;
   --text-muted: #8b949e;
   --font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace;
@@ -326,10 +330,20 @@ body {
   border-color: var(--neon-amber);
 }
 
+.btn-danger,
 .btn-primary.btn-danger {
-  background: var(--neon-crimson);
-  border-color: var(--neon-crimson);
-  color: #ffffff;
+  background: var(--bg-tertiary);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+
+.btn-danger:hover:not(:disabled),
+.btn-primary.btn-danger:hover:not(:disabled) {
+  background: linear-gradient(var(--danger-bg-hover), var(--danger-bg-hover)), var(--bg-tertiary);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+  filter: none;
+  box-shadow: 0 0 12px rgba(255, 107, 129, 0.4);
 }
 
 .btn-primary.btn-success {
