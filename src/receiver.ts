@@ -1,4 +1,6 @@
+import { appI18n } from './i18n.ts';
 import { OpticalScanner } from './scanner.ts';
+import { showToast } from './toast.ts';
 import type {
   ActiveDecoderBackend,
   DecoderPreference,
@@ -23,6 +25,8 @@ export class ReceiverController {
   private btnTorch: HTMLButtonElement;
   private btnReset: HTMLButtonElement;
   private snapshotInput: HTMLInputElement;
+  private errorBanner: HTMLElement | null;
+  private btnErrorSnapshot: HTMLButtonElement | null;
 
   private statusText: HTMLElement;
   private backendBadge: HTMLElement;
@@ -56,6 +60,8 @@ export class ReceiverController {
     this.btnTorch = document.getElementById('rxBtnTorch') as HTMLButtonElement;
     this.btnReset = document.getElementById('rxBtnReset') as HTMLButtonElement;
     this.snapshotInput = document.getElementById('rxSnapshotInput') as HTMLInputElement;
+    this.errorBanner = document.getElementById('rxErrorBanner');
+    this.btnErrorSnapshot = document.getElementById('rxBtnErrorSnapshot') as HTMLButtonElement | null;
 
     this.statusText = document.getElementById('rxStatusText') as HTMLElement;
     this.backendBadge = document.getElementById('rxBackendBadge') as HTMLElement;
@@ -121,11 +127,21 @@ export class ReceiverController {
     });
 
     this.btnTorch.addEventListener('click', () => {
+      const wasActive = this.btnTorch.classList.contains('active-toggle');
       void this.scanner.toggleTorch().then((on) => {
         this.btnTorch.textContent = on ? 'TORCH: ON' : 'TORCH';
         this.btnTorch.classList.toggle('active-toggle', on);
+        if (!on && !wasActive) {
+          showToast(appI18n.t('torchNotAvailable'), 'warn');
+        }
       });
     });
+
+    if (this.btnErrorSnapshot) {
+      this.btnErrorSnapshot.addEventListener('click', () => {
+        this.snapshotInput.click();
+      });
+    }
 
     this.btnReset.addEventListener('click', () => {
       this.resetSession();
@@ -149,6 +165,9 @@ export class ReceiverController {
       await this.initWasmReceiver();
       this.statusText.textContent = 'Requesting rear camera (720p, continuous autofocus)...';
       await this.scanner.startCamera(deviceId || this.cameraSelect.value || undefined);
+      if (this.errorBanner) {
+        this.errorBanner.style.display = 'none';
+      }
       this.isCameraActive = true;
       this.btnStartCam.style.display = 'none';
       this.btnStopCam.style.display = 'block';
@@ -156,7 +175,16 @@ export class ReceiverController {
       this.statusText.textContent = 'Scanning optical QR stream — align QR inside the reticle.';
       await this.populateCameras();
     } catch (err) {
-      this.statusText.textContent = `Camera error: ${err instanceof Error ? err.message : String(err)}`;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.statusText.textContent = `Camera error: ${errMsg}`;
+      if (this.errorBanner) {
+        const msgEl = this.errorBanner.querySelector<HTMLElement>('[data-banner-message]');
+        if (msgEl) {
+          msgEl.textContent = appI18n.t('errorCameraHttpsGuidance');
+        }
+        this.errorBanner.style.display = 'flex';
+      }
+      showToast(appI18n.t('errorCameraPermission'), 'error');
     }
   }
 

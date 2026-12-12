@@ -25,8 +25,13 @@
         <div class="brand-sub">Rust/WASM RaptorQ · LZ4 · SHA-256</div>
       </div>
     </div>
-    <span id="pwaOfflineBadge" class="offline-badge" data-state="loading">CACHING ASSETS...</span>
+    <div class="header-actions">
+      <span id="pwaOfflineBadge" class="offline-badge" data-state="loading">CACHING ASSETS...</span>
+      <button id="langToggleBtn" class="lang-toggle" type="button" aria-label="Toggle language">EN</button>
+    </div>
   </header>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="false"></div>
 
   <nav class="tab-bar" role="tablist" aria-label="Transfer Mode">
     <button class="tab-btn active" role="tab" aria-selected="true" data-tab="tx">
@@ -47,10 +52,19 @@
             Packages any file with metadata + SHA-256, compresses with LZ4, and emits an endless RaptorQ fountain QR stream.
           </p>
 
+          <div id="txSizeErrorBanner" class="inline-banner inline-banner-error" role="alert" style="display: none">
+            <span class="banner-text" data-banner-message></span>
+            <button id="txSizeErrorDismiss" class="banner-dismiss" type="button" aria-label="Dismiss error">×</button>
+          </div>
+
+          <div id="txSizeWarningBanner" class="inline-banner inline-banner-warn" role="status" style="display: none">
+            <span class="banner-text" data-banner-message></span>
+          </div>
+
           <div id="txDropzone" class="dropzone">
             <input type="file" id="txFileInput" aria-label="Select file to transmit" />
             <div class="dropzone-title">Drop any file here, click to browse, or paste (Ctrl+V)</div>
-            <div class="dropzone-hint">Any file type · 100% client-side in Rust/WebAssembly</div>
+            <div class="dropzone-hint">Any file type · up to 30 MB recommended, max 100 MB · 100% client-side in Rust/WebAssembly</div>
           </div>
 
           <div id="txMetaCard" class="meta-card">
@@ -93,6 +107,9 @@
               max="30"
               value="10"
             />
+            <p id="txFpsWarning" class="fps-warning" data-i18n="txHighFpsWarning" style="display: none">
+              Warning: &gt;25 FPS is not recommended on smartphones with slower cameras.
+            </p>
           </div>
 
           <div class="controls-two-col">
@@ -185,6 +202,19 @@
               <option value="auto" selected>Hybrid: BarcodeDetector → Rust/WASM (rqrr)</option>
               <option value="wasm">Force Rust/WASM (rqrr)</option>
             </select>
+          </div>
+
+          <div id="rxErrorBanner" class="inline-banner inline-banner-error rx-error-banner" role="alert" style="display: none">
+            <div class="rx-error-body">
+              <span class="banner-text" data-banner-message data-i18n="errorCameraHttpsGuidance">
+                Camera unavailable or permission denied. Ensure this page is served over HTTPS (or localhost) and camera access is allowed, or upload a QR snapshot image instead.
+              </span>
+            </div>
+            <div class="rx-error-actions">
+              <button id="rxBtnErrorSnapshot" type="button" class="btn-secondary btn-inline-action" data-i18n="btnUseSnapshotFallback">
+                Upload QR Snapshot Instead
+              </button>
+            </div>
           </div>
 
           <button id="rxBtnStartCam" class="btn-primary">START CAMERA SCANNER</button>

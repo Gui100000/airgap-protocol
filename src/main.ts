@@ -1,4 +1,5 @@
 import { registerSW } from 'virtual:pwa-register';
+import { appI18n } from './i18n.ts';
 import { ReceiverController } from './receiver.ts';
 import './styles.css';
 import { TransmitterController } from './transmitter.ts';
@@ -75,8 +76,22 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
   });
 }
 
+function setupLanguageToggle(): void {
+  appI18n.init();
+  const langBtn = document.getElementById('langToggleBtn');
+  if (!langBtn) return;
+
+  langBtn.textContent = appI18n.currentLang.toUpperCase();
+  langBtn.addEventListener('click', () => {
+    const next = appI18n.currentLang === 'en' ? 'it' : 'en';
+    appI18n.setLanguage(next);
+    langBtn.textContent = next.toUpperCase();
+  });
+}
+
 async function bootstrap(): Promise<void> {
   setupOfflineBadge();
+  setupLanguageToggle();
   await ensureWasmReady();
 
   const tx = new TransmitterController();

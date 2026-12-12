@@ -62,6 +62,7 @@ const I18N_DICTIONARY = {
     txRealRate: "Effective Rate",
     warnOver30Mb: "⚠️ Notice: Files over 30 MB may take several minutes to transfer optically. Consider splitting.",
     errorOver100Mb: "🛑 Error: Total file size ({size}) exceeds 100 MB limit. Please use 'Utility Suite' -> 'Split File' to transfer in smaller parts.",
+    txHighFpsWarning: "Warning: >25 FPS is not recommended on smartphones with slower cameras.",
     warnHighDuration: "⏱️ Warning: Estimated duration is high ({duration}). Tip: Increase FPS or enable compression to speed up transfer.",
     settingsLockedToast: "🔒 Settings are locked during active transmission. Click 'Reset File' to change settings or frame rate.",
     clipboardPastedNotice: "📋 Pasted payload from clipboard loaded successfully.",
@@ -156,6 +157,8 @@ const I18N_DICTIONARY = {
     cancel: "CANCEL",
     copied: "Copied to clipboard!",
     errorCameraPermission: "Camera access was denied or not available. Use file snapshot upload or grant camera permissions.",
+    errorCameraHttpsGuidance: "Camera unavailable or permission denied. Ensure this page is served over HTTPS (or localhost) and camera access is allowed, or upload a QR snapshot image instead.",
+    btnUseSnapshotFallback: "Upload QR Snapshot Instead",
     unsupportedBrowser: "Your browser does not support required Web Worker or Stream APIs. Please use a modern browser."
   },
   it: {
@@ -216,6 +219,7 @@ const I18N_DICTIONARY = {
     txRealRate: "Velocità Ottica Effettiva",
     warnOver30Mb: "⚠️ Avviso: File superiori a 30 MB possono richiedere diversi minuti. Considera di comprimere o dividere il file.",
     errorOver100Mb: "🛑 Errore: La dimensione totale ({size}) supera il limite massimo di 100 MB. Usa 'Suite Strumenti' -> 'Dividi File' per trasmetterlo in parti più piccole.",
+    txHighFpsWarning: "Avviso: >25 FPS non è consigliato su smartphone con fotocamere più lente.",
     warnHighDuration: "⏱️ Attenzione: Durata stimata elevata ({duration}). Suggerimento: aumenta gli FPS o attiva la compressione.",
     settingsLockedToast: "🔒 Le impostazioni sono bloccate durante la trasmissione attiva. Clicca su 'Reimposta File' per modificarle.",
     clipboardPastedNotice: "📋 Dati incollati dagli appunti caricati con successo.",
@@ -310,6 +314,8 @@ const I18N_DICTIONARY = {
     cancel: "ANNULLA",
     copied: "Copiato negli appunti!",
     errorCameraPermission: "Accesso alla fotocamera negato o non disponibile. Usa il caricamento file o concedi l'autorizzazione.",
+    errorCameraHttpsGuidance: "Fotocamera non disponibile o autorizzazione negata. Verifica di usare HTTPS (o localhost) e consenti l'accesso alla fotocamera, oppure carica una foto del QR.",
+    btnUseSnapshotFallback: "Carica Foto QR in Alternativa",
     unsupportedBrowser: "Il tuo browser non supporta i Web Worker o le Stream API richieste. Utilizza un browser moderno."
   }
 };
