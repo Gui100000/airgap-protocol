@@ -7,6 +7,14 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function packRgba32(r: number, g: number, b: number, a: number): number {
+  const bytes = new Uint8Array([r, g, b, a]);
+  return new Uint32Array(bytes.buffer)[0];
+}
+
+const WHITE_RGBA = packRgba32(255, 255, 255, 255);
+const DARK_RGBA = packRgba32(0, 0, 0, 255);
+
 export class TransmitterController {
   private fileInput: HTMLInputElement;
   private dropzone: HTMLElement;
@@ -46,6 +54,11 @@ export class TransmitterController {
   private targetFps = 10;
   private timerId: number | null = null;
   private wakeLock: WakeLockSentinel | null = null;
+
+  private qrImageData: ImageData | null = null;
+  private qrPixels32: Uint32Array | null = null;
+  private cachedCanvasDim = 0;
+  private cachedScale = 0;
 
   constructor() {
     this.fileInput = document.getElementById('txFileInput') as HTMLInputElement;
@@ -290,6 +303,10 @@ export class TransmitterController {
     this.currentFile = null;
     this.metadata = null;
     this.currentIndex = 0;
+    this.qrImageData = null;
+    this.qrPixels32 = null;
+    this.cachedCanvasDim = 0;
+    this.cachedScale = 0;
     this.fileInput.value = '';
     this.metaCard.style.display = 'none';
     this.btnStartPause.disabled = true;
@@ -344,22 +361,48 @@ export class TransmitterController {
       this.canvas.height = canvasDim;
     }
 
-    this.ctx.imageSmoothingEnabled = false;
-    this.ctx.fillStyle = '#FFFFFF';
-    this.ctx.fillRect(0, 0, canvasDim, canvasDim);
+    if (
+      !this.qrImageData ||
+      !this.qrPixels32 ||
+      this.cachedCanvasDim !== canvasDim ||
+      this.cachedScale !== scale
+    ) {
+      this.qrImageData = this.ctx.createImageData(canvasDim, canvasDim);
+      this.qrPixels32 = new Uint32Array(
+        this.qrImageData.data.buffer,
+        this.qrImageData.data.byteOffset,
+        this.qrImageData.data.byteLength >>> 2,
+      );
+      this.qrPixels32.fill(WHITE_RGBA);
+      this.cachedCanvasDim = canvasDim;
+      this.cachedScale = scale;
+    }
 
-    this.ctx.fillStyle = '#000000';
+    const pixels32 = this.qrPixels32;
     const modules = frame.modules;
     const w = frame.width;
+    const quietPx = quietZone * scale;
+    const qrWidthPx = w * scale;
+
     for (let y = 0; y < w; y++) {
       const rowOffset = y * w;
-      const py = (y + quietZone) * scale;
+      const qrRowStart = (y + quietZone) * scale * canvasDim + quietPx;
+
       for (let x = 0; x < w; x++) {
-        if (modules[rowOffset + x] === 1) {
-          this.ctx.fillRect((x + quietZone) * scale, py, scale, scale);
+        const color = modules[rowOffset + x] === 1 ? DARK_RGBA : WHITE_RGBA;
+        const px = qrRowStart + x * scale;
+        for (let sx = 0; sx < scale; sx++) {
+          pixels32[px + sx] = color;
         }
       }
+
+      const qrRowEnd = qrRowStart + qrWidthPx;
+      for (let sy = 1; sy < scale; sy++) {
+        pixels32.copyWithin(qrRowStart + sy * canvasDim, qrRowStart, qrRowEnd);
+      }
     }
+
+    this.ctx.putImageData(this.qrImageData, 0, 0);
   }
 
   private drawIdlePlaceholder(): void {
