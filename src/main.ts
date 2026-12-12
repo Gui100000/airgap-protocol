@@ -1,4 +1,5 @@
 import { registerSW } from 'virtual:pwa-register';
+import { i18n } from './i18n.ts';
 import { ReceiverController } from './receiver.ts';
 import './styles.css';
 import { TransmitterController } from './transmitter.ts';
@@ -49,13 +50,28 @@ function setupOfflineBadge(): void {
   });
 }
 
+function setupLanguageToggle(): void {
+  const btn = document.getElementById('langToggleBtn') as HTMLButtonElement | null;
+  const syncLabel = () => {
+    if (btn) btn.textContent = i18n.getLang().toUpperCase();
+  };
+
+  i18n.applyDomTranslations();
+  syncLabel();
+
+  btn?.addEventListener('click', () => {
+    i18n.toggle();
+    syncLabel();
+  });
+}
+
 function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
   const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab-btn'));
   const panels = Array.from(document.querySelectorAll<HTMLElement>('.tab-panel'));
 
   const activate = (tab: string) => {
     if (tab !== 'tx') tx.pause();
-    if (tab !== 'rx') rx.stopCamera();
+    if (tab !== 'rx' && rx.getRxState() !== 'COMPLETED') rx.stopCamera();
 
     buttons.forEach((btn) => {
       const isActive = btn.dataset.tab === tab;
@@ -77,6 +93,7 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
 
 async function bootstrap(): Promise<void> {
   setupOfflineBadge();
+  setupLanguageToggle();
   await ensureWasmReady();
 
   const tx = new TransmitterController();

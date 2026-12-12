@@ -216,3 +216,52 @@ fn full_end_to_end_qr_encode_render_rqrr_decode_reconstruct() {
     assert_eq!(unpacked.metadata.mime_type, "text/plain");
     assert_eq!(unpacked.data, original);
 }
+
+#[test]
+fn fountain_block_states_track_exact_systematic_and_repaired_indices() {
+    let original = pseudo_random_bytes(8192, 2026);
+    let packaged = pack_file(&original, "constellation.bin", "application/octet-stream").expect("pack");
+
+    let tx = FountainTransmitter::new(&packaged.container, packaged.session_id, 500);
+    let k = tx.total_source_packets();
+    assert!(k >= 10, "expected at least 10 blocks, got {k}");
+    let mut rx = FountainReceiver::new();
+
+    // Deliver out-of-order systematic packets while dropping indices 0, 2, 5
+    let dropped_indices = [0u32, 2u32, 5u32];
+    let mut last_status = None;
+    for idx in (0..k).rev() {
+        if dropped_indices.contains(&idx) {
+            continue;
+        }
+        let pkt = tx.packet_at(idx);
+        let st = rx.ingest_qr_text(&pkt.qr_text).expect("ingest systematic");
+        assert_eq!(st.block_states.len(), k as usize);
+        assert_eq!(st.block_states[idx as usize], 1, "block {idx} must be systematic (1)");
+        for &d in &dropped_indices {
+            assert_eq!(st.block_states[d as usize], 0, "dropped block {d} must stay pending (0)");
+        }
+        last_status = Some(st);
+    }
+    assert!(!last_status.unwrap().complete);
+
+    // Feed fountain repair packets until completion
+    let mut repair_idx = k;
+    let mut final_status = None;
+    while !rx.is_complete() && repair_idx < k * 3 {
+        let pkt = tx.packet_at(repair_idx);
+        let st = rx.ingest_qr_text(&pkt.qr_text).expect("ingest repair");
+        final_status = Some(st);
+        repair_idx += 1;
+    }
+
+    let done = final_status.expect("final status");
+    assert!(done.complete);
+    for idx in 0..k {
+        if dropped_indices.contains(&idx) {
+            assert_eq!(done.block_states[idx as usize], 2, "repaired block {idx} must be state 2");
+        } else {
+            assert_eq!(done.block_states[idx as usize], 1, "systematic block {idx} must stay state 1");
+        }
+    }
+}

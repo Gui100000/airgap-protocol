@@ -745,6 +745,8 @@ class AirgapApp {
     const camSelect = document.getElementById('rxCameraSelect');
     const fileUpload = document.getElementById('rxSnapshotInput');
     const btnDownload = document.getElementById('btnDownloadReconstructed');
+    const btnResetRx = document.getElementById('btnResetRx');
+    const btnNewTransferRx = document.getElementById('btnNewTransferRx');
 
     this.scanner = new QRScanner(video, canvas, (packetBuffer) => {
       this._onOpticalPacketDetected(packetBuffer);
@@ -796,13 +798,65 @@ class AirgapApp {
     });
 
     fileUpload.addEventListener('change', async (e) => {
-      if (e.target.files && e.target.files.length > 0) {
-        const success = await this.scanner.scanImageFile(e.target.files[0]);
-        if (!success) {
-          Logger.warn('RX', 'No valid QR code detected in uploaded snapshot.');
+      const files = Array.from(e.target.files || []);
+      if (files.length === 0) return;
+
+      let decodedCount = 0;
+      let failedCount = 0;
+
+      for (const file of files) {
+        try {
+          const success = await this.scanner.scanImageFile(file);
+          if (success) {
+            decodedCount++;
+          } else {
+            failedCount++;
+          }
+        } catch (err) {
+          failedCount++;
+          Logger.warn('RX', `Failed to read snapshot ${file.name}: ${err.message}`);
         }
       }
+
+      e.target.value = '';
+
+      const statusText = document.getElementById('rxStatusText');
+      if (decodedCount === 0) {
+        const msg = i18n.t('rxSnapshotBatchZero', { total: files.length });
+        if (statusText) {
+          statusText.textContent = msg;
+          statusText.classList.add('status-warn');
+        }
+        Logger.warn('RX', `No valid QR code detected in ${files.length} uploaded snapshot(s).`);
+      } else {
+        const msg = i18n.t('rxSnapshotBatchSummary', {
+          total: files.length,
+          decoded: decodedCount,
+          failed: failedCount
+        });
+        if (statusText) {
+          statusText.textContent = msg;
+          statusText.classList.remove('status-warn');
+        }
+        Logger.info('RX', msg);
+      }
     });
+
+    const triggerResetRx = () => {
+      this._vibrate(15);
+      if (this.rxWorker) {
+        this.rxWorker.postMessage({ type: 'RESET_DECODER' });
+      } else {
+        this._resetReceiverState();
+      }
+    };
+
+    if (btnResetRx) {
+      btnResetRx.addEventListener('click', triggerResetRx);
+    }
+    if (btnNewTransferRx) {
+      btnNewTransferRx.addEventListener('click', triggerResetRx);
+    }
 
     btnDownload.addEventListener('click', () => {
       this._vibrate([20, 40, 20]);
@@ -837,20 +891,69 @@ class AirgapApp {
     }
   }
 
-  _stopReceiverCamera() {
+  _stopReceiverCamera(nextState = 'STANDBY') {
     if (this.scanner) {
       this.scanner.stopCamera();
     }
-    this.rxState = 'STANDBY';
+    this.rxState = nextState;
     this._releaseWakeLock();
     this._updateRxUIState();
-    document.getElementById('btnStartCam').style.display = 'inline-block';
-    document.getElementById('btnStopCam').style.display = 'none';
+    const btnStart = document.getElementById('btnStartCam');
+    const btnStop = document.getElementById('btnStopCam');
+    if (btnStart) btnStart.style.display = 'inline-block';
+    if (btnStop) btnStop.style.display = 'none';
     Logger.info('RX', 'Optical scanner stopped.');
+  }
+
+  _resetReceiverState() {
+    if (this.scanner && this.scanner.isScanning) {
+      this._stopReceiverCamera('STANDBY');
+    } else {
+      this.rxState = 'STANDBY';
+      this._releaseWakeLock();
+      this._updateRxUIState();
+    }
+
+    this.rxMeta = null;
+    this.rxStartTime = 0;
+    this.rxPacketsHistory = [];
+    this.rxCompletedBlob = null;
+    this.rxCompletedName = '';
+    this.rxDroppedCount = 0;
+    this.rxBlockMap = null;
+
+    const banner = document.getElementById('rxCompletionBanner');
+    if (banner) banner.classList.remove('active');
+
+    const statusText = document.getElementById('rxStatusText');
+    if (statusText) statusText.classList.remove('status-warn');
+
+    const solvedEl = document.getElementById('rxTelemetrySolved');
+    const missingEl = document.getElementById('rxTelemetryMissing');
+    const speedEl = document.getElementById('rxTelemetrySpeed');
+    const etaEl = document.getElementById('rxTelemetryEta');
+    const elapsedEl = document.getElementById('rxTelemetryElapsed');
+    const droppedEl = document.getElementById('rxTelemetryDropped');
+
+    if (solvedEl) solvedEl.textContent = '0 / 0 (0%)';
+    if (missingEl) missingEl.textContent = '0';
+    if (speedEl) speedEl.textContent = '0.0 KB/s';
+    if (etaEl) etaEl.textContent = '0:00';
+    if (elapsedEl) elapsedEl.textContent = '0:00';
+    if (droppedEl) droppedEl.textContent = '0';
+
+    const canvas = document.getElementById('rxConstellationCanvas');
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+
+    Logger.info('RX', 'Receiver session reset to standby.');
   }
 
   _onOpticalPacketDetected(rawUint8Array) {
     if (!this.rxWorker) return;
+    if (this.rxState === 'COMPLETED') return;
 
     if (this.rxState === 'STANDBY' || this.rxState === 'SCANNING') {
       this.rxState = 'RECEIVING';
@@ -873,6 +976,10 @@ class AirgapApp {
     const { type, payload } = msg;
 
     switch (type) {
+      case 'DECODER_RESET_DONE':
+        this._resetReceiverState();
+        break;
+
       case 'MANIFEST_ACQUIRED':
         this.rxMeta = payload;
         this.rxBlockMap = new Uint8Array(payload.totalBlocksK);
@@ -901,14 +1008,18 @@ class AirgapApp {
   }
 
   _updateRxTelemetry(progress) {
-    const { resolvedCount, totalBlocksK, rank } = progress;
+    const { resolvedCount, totalBlocksK, blockStates } = progress;
     
     if (!this.rxBlockMap || this.rxBlockMap.length !== totalBlocksK) {
       this.rxBlockMap = new Uint8Array(totalBlocksK);
     }
 
-    for (let i = 0; i < resolvedCount; i++) {
-      if (!this.rxBlockMap[i]) this.rxBlockMap[i] = 1;
+    if (blockStates && blockStates.length === totalBlocksK) {
+      this.rxBlockMap.set(blockStates);
+    } else {
+      for (let i = 0; i < resolvedCount; i++) {
+        if (!this.rxBlockMap[i]) this.rxBlockMap[i] = 1;
+      }
     }
 
     const missing = totalBlocksK - resolvedCount;
@@ -981,9 +1092,7 @@ class AirgapApp {
   }
 
   _onDecodingComplete(result) {
-    this.rxState = 'COMPLETED';
-    this._releaseWakeLock();
-    this._updateRxUIState();
+    this._stopReceiverCamera('COMPLETED');
     this._playChimeSuccess();
 
     this.rxCompletedBlob = new Blob([result.reconstructedBuffer], { type: result.mimeType });

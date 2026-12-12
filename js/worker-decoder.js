@@ -91,7 +91,8 @@ self.onmessage = async function(e) {
             rank: solverStatus.rank,
             progressRatio: solverStatus.progressRatio,
             packetsReceived: session.packetsReceived,
-            isComplete: solverStatus.isComplete
+            isComplete: solverStatus.isComplete,
+            blockStates: session.solver.blockStates.slice()
           }
         });
 

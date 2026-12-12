@@ -239,32 +239,38 @@
      */
     async scanImageFile(file) {
       const bitmap = await createImageBitmap(file);
-      this.canvas.width = bitmap.width;
-      this.canvas.height = bitmap.height;
-      this.ctx.drawImage(bitmap, 0, 0);
+      try {
+        this.canvas.width = bitmap.width;
+        this.canvas.height = bitmap.height;
+        this.ctx.drawImage(bitmap, 0, 0);
 
-      if (this.useBarcodeDetector && this.barcodeDetector) {
-        try {
-          const barcodes = await this.barcodeDetector.detect(this.canvas);
-          if (barcodes && barcodes.length > 0) {
-            for (const bc of barcodes) {
-              const raw = bc.rawValue || bc.rawBytes;
-              if (raw) {
-                this._dispatchPacket(raw);
-                return true;
+        if (this.useBarcodeDetector && this.barcodeDetector) {
+          try {
+            const barcodes = await this.barcodeDetector.detect(this.canvas);
+            if (barcodes && barcodes.length > 0) {
+              for (const bc of barcodes) {
+                const raw = bc.rawValue || bc.rawBytes;
+                if (raw) {
+                  this._dispatchPacket(raw);
+                  return true;
+                }
               }
             }
-          }
-        } catch (e) {}
-      }
+          } catch (e) {}
+        }
 
-      const imgData = this.ctx.getImageData(0, 0, bitmap.width, bitmap.height);
-      const decoded = FallbackQRDecoder.decodeImageData(imgData);
-      if (decoded) {
-        this._dispatchPacket(decoded);
-        return true;
+        const imgData = this.ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+        const decoded = FallbackQRDecoder.decodeImageData(imgData);
+        if (decoded) {
+          this._dispatchPacket(decoded);
+          return true;
+        }
+        return false;
+      } finally {
+        if (typeof bitmap.close === 'function') {
+          bitmap.close();
+        }
       }
-      return false;
     }
   }
 

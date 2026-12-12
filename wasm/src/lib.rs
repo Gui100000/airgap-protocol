@@ -55,6 +55,7 @@ struct IngestStatusJs {
     progress: f64,
     complete: bool,
     is_repair: bool,
+    block_states: Vec<u8>,
 }
 
 #[derive(Serialize)]
@@ -194,6 +195,7 @@ impl WasmReceiver {
             progress: status.progress,
             complete: status.complete,
             is_repair: status.is_repair,
+            block_states: status.block_states,
         };
         serde_wasm_bindgen::to_value(&js_status).map_err(|e| JsValue::from_str(&e.to_string()))
     }
