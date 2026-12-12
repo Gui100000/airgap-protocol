@@ -18,7 +18,6 @@ const ASSETS_TO_CACHE = [
   './js/protocol.js',
   './js/fountain.js',
   './js/qr-engine.js',
-  './js/jsqr.js',
   './js/qr-scanner.js',
   './js/utilities.js',
   './js/worker-encoder.js',

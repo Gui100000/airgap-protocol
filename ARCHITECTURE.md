@@ -43,7 +43,7 @@ This document provides a deep architectural overview of **AirGap Protocol (`OPTX
   [ Optical Video Capture: Camera Stream ]
                   │
                   ▼
-  [ Dual-Engine Scanner: BarcodeDetector API ──(Fallback)──► jsQR Engine ]
+  [ Optical Scanner: Native BarcodeDetector API ]
                   │
                   ▼
   [ OPTX-v2 Header Unpacking & Magic Validation ]

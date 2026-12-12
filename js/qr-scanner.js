@@ -1,34 +1,11 @@
 /**
- * AirGap Protocol - Dual-Engine High-Speed QR Scanner
- * Primary: Hardware-accelerated BarcodeDetector API
- * Fallback: Pure JS QR Decoder Engine
- * Features: Camera selector, Torch toggle, Invert scanning, Image upload fallback.
+ * AirGap Protocol - High-Speed QR Scanner
+ * Engine: Hardware-accelerated native BarcodeDetector API
+ * Features: Camera selector, Torch toggle, Invert scanning, Image snapshot scanning.
  */
 
 (function(global) {
   'use strict';
-
-  // Standalone Minimal Pure-JS QR Decoder Fallback (Binarizer + Grid Extractor)
-  class FallbackQRDecoder {
-    static decodeImageData(imageData) {
-      // If jsQR is loaded in global scope, use it
-      if (typeof global.jsQR === 'function') {
-        const res = global.jsQR(imageData.data, imageData.width, imageData.height, {
-          inversionAttempts: 'attemptBoth'
-        });
-        if (res && res.binaryData) {
-          return new Uint8Array(res.binaryData);
-        }
-        if (res && res.data) {
-          // If returned as string, convert byte-for-byte
-          const bytes = new Uint8Array(res.data.length);
-          for (let i = 0; i < res.data.length; i++) bytes[i] = res.data.charCodeAt(i) & 0xff;
-          return bytes;
-        }
-      }
-      return null;
-    }
-  }
 
   class QRScanner {
     constructor(videoElement, canvasElement, onPacketDetected) {
@@ -185,7 +162,7 @@
         this.ctx.putImageData(imgData, 0, 0);
       }
 
-      // Try BarcodeDetector first
+      // Decode QR code via native BarcodeDetector
       if (this.useBarcodeDetector && this.barcodeDetector) {
         try {
           const barcodes = await this.barcodeDetector.detect(this.canvas);
@@ -199,18 +176,9 @@
             }
           }
         } catch (e) {
-          // BarcodeDetector failed on this frame, fallback below
+          // BarcodeDetector failed on this frame
         }
       }
-
-      // Fallback: Software QR Decoder
-      try {
-        const imgData = this.ctx.getImageData(0, 0, vWidth, vHeight);
-        const decoded = FallbackQRDecoder.decodeImageData(imgData);
-        if (decoded) {
-          this._dispatchPacket(decoded);
-        }
-      } catch (e) {}
     }
 
     _dispatchPacket(raw) {
@@ -258,12 +226,6 @@
         } catch (e) {}
       }
 
-      const imgData = this.ctx.getImageData(0, 0, bitmap.width, bitmap.height);
-      const decoded = FallbackQRDecoder.decodeImageData(imgData);
-      if (decoded) {
-        this._dispatchPacket(decoded);
-        return true;
-      }
       return false;
     }
   }
