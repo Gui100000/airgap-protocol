@@ -185,6 +185,10 @@
         this.ctx.putImageData(imgData, 0, 0);
       }
 
+      await this._detectFromCanvas(vWidth, vHeight, true);
+    }
+
+    async _detectFromCanvas(width, height, suppressFallbackErrors = false) {
       // Try BarcodeDetector first
       if (this.useBarcodeDetector && this.barcodeDetector) {
         try {
@@ -194,7 +198,7 @@
               const rawData = bc.rawValue || bc.rawBytes;
               if (rawData) {
                 this._dispatchPacket(rawData);
-                return;
+                return true;
               }
             }
           }
@@ -204,13 +208,25 @@
       }
 
       // Fallback: Software QR Decoder
-      try {
-        const imgData = this.ctx.getImageData(0, 0, vWidth, vHeight);
+      const runFallback = () => {
+        const imgData = this.ctx.getImageData(0, 0, width, height);
         const decoded = FallbackQRDecoder.decodeImageData(imgData);
         if (decoded) {
           this._dispatchPacket(decoded);
+          return true;
         }
-      } catch (e) {}
+        return false;
+      };
+
+      if (suppressFallbackErrors) {
+        try {
+          return runFallback();
+        } catch (e) {
+          return false;
+        }
+      }
+
+      return runFallback();
     }
 
     _dispatchPacket(raw) {
@@ -243,28 +259,7 @@
       this.canvas.height = bitmap.height;
       this.ctx.drawImage(bitmap, 0, 0);
 
-      if (this.useBarcodeDetector && this.barcodeDetector) {
-        try {
-          const barcodes = await this.barcodeDetector.detect(this.canvas);
-          if (barcodes && barcodes.length > 0) {
-            for (const bc of barcodes) {
-              const raw = bc.rawValue || bc.rawBytes;
-              if (raw) {
-                this._dispatchPacket(raw);
-                return true;
-              }
-            }
-          }
-        } catch (e) {}
-      }
-
-      const imgData = this.ctx.getImageData(0, 0, bitmap.width, bitmap.height);
-      const decoded = FallbackQRDecoder.decodeImageData(imgData);
-      if (decoded) {
-        this._dispatchPacket(decoded);
-        return true;
-      }
-      return false;
+      return this._detectFromCanvas(bitmap.width, bitmap.height, false);
     }
   }
 
