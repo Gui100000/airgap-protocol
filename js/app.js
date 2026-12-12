@@ -869,11 +869,21 @@ class AirgapApp {
     }, [rawUint8Array.buffer]);
   }
 
+  _isValidTotalBlocksK(totalBlocksK) {
+    const minK = typeof MIN_BLOCKS_K !== 'undefined' ? MIN_BLOCKS_K : 1;
+    const maxK = typeof MAX_BLOCKS_K !== 'undefined' ? MAX_BLOCKS_K : 65536;
+    return Number.isInteger(totalBlocksK) && totalBlocksK >= minK && totalBlocksK <= maxK;
+  }
+
   _handleRxWorkerMessage(msg) {
     const { type, payload } = msg;
 
     switch (type) {
       case 'MANIFEST_ACQUIRED':
+        if (!payload || !this._isValidTotalBlocksK(payload.totalBlocksK)) {
+          Logger.warn('RX', `Rejected manifest with invalid totalBlocksK: ${payload ? payload.totalBlocksK : payload}`);
+          break;
+        }
         this.rxMeta = payload;
         this.rxBlockMap = new Uint8Array(payload.totalBlocksK);
         Logger.success('RX', `Manifest received: ${payload.fileName} (${AirgapUtilities.formatBytes(payload.fileSize)}, K=${payload.totalBlocksK})`);
@@ -901,7 +911,16 @@ class AirgapApp {
   }
 
   _updateRxTelemetry(progress) {
-    const { resolvedCount, totalBlocksK, rank } = progress;
+    if (!progress || !this._isValidTotalBlocksK(progress.totalBlocksK)) {
+      Logger.warn('RX', `Ignored telemetry with invalid totalBlocksK: ${progress ? progress.totalBlocksK : progress}`);
+      return;
+    }
+
+    const { totalBlocksK, rank } = progress;
+    const resolvedCount = Math.max(
+      0,
+      Math.min(totalBlocksK, Number.isFinite(progress.resolvedCount) ? Math.floor(progress.resolvedCount) : 0)
+    );
     
     if (!this.rxBlockMap || this.rxBlockMap.length !== totalBlocksK) {
       this.rxBlockMap = new Uint8Array(totalBlocksK);
@@ -949,25 +968,44 @@ class AirgapApp {
     if (!canvas || !this.rxBlockMap) return;
 
     const ctx = canvas.getContext('2d');
-    const width = canvas.width = canvas.clientWidth;
-    const height = canvas.height = canvas.clientHeight;
+    const width = canvas.width = canvas.clientWidth || canvas.width || 0;
+    const height = canvas.height = canvas.clientHeight || canvas.height || 0;
+    if (width <= 0 || height <= 0) return;
+
     ctx.clearRect(0, 0, width, height);
 
     const K = this.rxBlockMap.length;
     if (K === 0) return;
 
-    const cols = Math.ceil(Math.sqrt(K * (width / height)));
-    const rows = Math.ceil(K / cols);
+    const MAX_CONSTELLATION_CELLS = 4096;
+    const cellCount = Math.min(K, MAX_CONSTELLATION_CELLS);
+    const cols = Math.max(1, Math.ceil(Math.sqrt(cellCount * (width / height))));
+    const rows = Math.ceil(cellCount / cols);
     const cellW = width / cols;
     const cellH = height / rows;
 
-    for (let i = 0; i < K; i++) {
-      const col = i % cols;
-      const row = Math.floor(i / cols);
+    for (let b = 0; b < cellCount; b++) {
+      const col = b % cols;
+      const row = Math.floor(b / cols);
       const x = col * cellW;
       const y = row * cellH;
 
-      const state = this.rxBlockMap[i];
+      let state = 0;
+      if (K === cellCount) {
+        state = this.rxBlockMap[b];
+      } else {
+        const start = Math.floor((b * K) / cellCount);
+        const end = Math.max(start + 1, Math.floor(((b + 1) * K) / cellCount));
+        let allResolved = true;
+        let anyActive = false;
+        for (let i = start; i < end; i++) {
+          const s = this.rxBlockMap[i];
+          if (s !== 1) allResolved = false;
+          if (s === 1 || s === 2) anyActive = true;
+        }
+        state = allResolved ? 1 : (anyActive ? 2 : 0);
+      }
+
       if (state === 1) {
         ctx.fillStyle = '#39ff14';
       } else if (state === 2) {
