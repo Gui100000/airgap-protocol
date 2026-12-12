@@ -92,7 +92,7 @@ fn fountain_round_trip_with_40_percent_packet_loss_and_duplicates() {
         sent += 1;
 
         // Simulate 40% packet drop
-        if sent % 5 == 0 || sent % 5 == 2 {
+        if sent.is_multiple_of(5) || sent % 5 == 2 {
             dropped += 1;
             continue;
         }
