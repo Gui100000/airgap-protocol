@@ -1,4 +1,17 @@
+import {
+  createInitialTransmitterState,
+  formatFrameLabel,
+  getTransmitterViewModel,
+  transitionLoad,
+  transitionPause,
+  transitionReset,
+  transitionStart,
+  transitionStep,
+  transitionTick,
+  type TransmitterState,
+} from './transmitter-state.ts';
 import type { EccLevel, QrFrame, TxMetadata } from './types.ts';
+import { WakeLockManager } from './wake-lock.ts';
 import { ensureWasmReady, WasmTransmitter } from './wasm-bridge.ts';
 
 function formatBytes(bytes: number): string {
@@ -41,11 +54,11 @@ export class TransmitterController {
   private wasmTx: WasmTransmitter | null = null;
   private metadata: TxMetadata | null = null;
 
-  private isPlaying = false;
-  private currentIndex = 0;
+  private state: TransmitterState = createInitialTransmitterState();
+  private lastFrameIsRepair: boolean | null = null;
   private targetFps = 10;
   private timerId: number | null = null;
-  private wakeLock: WakeLockSentinel | null = null;
+  private wakeLockManager = new WakeLockManager();
 
   constructor() {
     this.fileInput = document.getElementById('txFileInput') as HTMLInputElement;
@@ -81,6 +94,7 @@ export class TransmitterController {
 
     this.targetFps = Number(this.fpsSlider.value) || 10;
     this.bindEvents();
+    this.syncView();
     this.drawIdlePlaceholder();
   }
 
@@ -127,15 +141,16 @@ export class TransmitterController {
     this.fpsSlider.addEventListener('input', () => {
       this.targetFps = Number(this.fpsSlider.value) || 10;
       this.fpsValue.textContent = `${this.targetFps} FPS`;
-      if (this.isPlaying) {
+      if (this.state.phase === 'playing') {
         this.restartTimer();
+        this.syncView();
       }
       this.updateThroughputEstimate();
     });
 
     const rebuildEncoder = () => {
       if (this.currentFile) {
-        const wasPlaying = this.isPlaying;
+        const wasPlaying = this.state.phase === 'playing';
         this.pause();
         void this.initializeEncoder().then(() => {
           if (wasPlaying) this.start();
@@ -146,7 +161,7 @@ export class TransmitterController {
     this.eccSelect.addEventListener('change', rebuildEncoder);
 
     this.btnStartPause.addEventListener('click', () => {
-      if (this.isPlaying) {
+      if (this.state.phase === 'playing') {
         this.pause();
       } else {
         this.start();
@@ -154,17 +169,11 @@ export class TransmitterController {
     });
 
     this.btnStepPrev.addEventListener('click', () => {
-      if (!this.wasmTx) return;
-      this.pause();
-      this.currentIndex = Math.max(0, this.currentIndex - 1);
-      this.renderFrameAt(this.currentIndex);
+      this.step(-1);
     });
 
     this.btnStepNext.addEventListener('click', () => {
-      if (!this.wasmTx) return;
-      this.pause();
-      this.currentIndex += 1;
-      this.renderFrameAt(this.currentIndex);
+      this.step(1);
     });
 
     this.btnReset.addEventListener('click', () => {
@@ -210,18 +219,14 @@ export class TransmitterController {
       );
 
       this.metadata = this.wasmTx.metadata() as TxMetadata;
-      this.currentIndex = 0;
+      this.state = transitionLoad(this.metadata.totalSourcePackets);
+      this.lastFrameIsRepair = null;
 
       this.renderMetadata(this.metadata);
-      this.btnStartPause.disabled = false;
-      this.btnStepPrev.disabled = false;
-      this.btnStepNext.disabled = false;
-      this.btnReset.disabled = false;
-      this.btnStartPause.textContent = 'START QR STREAM';
 
       // Render frame 0 immediately so the user can align the receiver camera.
-      this.renderFrameAt(0);
-      this.statusText.textContent = `Ready to stream ${this.metadata.totalSourcePackets} source blocks + unlimited RaptorQ repair packets.`;
+      this.renderFrameAt(this.state.currentIndex);
+      this.syncView();
     } catch (err) {
       this.statusText.textContent = `Encoder error: ${err instanceof Error ? err.message : String(err)}`;
     }
@@ -258,63 +263,97 @@ export class TransmitterController {
   }
 
   start(): void {
-    if (!this.wasmTx || this.isPlaying) return;
-    this.isPlaying = true;
-    this.btnStartPause.textContent = 'PAUSE STREAM';
-    this.btnStartPause.classList.add('active-stream');
-    this.statusText.textContent = `Streaming RaptorQ fountain codes at ${this.targetFps} FPS. Receiver can join at any frame.`;
-    void this.requestWakeLock();
+    if (!this.wasmTx) return;
+    const next = transitionStart(this.state);
+    if (next === this.state) return;
+    this.state = next;
+    this.syncView();
+    void this.wakeLockManager.acquire();
     this.restartTimer();
   }
 
   pause(): void {
-    this.isPlaying = false;
-    if (this.timerId !== null) {
-      window.clearInterval(this.timerId);
-      this.timerId = null;
-    }
-    this.releaseWakeLock();
-    if (this.wasmTx) {
-      this.btnStartPause.textContent = 'RESUME STREAM';
-      this.btnStartPause.classList.remove('active-stream');
-      this.statusText.textContent = `Paused at frame #${this.currentIndex}.`;
-    }
+    const next = transitionPause(this.state);
+    if (next === this.state) return;
+    this.stopTimer();
+    this.wakeLockManager.release();
+    this.state = next;
+    this.syncView();
+  }
+
+  private step(delta: -1 | 1): void {
+    if (!this.wasmTx) return;
+    const next = transitionStep(this.state, delta);
+    if (next === this.state) return;
+    this.stopTimer();
+    this.wakeLockManager.release();
+    this.state = next;
+    this.renderFrameAt(this.state.currentIndex);
+    this.syncView();
   }
 
   reset(): void {
-    this.pause();
+    this.stopTimer();
+    this.wakeLockManager.release();
     if (this.wasmTx) {
       this.wasmTx.free();
       this.wasmTx = null;
     }
     this.currentFile = null;
     this.metadata = null;
-    this.currentIndex = 0;
+    this.lastFrameIsRepair = null;
+    this.state = transitionReset();
     this.fileInput.value = '';
     this.metaCard.style.display = 'none';
-    this.btnStartPause.disabled = true;
-    this.btnStepPrev.disabled = true;
-    this.btnStepNext.disabled = true;
-    this.btnReset.disabled = true;
-    this.btnStartPause.textContent = 'START QR STREAM';
     this.statFrame.textContent = '—';
-    this.statMode.textContent = 'IDLE';
     this.statRate.textContent = '0.0 KB/s';
     this.statQrDim.textContent = '—';
-    this.statusText.textContent = 'Select or drop any file to initialize the Rust/WASM RaptorQ fountain encoder.';
+    this.syncView();
     this.drawIdlePlaceholder();
   }
 
-  private restartTimer(): void {
+  private stopTimer(): void {
     if (this.timerId !== null) {
       window.clearInterval(this.timerId);
+      this.timerId = null;
     }
+  }
+
+  private restartTimer(): void {
+    this.stopTimer();
     const intervalMs = Math.max(16, Math.round(1000 / this.targetFps));
     this.timerId = window.setInterval(() => {
-      if (!this.isPlaying || !this.wasmTx) return;
-      this.renderFrameAt(this.currentIndex);
-      this.currentIndex += 1;
+      if (!this.wasmTx) return;
+      const next = transitionTick(this.state);
+      if (next === this.state) return;
+      this.state = next;
+      this.renderFrameAt(this.state.currentIndex);
+      this.syncView();
     }, intervalMs);
+  }
+
+  private syncView(): void {
+    const vm = getTransmitterViewModel(
+      this.state,
+      this.targetFps,
+      this.lastFrameIsRepair ?? undefined,
+    );
+
+    this.btnStartPause.disabled = vm.startPauseDisabled;
+    this.btnStartPause.textContent = vm.startPauseLabel;
+    this.btnStartPause.classList.toggle('active-stream', vm.activeStream);
+    this.btnStepPrev.disabled = vm.stepPrevDisabled;
+    this.btnStepNext.disabled = vm.stepNextDisabled;
+    this.btnReset.disabled = vm.resetDisabled;
+
+    this.statMode.textContent = vm.modeLabel;
+    if (vm.modeDataset === null) {
+      delete this.statMode.dataset.mode;
+    } else {
+      this.statMode.dataset.mode = vm.modeDataset;
+    }
+
+    this.statusText.textContent = vm.statusText;
   }
 
   renderFrameAt(index: number): QrFrame | null {
@@ -323,9 +362,8 @@ export class TransmitterController {
     this.drawQrMatrix(frame);
 
     const k = this.metadata.totalSourcePackets;
-    this.statFrame.textContent = frame.isRepair
-      ? `#${frame.packetIndex} (R+${frame.packetIndex - k + 1})`
-      : `#${frame.packetIndex + 1} / ${k}`;
+    this.lastFrameIsRepair = frame.isRepair;
+    this.statFrame.textContent = formatFrameLabel(frame.packetIndex, k, frame.isRepair);
     this.statMode.textContent = frame.isRepair ? 'RAPTORQ REPAIR' : 'SYSTEMATIC';
     this.statMode.dataset.mode = frame.isRepair ? 'repair' : 'systematic';
     this.statQrDim.textContent = `${frame.width}×${frame.width} (${frame.wireBytes} B)`;
@@ -390,22 +428,5 @@ export class TransmitterController {
 
   getMetadata(): TxMetadata | null {
     return this.metadata;
-  }
-
-  private async requestWakeLock(): Promise<void> {
-    try {
-      if ('wakeLock' in navigator && navigator.wakeLock) {
-        this.wakeLock = await navigator.wakeLock.request('screen');
-      }
-    } catch {
-      this.wakeLock = null;
-    }
-  }
-
-  private releaseWakeLock(): void {
-    if (this.wakeLock) {
-      void this.wakeLock.release().catch(() => undefined);
-      this.wakeLock = null;
-    }
   }
 }
