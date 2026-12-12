@@ -7,7 +7,6 @@ const I18N_DICTIONARY = {
   en: {
     // Header & Meta
     appTitle: "AirGap Protocol",
-    appSubtitle: "Systematic Fountain Code Optical Bridge",
     offlineStatus: "100% AIR-GAPPED (OFFLINE)",
     tabTransmitter: "Transmitter (TX)",
     tabReceiver: "Receiver (RX)",
@@ -16,11 +15,8 @@ const I18N_DICTIONARY = {
     tabSettings: "Settings & Info",
 
     // Common Buttons & Labels
-    browseFiles: "Browse File(s)",
     browseSingle: "Select File",
     browseMultiple: "Select Part Files",
-    noFileSelected: "No file selected",
-    filesSelectedCount: "{count} file(s) selected",
     downloadAllPartsZip: "📦 DOWNLOAD ALL PARTS (.ZIP)",
     downloadSingleParts: "Download Individual Parts:",
 
@@ -29,23 +25,19 @@ const I18N_DICTIONARY = {
     txSubtitle: "Encodes binary files into animated QR fountain code streams.",
     dropzonePrompt: "Drag & Drop file(s) here, paste clipboard (Ctrl+V), or browse",
     dropzoneHint: "Supports single or multiple files (up to 30 MB recommended, max 100 MB)",
-    fileDetails: "File Ingestion Details",
     fileListTitle: "Files in Current Transfer:",
     fileName: "File Name",
     fileSize: "Total Size",
     fileSha256: "SHA-256 Checksum",
     chunksTotal: "Total Blocks (K)",
     chunkSizeLabel: "Block Density",
-    chunkSizeHelp: "Amount of data per QR. Medium is optimal for most cameras.",
     speedFpsLabel: "Frame Rate (QR / sec)",
     eccLabel: "Error Correction (ECC)",
-    eccHelp: "Helps receiver scan in low light, reflections or motion blur.",
     compressLabel: "Dynamic Compression (Deflate)",
     stopAt100Label: "Stop automatically at 100% (Systematic blocks)",
     txEtaLabel: "Estimated Duration",
     btnStartTx: "START STREAM",
     btnPauseTx: "PAUSE / FREEZE",
-    btnResumeTx: "RESUME STREAM",
     btnStopTx: "STOP STREAM",
     btnStepNext: "STEP +1",
     btnStepPrev: "STEP -1",
@@ -77,7 +69,6 @@ const I18N_DICTIONARY = {
     invertToggle: "INVERT COLORS (DARK MODE)",
     rxUploadFallback: "Upload QR Snapshot / Image",
     rxUploadFallbackHelp: "If camera is blocked or unavailable, you can upload photos of the QR codes.",
-    rxTargetHint: "Align camera with the transmitter screen",
     telemetryTitle: "Live Transmission Telemetry",
     rxBlocksSolved: "Blocks Solved (Rank)",
     rxMissingBlocks: "Blocks Missing",
@@ -93,12 +84,8 @@ const I18N_DICTIONARY = {
     rxStatusReceiving: "Receiving packets. Solving linear equations in Web Worker...",
     rxStatusComplete: "100% RECONSTRUCTION COMPLETE! SHA-256 Verified Bit-Exact.",
     btnDownload: "SAVE RECONSTRUCTED FILE",
-    rxVerificationPassed: "Cryptographic SHA-256 Hash Matched",
-    rxVerificationFailed: "CRITICAL: SHA-256 Integrity Mismatch!",
 
     // Utilities
-    toolsTitle: "Air-Gapped Utility Suite",
-    toolsSubtitle: "Offline processing tools for payload splitting, merging, and image compression.",
     splitterTitle: "Smart File Splitter",
     splitterDesc: "Divide large files into segments (.part1, .part2) by exact size or into N equal parts.",
     splitModeLabel: "Split Mode:",
@@ -122,13 +109,10 @@ const I18N_DICTIONARY = {
     optFormat: "Target Format",
     btnOptimizeImage: "OPTIMIZE IMAGE",
     errorQualityRange: "Invalid quality: please enter an integer between 10 and 100.",
-    inspectorTitle: "Binary & Hex Inspector",
-    inspectorDesc: "Inspect binary headers, entropy, and SHA-256 checksums locally.",
 
     // Settings & Logs
     settingsTitle: "Configuration & Privacy",
     privacyNote: "Zero network connectivity. 100% Client-Side. No telemetry, no cookies, no tracking.",
-    prefLanguage: "Interface Language",
     prefTheme: "HUD Visual Theme",
     themeDefault: "Cyber Cyan (Default)",
     themeMatrix: "Matrix Emerald",
@@ -137,7 +121,6 @@ const I18N_DICTIONARY = {
     prefSound: "Audio Feedback Beeps",
     prefVolume: "Beep Volume (%)",
     logsTitle: "System Event & Security Logs",
-    logsFilter: "Filter Level",
     logsAll: "All Events",
     logsDebug: "Debug (Gray)",
     logsInfo: "Info (Cyan)",
@@ -151,17 +134,11 @@ const I18N_DICTIONARY = {
     aboutFooterText: "• Systematic Luby Transform & RaptorQ-inspired Fountain Codes over GF(2)\n• 20-Byte OPTX-v2 Little-Endian Wire Header Framing\n• Zero Cloud / Zero CDN / Pure Client-Side CSP (connect-src 'none')\n• Session-Relative Privacy Timestamps (T+00:00.0)\n• Open Source MIT License",
 
     // Modals & General
-    close: "CLOSE",
-    confirm: "CONFIRM",
-    cancel: "CANCEL",
-    copied: "Copied to clipboard!",
-    errorCameraPermission: "Camera access was denied or not available. Use file snapshot upload or grant camera permissions.",
-    unsupportedBrowser: "Your browser does not support required Web Worker or Stream APIs. Please use a modern browser."
+    errorCameraPermission: "Camera access was denied or not available. Use file snapshot upload or grant camera permissions."
   },
   it: {
     // Header & Meta
     appTitle: "AirGap Protocol",
-    appSubtitle: "Ponte Ottico a Codici a Fontana Sistematici",
     offlineStatus: "100% ISOLATO (OFFLINE AIR-GAP)",
     tabTransmitter: "Trasmettitore (TX)",
     tabReceiver: "Ricevitore (RX)",
@@ -170,11 +147,8 @@ const I18N_DICTIONARY = {
     tabSettings: "Impostazioni & Info",
 
     // Common Buttons & Labels
-    browseFiles: "Sfoglia File",
     browseSingle: "Seleziona File",
     browseMultiple: "Seleziona Parti",
-    noFileSelected: "Nessun file selezionato",
-    filesSelectedCount: "{count} file selezionati",
     downloadAllPartsZip: "📦 SCARICA TUTTE LE PARTI (.ZIP)",
     downloadSingleParts: "Scarica Singole Parti:",
 
@@ -183,23 +157,19 @@ const I18N_DICTIONARY = {
     txSubtitle: "Codifica file binari in stream visivi di codici QR a fontana senza limiti di tempo.",
     dropzonePrompt: "Trascina qui i file, incolla da appunti (Ctrl+V) o seleziona",
     dropzoneHint: "Supporta file singoli o multipli (consigliato fino a 30 MB, max 100 MB)",
-    fileDetails: "Dettagli File Acquisito",
     fileListTitle: "File nel Trasferimento Corrente:",
     fileName: "Nome File",
     fileSize: "Dimensione Totale",
     fileSha256: "Checksum SHA-256",
     chunksTotal: "Blocchi Totali (K)",
     chunkSizeLabel: "Densità Blocco",
-    chunkSizeHelp: "Quantità di dati per QR. Medio è consigliato per la maggior parte delle fotocamere.",
     speedFpsLabel: "Frequenza Frame (QR / sec)",
     eccLabel: "Correzione Errore (ECC)",
-    eccHelp: "Aiuta il ricevitore a scansionare con poca luce, riflessi o vibrazioni.",
     compressLabel: "Compressione Dinamica (Deflate)",
     stopAt100Label: "Arresta automaticamente al 100% (Blocchi sistematici)",
     txEtaLabel: "Durata Stimata",
     btnStartTx: "AVVIA STREAMING",
     btnPauseTx: "PAUSA / FERMA FRAME",
-    btnResumeTx: "RIPRENDI STREAMING",
     btnStopTx: "INTERROMPI TRASMISSIONE",
     btnStepNext: "PASSO +1",
     btnStepPrev: "PASSO -1",
@@ -231,7 +201,6 @@ const I18N_DICTIONARY = {
     invertToggle: "INVERTI COLORI (DARK MODE)",
     rxUploadFallback: "Carica Frame QR / Immagine",
     rxUploadFallbackHelp: "Se non hai la fotocamera o è bloccata, puoi caricare foto scattate ai QR code.",
-    rxTargetHint: "Inquadra lo schermo del trasmettitore nel mirino",
     telemetryTitle: "Telemetria Trasferimento Live",
     rxBlocksSolved: "Blocchi Risolti (Rango)",
     rxMissingBlocks: "Blocchi Mancanti",
@@ -247,12 +216,8 @@ const I18N_DICTIONARY = {
     rxStatusReceiving: "Ricezione pacchetti. Risoluzione equazioni lineari nel Web Worker...",
     rxStatusComplete: "RICOSTRUZIONE 100% COMPLETATA! SHA-256 Verificato Bit-Exact.",
     btnDownload: "SALVA FILE RICOSTRUITO",
-    rxVerificationPassed: "Hash Crittografico SHA-256 Confermato",
-    rxVerificationFailed: "CRITICO: Mancata corrispondenza di integrità SHA-256!",
 
     // Utilities
-    toolsTitle: "Suite Utility Offline",
-    toolsSubtitle: "Strumenti di elaborazione locale per divisione file, unione e compressione immagini.",
     splitterTitle: "Divisione File Intelligente",
     splitterDesc: "Dividi file voluminosi per dimensione fissa o in esattamente N parti uguali.",
     splitModeLabel: "Modalità di Divisione:",
@@ -276,13 +241,10 @@ const I18N_DICTIONARY = {
     optFormat: "Formato Target",
     btnOptimizeImage: "OTTIMIZZA IMMAGINE",
     errorQualityRange: "Qualità non valida: inserisci un numero intero compreso tra 10 e 100.",
-    inspectorTitle: "Analizzatore Binario ed Esadecimale",
-    inspectorDesc: "Ispeziona intestazioni binarie, entropia e checksum SHA-256 localmente.",
 
     // Settings & Logs
     settingsTitle: "Configurazione & Riservatezza",
     privacyNote: "Nessuna connessione di rete. 100% Client-Side. Zero telemetria, zero cookie, zero tracciamento.",
-    prefLanguage: "Lingua Interfaccia",
     prefTheme: "Tema Cyberpunk HUD",
     themeDefault: "Cyber Ciano (Predefinito)",
     themeMatrix: "Matrix Smeraldo",
@@ -291,7 +253,6 @@ const I18N_DICTIONARY = {
     prefSound: "Segnali Acustici di Notifica",
     prefVolume: "Volume Notifiche (%)",
     logsTitle: "Log di Sistema ed Eventi di Sicurezza",
-    logsFilter: "Filtra per Livello",
     logsAll: "Tutti gli Eventi",
     logsDebug: "Debug (Grigio)",
     logsInfo: "Informazioni (Ciano)",
@@ -305,12 +266,7 @@ const I18N_DICTIONARY = {
     aboutFooterText: "• Codici a Fontana Sistematici Luby Transform & RaptorQ su GF(2)\n• Framing Intestazione Binaria OPTX-v2 da 20 Byte Little-Endian\n• Zero Cloud / Zero CDN / CSP Isolato a Livello Client (connect-src 'none')\n• Timestamp Privacy Relativi alla Sessione (T+00:00.0)\n• Licenza Open Source MIT",
 
     // Modals & General
-    close: "CHIUDI",
-    confirm: "CONFERMA",
-    cancel: "ANNULLA",
-    copied: "Copiato negli appunti!",
-    errorCameraPermission: "Accesso alla fotocamera negato o non disponibile. Usa il caricamento file o concedi l'autorizzazione.",
-    unsupportedBrowser: "Il tuo browser non supporta i Web Worker o le Stream API richieste. Utilizza un browser moderno."
+    errorCameraPermission: "Accesso alla fotocamera negato o non disponibile. Usa il caricamento file o concedi l'autorizzazione."
   }
 };
 
