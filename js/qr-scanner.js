@@ -166,15 +166,21 @@
       const vHeight = this.video.videoHeight;
       if (!vWidth || !vHeight) return;
 
-      // Update internal processing canvas
-      if (this.canvas.width !== vWidth || this.canvas.height !== vHeight) {
-        this.canvas.width = vWidth;
-        this.canvas.height = vHeight;
-      }
+      let canvasPrepared = false;
+      let frameImageData = null;
 
-      this.ctx.drawImage(this.video, 0, 0, vWidth, vHeight);
+      const drawVideoToCanvas = () => {
+        if (canvasPrepared) return;
+        if (this.canvas.width !== vWidth || this.canvas.height !== vHeight) {
+          this.canvas.width = vWidth;
+          this.canvas.height = vHeight;
+        }
+        this.ctx.drawImage(this.video, 0, 0, vWidth, vHeight);
+        canvasPrepared = true;
+      };
 
       if (this.isInverted) {
+        drawVideoToCanvas();
         const imgData = this.ctx.getImageData(0, 0, vWidth, vHeight);
         const d = imgData.data;
         for (let i = 0; i < d.length; i += 4) {
@@ -183,12 +189,14 @@
           d[i + 2] = 255 - d[i + 2];
         }
         this.ctx.putImageData(imgData, 0, 0);
+        frameImageData = imgData;
       }
 
       // Try BarcodeDetector first
       if (this.useBarcodeDetector && this.barcodeDetector) {
         try {
-          const barcodes = await this.barcodeDetector.detect(this.canvas);
+          const source = this.isInverted ? this.canvas : this.video;
+          const barcodes = await this.barcodeDetector.detect(source);
           if (barcodes && barcodes.length > 0) {
             for (const bc of barcodes) {
               const rawData = bc.rawValue || bc.rawBytes;
@@ -198,6 +206,7 @@
               }
             }
           }
+          return;
         } catch (e) {
           // BarcodeDetector failed on this frame, fallback below
         }
@@ -205,8 +214,11 @@
 
       // Fallback: Software QR Decoder
       try {
-        const imgData = this.ctx.getImageData(0, 0, vWidth, vHeight);
-        const decoded = FallbackQRDecoder.decodeImageData(imgData);
+        if (!frameImageData) {
+          drawVideoToCanvas();
+          frameImageData = this.ctx.getImageData(0, 0, vWidth, vHeight);
+        }
+        const decoded = FallbackQRDecoder.decodeImageData(frameImageData);
         if (decoded) {
           this._dispatchPacket(decoded);
         }
