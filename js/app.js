@@ -364,25 +364,27 @@ class AirgapApp {
 
     let totalSize = this.txFiles.reduce((acc, f) => acc + f.size, 0);
 
+    const MAX_PAYLOAD_BYTES = 100 * 1024 * 1024;
+    const WARN_PAYLOAD_BYTES = 30 * 1024 * 1024;
+
     const warnBanner = document.getElementById('txSizeWarningBanner');
     const errBanner = document.getElementById('txSizeErrorBanner');
     warnBanner.style.display = 'none';
     errBanner.style.display = 'none';
 
-    // Check > 100 MB Limit
-    if (totalSize > 100 * 1024 * 1024) {
-      const errText = i18n.t('errorOver100Mb', { size: AirgapUtilities.formatBytes(totalSize) });
+    const rejectOverLimit = (sizeBytes) => {
+      const errText = i18n.t('errorOver100Mb', { size: AirgapUtilities.formatBytes(sizeBytes) });
       errBanner.textContent = errText;
       errBanner.style.display = 'block';
-      Logger.error('TX', `Ingestion blocked: Total size (${AirgapUtilities.formatBytes(totalSize)}) exceeds 100 MB limit.`);
+      Logger.error('TX', `Ingestion blocked: Total size (${AirgapUtilities.formatBytes(sizeBytes)}) exceeds 100 MB limit.`);
       this.txState = 'IDLE';
       this._updateTxUIState();
+    };
+
+    // Fast-fail Check > 100 MB Limit before allocating archive buffers
+    if (totalSize > MAX_PAYLOAD_BYTES) {
+      rejectOverLimit(totalSize);
       return;
-    } else if (totalSize > 30 * 1024 * 1024) {
-      const warnText = i18n.t('warnOver30Mb');
-      warnBanner.textContent = warnText;
-      warnBanner.style.display = 'block';
-      Logger.warn('TX', `Large file warning: ${AirgapUtilities.formatBytes(totalSize)} may take several minutes optically.`);
     }
 
     this.txState = 'ENCODING';
@@ -398,18 +400,28 @@ class AirgapApp {
       mimeType = f.type || 'application/octet-stream';
       combinedBuffer = await f.arrayBuffer();
     } else {
-      fileName = `bundle_${this.txFiles.length}_files.airgap`;
-      mimeType = 'application/x-airgap-bundle';
-      
-      const parts = [];
-      for (const f of this.txFiles) {
-        const buf = await f.arrayBuffer();
-        const header = new TextEncoder().encode(JSON.stringify({ name: f.name, size: f.size, type: f.type }) + '\n--FILE--\n');
-        parts.push(header, new Uint8Array(buf));
+      fileName = `bundle_${this.txFiles.length}_files.zip`;
+      mimeType = 'application/zip';
+
+      const zipBlob = await AirgapUtilities.createZipBundle(
+        this.txFiles.map(f => ({ name: f.name, blob: f }))
+      );
+      totalSize = zipBlob.size;
+
+      // Enforce 100 MB Limit after ZIP container overhead
+      if (totalSize > MAX_PAYLOAD_BYTES) {
+        rejectOverLimit(totalSize);
+        return;
       }
-      const combinedBlob = new Blob(parts);
-      combinedBuffer = await combinedBlob.arrayBuffer();
-      totalSize = combinedBuffer.byteLength;
+
+      combinedBuffer = await zipBlob.arrayBuffer();
+    }
+
+    if (totalSize > WARN_PAYLOAD_BYTES) {
+      const warnText = i18n.t('warnOver30Mb');
+      warnBanner.textContent = warnText;
+      warnBanner.style.display = 'block';
+      Logger.warn('TX', `Large file warning: ${AirgapUtilities.formatBytes(totalSize)} may take several minutes optically.`);
     }
 
     Logger.info('TX', `File ingested: ${fileName} (${AirgapUtilities.formatBytes(totalSize)})`);
