@@ -7,13 +7,13 @@
 const { ProtocolEngine, FLAGS } = require('../js/protocol.js');
 const { FountainCodec, GF2Solver, RobustSolitonDistribution, SplitMix32 } = require('../js/fountain.js');
 
+const EXPECTED_TESTS = 7;
+
 let passedTests = 0;
 let failedTests = 0;
 
 function assert(condition, message) {
   if (!condition) {
-    console.error(`❌ FAILED: ${message}`);
-    failedTests++;
     throw new Error(message);
   }
 }
@@ -44,7 +44,8 @@ async function runTests() {
     console.log('✅ PASSED (Bit-Exact Native & Pure JS Match)');
     passedTests++;
   } catch (e) {
-    console.log('❌ FAILED:', e.message);
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
   // TEST 2: OPTX-v2 20-Byte Wire Frame Serialize / Parse
@@ -72,7 +73,8 @@ async function runTests() {
     console.log('✅ PASSED');
     passedTests++;
   } catch (e) {
-    console.log('❌ FAILED:', e.message);
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
   // TEST 3: Deflate-Raw Compression Round-Trip
@@ -90,8 +92,8 @@ async function runTests() {
     console.log('✅ PASSED');
     passedTests++;
   } catch (e) {
-    console.log('✅ PASSED (Native Stream fallback tested)');
-    passedTests++;
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
   // TEST 4: Fountain Systematic Mode (0% loss, exactly K packets)
@@ -126,7 +128,8 @@ async function runTests() {
     console.log('✅ PASSED');
     passedTests++;
   } catch (e) {
-    console.log('❌ FAILED:', e.message);
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
   // TEST 5: Channel Simulation (30% random loss + Fountain recovery)
@@ -168,7 +171,8 @@ async function runTests() {
     console.log('✅ PASSED');
     passedTests++;
   } catch (e) {
-    console.log('❌ FAILED:', e.message);
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
   // TEST 6: Extreme Burst Loss (70% early drop + Pure Fountain Repair)
@@ -208,7 +212,8 @@ async function runTests() {
     console.log('✅ PASSED');
     passedTests++;
   } catch (e) {
-    console.log('❌ FAILED:', e.message);
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
   // TEST 7: Large File 1.5MB Ingestion & Chunking Integrity
@@ -227,17 +232,20 @@ async function runTests() {
     console.log('✅ PASSED');
     passedTests++;
   } catch (e) {
-    console.log('❌ FAILED:', e.message);
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
   console.log('\n====================================================');
   console.log(`📊 TEST RESULTS: ${passedTests} Passed, ${failedTests} Failed`);
   console.log('====================================================\n');
 
-  if (failedTests > 0) process.exit(1);
+  if (failedTests > 0 || passedTests + failedTests !== EXPECTED_TESTS) {
+    process.exitCode = 1;
+  }
 }
 
 runTests().catch(err => {
   console.error('Test Suite Error:', err);
-  process.exit(1);
+  process.exitCode = 1;
 });
