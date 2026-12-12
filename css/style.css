@@ -8,7 +8,9 @@
   --bg-secondary: #0d121d;
   --bg-tertiary: #131b2a;
   --bg-glass: rgba(13, 18, 29, 0.85);
-  --border-glow: rgba(0, 240, 255, 0.25);
+  --accent-rgb: 0, 240, 255;
+  --accent-secondary: #0099ff;
+  --border-glow: rgba(var(--accent-rgb), 0.25);
   --border-active: #00f0ff;
   
   --neon-cyan: #00f0ff;
@@ -24,26 +26,35 @@
   --font-mono: 'JetBrains Mono', 'Fira Code', 'Roboto Mono', 'Cascadia Code', monospace;
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 
-  --glow-cyan: 0 0 16px rgba(0, 240, 255, 0.4);
+  --glow-cyan: 0 0 16px rgba(var(--accent-rgb), 0.4);
   --glow-green: 0 0 16px rgba(57, 255, 20, 0.4);
   --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 /* Theme variations */
 body[data-theme="matrix"] {
+  --accent-rgb: 57, 255, 20;
+  --accent-secondary: #00c853;
   --border-active: #39ff14;
-  --border-glow: rgba(57, 255, 20, 0.25);
+  --border-glow: rgba(var(--accent-rgb), 0.25);
   --neon-cyan: #39ff14;
+  --glow-cyan: 0 0 16px rgba(var(--accent-rgb), 0.4);
 }
 body[data-theme="amber"] {
+  --accent-rgb: 255, 183, 3;
+  --accent-secondary: #fb8500;
   --border-active: #ffb703;
-  --border-glow: rgba(255, 183, 3, 0.25);
+  --border-glow: rgba(var(--accent-rgb), 0.25);
   --neon-cyan: #ffb703;
+  --glow-cyan: 0 0 16px rgba(var(--accent-rgb), 0.4);
 }
 body[data-theme="crimson"] {
+  --accent-rgb: 255, 0, 127;
+  --accent-secondary: #e60067;
   --border-active: #ff007f;
-  --border-glow: rgba(255, 0, 127, 0.25);
+  --border-glow: rgba(var(--accent-rgb), 0.25);
   --neon-cyan: #ff007f;
+  --glow-cyan: 0 0 16px rgba(var(--accent-rgb), 0.4);
 }
 
 * {
@@ -63,8 +74,8 @@ body {
   overflow-x: hidden;
   position: relative;
   background-image: 
-    radial-gradient(circle at 50% 0%, rgba(0, 240, 255, 0.06) 0%, transparent 60%),
-    linear-gradient(to bottom, transparent 95%, rgba(0, 240, 255, 0.02) 100%);
+    radial-gradient(circle at 50% 0%, rgba(var(--accent-rgb), 0.06) 0%, transparent 60%),
+    linear-gradient(to bottom, transparent 95%, rgba(var(--accent-rgb), 0.02) 100%);
   padding-bottom: 70px;
 }
 
@@ -112,14 +123,14 @@ body::before {
   height: 46px;
   border-radius: 10px;
   border: 1.5px solid var(--border-glow);
-  box-shadow: 0 0 16px rgba(0, 240, 255, 0.4);
+  box-shadow: var(--glow-cyan);
   transition: transform 0.3s var(--ease-spring), box-shadow 0.3s ease;
   object-fit: cover;
 }
 
 .brand-logo:hover {
   transform: scale(1.08);
-  box-shadow: 0 0 24px rgba(0, 240, 255, 0.7);
+  box-shadow: 0 0 24px rgba(var(--accent-rgb), 0.7);
 }
 
 .brand-title {
@@ -246,14 +257,14 @@ body::before {
 
 .tab-btn:hover {
   color: var(--text-main);
-  background: rgba(0, 240, 255, 0.04);
+  background: rgba(var(--accent-rgb), 0.04);
 }
 
 .tab-btn.active {
   color: var(--neon-cyan);
   border-bottom-color: var(--neon-cyan);
-  background: rgba(0, 240, 255, 0.08);
-  text-shadow: 0 0 10px rgba(0, 240, 255, 0.6);
+  background: rgba(var(--accent-rgb), 0.08);
+  text-shadow: 0 0 10px rgba(var(--accent-rgb), 0.6);
 }
 
 @media (max-width: 768px) {
@@ -310,7 +321,7 @@ body::before {
 }
 
 .hud-card:hover {
-  border-color: rgba(0, 240, 255, 0.4);
+  border-color: rgba(var(--accent-rgb), 0.4);
 }
 
 .hud-card::after {
@@ -345,7 +356,7 @@ body::before {
 /* Drag & Drop Zone */
 .dropzone {
   border: 2px dashed var(--border-glow);
-  background: rgba(0, 240, 255, 0.02);
+  background: rgba(var(--accent-rgb), 0.02);
   border-radius: 10px;
   padding: 28px 18px;
   text-align: center;
@@ -356,8 +367,8 @@ body::before {
 
 .dropzone:hover, .dropzone.dragover {
   border-color: var(--neon-cyan);
-  background: rgba(0, 240, 255, 0.06);
-  box-shadow: inset 0 0 20px rgba(0, 240, 255, 0.15);
+  background: rgba(var(--accent-rgb), 0.06);
+  box-shadow: inset 0 0 20px rgba(var(--accent-rgb), 0.15);
   transform: scale(1.01);
 }
 
@@ -373,7 +384,7 @@ body::before {
   height: 42px;
   margin-bottom: 8px;
   fill: var(--neon-cyan);
-  filter: drop-shadow(0 0 8px rgba(0, 240, 255, 0.4));
+  filter: drop-shadow(0 0 8px rgba(var(--accent-rgb), 0.4));
 }
 
 .dropzone-prompt {
@@ -594,7 +605,7 @@ body::before {
 }
 
 .toggle-switch input:checked + .toggle-slider {
-  background: rgba(0, 240, 255, 0.2);
+  background: rgba(var(--accent-rgb), 0.2);
   border-color: var(--neon-cyan);
 }
 
@@ -606,7 +617,7 @@ body::before {
 
 /* Action Buttons */
 .btn-primary {
-  background: linear-gradient(135deg, #00f0ff, #0099ff);
+  background: linear-gradient(135deg, var(--neon-cyan), var(--accent-secondary));
   color: #07090e;
   border: none;
   font-weight: 800;
@@ -617,12 +628,12 @@ body::before {
   width: 100%;
   letter-spacing: 0.8px;
   transition: all 0.25s var(--ease-spring);
-  box-shadow: 0 4px 15px rgba(0, 240, 255, 0.3);
+  box-shadow: 0 4px 15px rgba(var(--accent-rgb), 0.3);
 }
 
 .btn-primary:hover:not(:disabled) {
   transform: translateY(-2px);
-  box-shadow: 0 6px 20px rgba(0, 240, 255, 0.5);
+  box-shadow: 0 6px 20px rgba(var(--accent-rgb), 0.5);
 }
 
 .btn-primary:active:not(:disabled) {
@@ -689,7 +700,7 @@ body::before {
   background: #ffffff;
   padding: 14px;
   border-radius: 12px;
-  box-shadow: 0 0 35px rgba(0, 240, 255, 0.25);
+  box-shadow: 0 0 35px rgba(var(--accent-rgb), 0.25);
   margin-bottom: 14px;
   max-width: 400px;
   width: 100%;
@@ -721,7 +732,7 @@ body::before {
 
 .telemetry-box:hover {
   transform: scale(1.02);
-  border-color: rgba(0, 240, 255, 0.3);
+  border-color: rgba(var(--accent-rgb), 0.3);
 }
 
 .telemetry-label {
@@ -808,7 +819,7 @@ body::before {
   width: 210px;
   height: 210px;
   border: 2px solid var(--neon-cyan);
-  box-shadow: 0 0 16px rgba(0, 240, 255, 0.4), inset 0 0 16px rgba(0, 240, 255, 0.2);
+  box-shadow: 0 0 16px rgba(var(--accent-rgb), 0.4), inset 0 0 16px rgba(var(--accent-rgb), 0.2);
   border-radius: 14px;
   position: relative;
   animation: scan-pulse 2s infinite ease-in-out;
