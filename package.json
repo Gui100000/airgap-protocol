@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "test:rust": "cargo test --manifest-path wasm/Cargo.toml",
     "test:legacy": "node tests/test-fountain.js && node tests/test-qr.js",
-    "test": "npm run test:rust && npm run test:legacy"
+    "test:security": "node tests/test-security-headers.js",
+    "test": "npm run test:rust && npm run test:legacy && npm run test:security"
   },
   "devDependencies": {
     "typescript": "^5.8.2",
