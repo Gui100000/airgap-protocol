@@ -1,5 +1,9 @@
+import { i18n } from './i18n.ts';
+import { logger } from './logger.ts';
 import type { EccLevel, QrFrame, TxMetadata } from './types.ts';
 import { ensureWasmReady, WasmTransmitter } from './wasm-bridge.ts';
+
+export type TxState = 'IDLE' | 'READY' | 'STREAMING' | 'PAUSED';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -7,11 +11,27 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function isEditableElement(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.isContentEditable) return true;
+  const tag = el.tagName;
+  return tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT';
+}
+
 export class TransmitterController {
   private fileInput: HTMLInputElement;
   private dropzone: HTMLElement;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+
+  // Touch & Inline Text / Secret Input controls
+  private btnPasteClipboard: HTMLButtonElement | null;
+  private btnToggleTextInput: HTMLButtonElement | null;
+  private textDrawer: HTMLElement | null;
+  private textInput: HTMLTextAreaElement | null;
+  private maskSecretToggle: HTMLInputElement | null;
+  private textByteCount: HTMLElement | null;
+  private btnLoadText: HTMLButtonElement | null;
 
   private metaCard: HTMLElement;
   private metaFilename: HTMLElement;
@@ -41,11 +61,13 @@ export class TransmitterController {
   private wasmTx: WasmTransmitter | null = null;
   private metadata: TxMetadata | null = null;
 
+  private txState: TxState = 'IDLE';
   private isPlaying = false;
   private currentIndex = 0;
   private targetFps = 10;
   private timerId: number | null = null;
   private wakeLock: WakeLockSentinel | null = null;
+  private textEncoder = new TextEncoder();
 
   constructor() {
     this.fileInput = document.getElementById('txFileInput') as HTMLInputElement;
@@ -54,6 +76,14 @@ export class TransmitterController {
     const ctx = this.canvas.getContext('2d');
     if (!ctx) throw new Error('Transmitter canvas 2D context unavailable');
     this.ctx = ctx;
+
+    this.btnPasteClipboard = document.getElementById('txBtnPasteClipboard') as HTMLButtonElement | null;
+    this.btnToggleTextInput = document.getElementById('txBtnToggleTextInput') as HTMLButtonElement | null;
+    this.textDrawer = document.getElementById('txTextDrawer');
+    this.textInput = document.getElementById('txTextInput') as HTMLTextAreaElement | null;
+    this.maskSecretToggle = document.getElementById('txMaskSecretToggle') as HTMLInputElement | null;
+    this.textByteCount = document.getElementById('txTextByteCount');
+    this.btnLoadText = document.getElementById('txBtnLoadText') as HTMLButtonElement | null;
 
     this.metaCard = document.getElementById('txMetaCard') as HTMLElement;
     this.metaFilename = document.getElementById('txMetaFilename') as HTMLElement;
@@ -81,7 +111,101 @@ export class TransmitterController {
 
     this.targetFps = Number(this.fpsSlider.value) || 10;
     this.bindEvents();
+    this.updateTextControlsState();
     this.drawIdlePlaceholder();
+
+    i18n.subscribe(() => {
+      this.updateTextByteCounter();
+    });
+  }
+
+  private isLocked(): boolean {
+    return this.txState === 'STREAMING' || this.txState === 'PAUSED';
+  }
+
+  private setTextDrawerOpen(open: boolean): void {
+    if (!this.textDrawer || !this.btnToggleTextInput) return;
+    this.textDrawer.classList.toggle('open', open);
+    this.textDrawer.hidden = !open;
+    this.btnToggleTextInput.classList.toggle('active', open);
+    this.btnToggleTextInput.setAttribute('aria-expanded', String(open));
+  }
+
+  private updateTextByteCounter(): void {
+    if (!this.textByteCount || !this.textInput) return;
+    const byteLen = this.textEncoder.encode(this.textInput.value).length;
+    this.textByteCount.textContent = `${byteLen} ${i18n.t('bytesUnit')}`;
+    this.updateTextControlsState();
+  }
+
+  private updateTextControlsState(): void {
+    const locked = this.isLocked();
+    if (this.btnPasteClipboard) {
+      this.btnPasteClipboard.disabled = locked;
+    }
+    if (this.btnLoadText) {
+      const hasText = Boolean(this.textInput && this.textInput.value.length > 0);
+      this.btnLoadText.disabled = locked || !hasText;
+    }
+  }
+
+  private async handlePasteClipboardClick(): Promise<void> {
+    if (this.isLocked()) {
+      this.statusText.textContent = i18n.t('txLockedNotice');
+      return;
+    }
+
+    if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+      this.fallbackToInlineTextInput();
+      return;
+    }
+
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text || text.length === 0) {
+        this.statusText.textContent = i18n.t('clipboardEmptyNotice');
+        return;
+      }
+      const bytes = this.textEncoder.encode(text);
+      const suffix = String(Date.now()).slice(-4);
+      const file = new File([bytes], `clipboard_${suffix}.txt`, {
+        type: 'text/plain;charset=utf-8',
+      });
+      await this.loadFile(file);
+      this.statusText.textContent = i18n.t('clipboardLoadedNotice', { bytes: bytes.length });
+      logger.info('TX', `Loaded clipboard payload (${bytes.length} bytes).`);
+    } catch {
+      this.fallbackToInlineTextInput();
+    }
+  }
+
+  private fallbackToInlineTextInput(): void {
+    this.setTextDrawerOpen(true);
+    this.textInput?.focus();
+    this.statusText.textContent = i18n.t('clipboardDeniedFallback');
+    logger.warn('TX', 'Clipboard read permission unavailable; focused inline text input.');
+  }
+
+  private async handleLoadInlineText(): Promise<void> {
+    if (this.isLocked()) {
+      this.statusText.textContent = i18n.t('txLockedNotice');
+      return;
+    }
+    if (!this.textInput) return;
+    const text = this.textInput.value;
+    if (!text || text.length === 0) {
+      this.statusText.textContent = i18n.t('textEmptyNotice');
+      return;
+    }
+
+    const bytes = this.textEncoder.encode(text);
+    const suffix = String(Date.now()).slice(-4);
+    const file = new File([bytes], `text_payload_${suffix}.txt`, {
+      type: 'text/plain;charset=utf-8',
+    });
+    await this.loadFile(file);
+    this.statusText.textContent = i18n.t('textLoadedNotice', { bytes: bytes.length });
+    logger.info('TX', `Loaded inline text payload (${bytes.length} bytes).`);
   }
 
   private bindEvents(): void {
@@ -108,10 +232,44 @@ export class TransmitterController {
       }
     });
 
-    // Support Ctrl+V / Cmd+V clipboard paste when TX tab is active
+    // Touch-friendly Paste Clipboard button
+    this.btnPasteClipboard?.addEventListener('click', () => {
+      void this.handlePasteClipboardClick();
+    });
+
+    // Collapsible Text / Secret Input drawer toggle
+    this.btnToggleTextInput?.addEventListener('click', () => {
+      const isOpen = Boolean(this.textDrawer && !this.textDrawer.hidden);
+      this.setTextDrawerOpen(!isOpen);
+      if (!isOpen) {
+        this.textInput?.focus();
+      }
+    });
+
+    // Live UTF-8 byte counter
+    this.textInput?.addEventListener('input', () => {
+      this.updateTextByteCounter();
+    });
+
+    // Optional mask toggle for sensitive text / seed phrases
+    this.maskSecretToggle?.addEventListener('change', () => {
+      if (!this.textInput || !this.maskSecretToggle) return;
+      this.textInput.classList.toggle('masked', this.maskSecretToggle.checked);
+    });
+
+    // Load Text to TX button
+    this.btnLoadText?.addEventListener('click', () => {
+      void this.handleLoadInlineText();
+    });
+
+    // Support Ctrl+V / Cmd+V clipboard paste when TX tab is active,
+    // ignoring paste events when focus is inside the inline text input or any editable control.
     window.addEventListener('paste', (e) => {
       const txPanel = document.getElementById('panel-tx');
       if (!txPanel || !txPanel.classList.contains('active')) return;
+      if (this.isLocked()) return;
+      if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
+
       const itemFile = e.clipboardData?.files?.[0];
       if (itemFile) {
         void this.loadFile(itemFile);
@@ -119,8 +277,11 @@ export class TransmitterController {
       }
       const text = e.clipboardData?.getData('text/plain');
       if (text && text.length > 0) {
-        const bytes = new TextEncoder().encode(text);
-        void this.loadBytes(bytes, 'clipboard.txt', 'text/plain');
+        const bytes = this.textEncoder.encode(text);
+        void this.loadBytes(bytes, 'clipboard.txt', 'text/plain;charset=utf-8').then(() => {
+          this.statusText.textContent = i18n.t('clipboardLoadedNotice', { bytes: bytes.length });
+          logger.info('TX', `Loaded pasted clipboard payload (${bytes.length} bytes).`);
+        });
       }
     });
 
@@ -182,9 +343,11 @@ export class TransmitterController {
   }
 
   async loadBytes(bytes: Uint8Array, name: string, mime: string): Promise<void> {
-    this.pause();
+    this.stopTimerAndWakeLock();
+    this.txState = 'READY';
     this.currentFile = { bytes, name, mime };
-    this.statusText.textContent = 'Packaging file & initializing RaptorQ WASM encoder...';
+    this.statusText.textContent = i18n.t('txStatusEncoding');
+    this.updateTextControlsState();
     await this.initializeEncoder();
   }
 
@@ -211,17 +374,22 @@ export class TransmitterController {
 
       this.metadata = this.wasmTx.metadata() as TxMetadata;
       this.currentIndex = 0;
+      this.txState = 'READY';
 
       this.renderMetadata(this.metadata);
       this.btnStartPause.disabled = false;
       this.btnStepPrev.disabled = false;
       this.btnStepNext.disabled = false;
       this.btnReset.disabled = false;
-      this.btnStartPause.textContent = 'START QR STREAM';
+      this.btnStartPause.textContent = i18n.t('btnStartStream');
+      this.btnStartPause.classList.remove('active-stream');
+      this.updateTextControlsState();
 
       // Render frame 0 immediately so the user can align the receiver camera.
       this.renderFrameAt(0);
-      this.statusText.textContent = `Ready to stream ${this.metadata.totalSourcePackets} source blocks + unlimited RaptorQ repair packets.`;
+      this.statusText.textContent = i18n.t('txStatusReady', {
+        packets: this.metadata.totalSourcePackets,
+      });
     } catch (err) {
       this.statusText.textContent = `Encoder error: ${err instanceof Error ? err.message : String(err)}`;
     }
@@ -257,32 +425,41 @@ export class TransmitterController {
     this.statRate.textContent = `${kbps.toFixed(1)} KB/s`;
   }
 
-  start(): void {
-    if (!this.wasmTx || this.isPlaying) return;
-    this.isPlaying = true;
-    this.btnStartPause.textContent = 'PAUSE STREAM';
-    this.btnStartPause.classList.add('active-stream');
-    this.statusText.textContent = `Streaming RaptorQ fountain codes at ${this.targetFps} FPS. Receiver can join at any frame.`;
-    void this.requestWakeLock();
-    this.restartTimer();
-  }
-
-  pause(): void {
+  private stopTimerAndWakeLock(): void {
     this.isPlaying = false;
     if (this.timerId !== null) {
       window.clearInterval(this.timerId);
       this.timerId = null;
     }
     this.releaseWakeLock();
-    if (this.wasmTx) {
-      this.btnStartPause.textContent = 'RESUME STREAM';
+  }
+
+  start(): void {
+    if (!this.wasmTx || this.isPlaying) return;
+    this.isPlaying = true;
+    this.txState = 'STREAMING';
+    this.btnStartPause.textContent = i18n.t('btnPauseStream');
+    this.btnStartPause.classList.add('active-stream');
+    this.statusText.textContent = i18n.t('txStatusStreaming', { fps: this.targetFps });
+    this.updateTextControlsState();
+    void this.requestWakeLock();
+    this.restartTimer();
+  }
+
+  pause(): void {
+    const wasActive = this.isPlaying || this.txState === 'PAUSED';
+    this.stopTimerAndWakeLock();
+    if (this.wasmTx && wasActive) {
+      this.txState = 'PAUSED';
+      this.btnStartPause.textContent = i18n.t('btnResumeStream');
       this.btnStartPause.classList.remove('active-stream');
-      this.statusText.textContent = `Paused at frame #${this.currentIndex}.`;
+      this.statusText.textContent = i18n.t('txStatusPaused', { frame: this.currentIndex });
+      this.updateTextControlsState();
     }
   }
 
   reset(): void {
-    this.pause();
+    this.stopTimerAndWakeLock();
     if (this.wasmTx) {
       this.wasmTx.free();
       this.wasmTx = null;
@@ -290,19 +467,26 @@ export class TransmitterController {
     this.currentFile = null;
     this.metadata = null;
     this.currentIndex = 0;
+    this.txState = 'IDLE';
     this.fileInput.value = '';
     this.metaCard.style.display = 'none';
     this.btnStartPause.disabled = true;
     this.btnStepPrev.disabled = true;
     this.btnStepNext.disabled = true;
     this.btnReset.disabled = true;
-    this.btnStartPause.textContent = 'START QR STREAM';
+    this.btnStartPause.textContent = i18n.t('btnStartStream');
+    this.btnStartPause.classList.remove('active-stream');
     this.statFrame.textContent = '—';
     this.statMode.textContent = 'IDLE';
     this.statRate.textContent = '0.0 KB/s';
     this.statQrDim.textContent = '—';
-    this.statusText.textContent = 'Select or drop any file to initialize the Rust/WASM RaptorQ fountain encoder.';
+    this.statusText.textContent = i18n.t('txStatusIdle');
+    this.updateTextControlsState();
     this.drawIdlePlaceholder();
+  }
+
+  getState(): TxState {
+    return this.txState;
   }
 
   private restartTimer(): void {
