@@ -84,24 +84,81 @@ class AirgapUtilities {
   }
 
   /**
-   * Zero-Dependency Pure JS In-Memory ZIP Bundler.
-   * Packages all part files into a single standard .zip file without compression overhead.
+   * Disambiguates duplicate filenames by appending a numeric suffix before the extension
+   * (e.g., report.pdf -> report_2.pdf, report_3.pdf). Comparison is case-insensitive
+   * to prevent collisions on Windows and macOS filesystems.
+   */
+  static _disambiguateFilename(rawName, usedLowerNames) {
+    const base = (typeof rawName === 'string' && rawName.length > 0) ? rawName : 'file';
+    if (!usedLowerNames.has(base.toLowerCase())) {
+      usedLowerNames.add(base.toLowerCase());
+      return base;
+    }
+
+    const dotIdx = base.lastIndexOf('.');
+    const stem = dotIdx > 0 ? base.slice(0, dotIdx) : base;
+    const ext = dotIdx > 0 ? base.slice(dotIdx) : '';
+
+    let counter = 2;
+    let candidate = `${stem}_${counter}${ext}`;
+    while (usedLowerNames.has(candidate.toLowerCase())) {
+      counter++;
+      candidate = `${stem}_${counter}${ext}`;
+    }
+    usedLowerNames.add(candidate.toLowerCase());
+    return candidate;
+  }
+
+  /**
+   * Strips directory prefixes and path-traversal segments (../, leading /, backslashes, NUL)
+   * from a ZIP entry name to produce a safe base filename.
+   */
+  static _sanitizeZipEntryName(rawName, fallbackIndex = 1) {
+    if (typeof rawName !== 'string') {
+      return `file_${fallbackIndex}`;
+    }
+    const cleaned = rawName.replace(/\0/g, '').replace(/\\/g, '/');
+    const segments = cleaned
+      .split('/')
+      .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+
+    if (segments.length === 0) {
+      return `file_${fallbackIndex}`;
+    }
+    return segments[segments.length - 1];
+  }
+
+  /**
+   * Zero-Dependency Pure JS In-Memory ZIP Bundler (Store mode, method 0).
+   * Sets the UTF-8 general purpose bit flag (0x0800) and disambiguates duplicate names.
    */
   static async createZipBundle(files) {
-    // files: Array of { name: string, blob: Blob }
+    // files: Array of { name: string, blob?: Blob, data?: Uint8Array }
+    const encoder = new TextEncoder();
+    const usedLowerNames = new Set();
     const fileEntries = [];
     let offset = 0;
 
     for (const f of files) {
-      const arrayBuf = await f.blob.arrayBuffer();
-      const uint8 = new Uint8Array(arrayBuf);
-      const nameBytes = new TextEncoder().encode(f.name);
-      
-      // Calculate CRC-32
+      let uint8;
+      if (f.data instanceof Uint8Array) {
+        uint8 = f.data;
+      } else if (f.blob && typeof f.blob.arrayBuffer === 'function') {
+        const arrayBuf = await f.blob.arrayBuffer();
+        uint8 = new Uint8Array(arrayBuf);
+      } else if (typeof f.arrayBuffer === 'function') {
+        const arrayBuf = await f.arrayBuffer();
+        uint8 = new Uint8Array(arrayBuf);
+      } else {
+        throw new Error('INVALID_ZIP_INPUT_ENTRY');
+      }
+
+      const uniqueName = AirgapUtilities._disambiguateFilename(f.name, usedLowerNames);
+      const nameBytes = encoder.encode(uniqueName);
       const crc = AirgapUtilities._crc32(uint8);
 
       fileEntries.push({
-        name: f.name,
+        name: uniqueName,
         nameBytes,
         data: uint8,
         crc,
@@ -115,15 +172,16 @@ class AirgapUtilities {
 
     // Build the ZIP binary structure
     const zipParts = [];
+    const UTF8_FLAG = 0x0800;
 
     // 1. Local File Headers + File Data
     for (const entry of fileEntries) {
       const header = new Uint8Array(30 + entry.nameBytes.length);
       const view = new DataView(header.buffer);
-      
+
       view.setUint32(0, 0x04034b50, true); // Local file header signature
       view.setUint16(4, 20, true);         // Version needed to extract (2.0)
-      view.setUint16(6, 0, true);          // General purpose bit flag
+      view.setUint16(6, UTF8_FLAG, true);  // General purpose bit flag (UTF-8)
       view.setUint16(8, 0, true);          // Compression method (0 = Store)
       view.setUint16(10, 0x4821, true);    // Last mod file time
       view.setUint16(12, 0x546b, true);    // Last mod file date
@@ -149,7 +207,7 @@ class AirgapUtilities {
       view.setUint32(0, 0x02014b50, true); // Central directory file header signature
       view.setUint16(4, 20, true);         // Version made by
       view.setUint16(6, 20, true);         // Version needed to extract
-      view.setUint16(8, 0, true);          // General purpose bit flag
+      view.setUint16(8, UTF8_FLAG, true);  // General purpose bit flag (UTF-8)
       view.setUint16(10, 0, true);         // Compression method (0 = Store)
       view.setUint16(12, 0x4821, true);    // Last mod file time
       view.setUint16(14, 0x546b, true);    // Last mod file date
@@ -186,15 +244,178 @@ class AirgapUtilities {
     return new Blob(zipParts, { type: 'application/zip' });
   }
 
-  static _crc32(uint8Array) {
-    let crc = ~0;
-    for (let i = 0; i < uint8Array.length; i++) {
-      crc ^= uint8Array[i];
-      for (let j = 0; j < 8; j++) {
-        crc = (crc >>> 1) ^ (0xEDB88320 & -(crc & 1));
+  /**
+   * Zero-Dependency Store-mode PKZIP Extractor.
+   * Validates PKZIP signatures, enforces Store mode (method 0), verifies CRC-32 per entry,
+   * and strips path-traversal prefixes to safe base file names.
+   * Returns Array<{ name: string, size: number, blob: Blob }>.
+   */
+  static async extractZipBundle(zipInput) {
+    let bytes;
+    if (zipInput instanceof Uint8Array) {
+      bytes = zipInput;
+    } else if (zipInput instanceof ArrayBuffer) {
+      bytes = new Uint8Array(zipInput);
+    } else if (zipInput && typeof zipInput.arrayBuffer === 'function') {
+      bytes = new Uint8Array(await zipInput.arrayBuffer());
+    } else {
+      throw new Error('INVALID_ZIP_INPUT');
+    }
+
+    if (bytes.length < 22) {
+      throw new Error('INVALID_ZIP_SIZE');
+    }
+
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+    // 1. Locate End of Central Directory (EOCD) record (0x06054b50)
+    const minEocdPos = Math.max(0, bytes.length - 22 - 65535);
+    let eocdPos = -1;
+    for (let pos = bytes.length - 22; pos >= minEocdPos; pos--) {
+      if (view.getUint32(pos, true) === 0x06054b50) {
+        const commentLen = view.getUint16(pos + 20, true);
+        if (pos + 22 + commentLen === bytes.length) {
+          eocdPos = pos;
+          break;
+        }
       }
     }
-    return (crc ^ ~0) >>> 0;
+
+    if (eocdPos === -1) {
+      throw new Error('INVALID_ZIP_EOCD');
+    }
+
+    const diskNumber = view.getUint16(eocdPos + 4, true);
+    const cdStartDisk = view.getUint16(eocdPos + 6, true);
+    const entriesOnDisk = view.getUint16(eocdPos + 8, true);
+    const totalEntries = view.getUint16(eocdPos + 10, true);
+    const cdSize = view.getUint32(eocdPos + 12, true);
+    const cdOffset = view.getUint32(eocdPos + 16, true);
+
+    if (diskNumber !== 0 || cdStartDisk !== 0 || entriesOnDisk !== totalEntries) {
+      throw new Error('MULTIDISK_ZIP_UNSUPPORTED');
+    }
+
+    if (cdOffset === 0xffffffff || cdSize === 0xffffffff || totalEntries === 0xffff) {
+      throw new Error('ZIP64_UNSUPPORTED');
+    }
+
+    const cdEnd = cdOffset + cdSize;
+    if (cdOffset > eocdPos || cdEnd > eocdPos) {
+      throw new Error('INVALID_CENTRAL_DIRECTORY_BOUNDS');
+    }
+
+    const decoder = new TextDecoder('utf-8');
+    const usedLowerNames = new Set();
+    const extracted = [];
+    let pos = cdOffset;
+
+    // 2. Parse Central Directory Headers and extract each entry
+    for (let i = 0; i < totalEntries; i++) {
+      if (pos + 46 > cdEnd) {
+        throw new Error('TRUNCATED_CENTRAL_DIRECTORY');
+      }
+      if (view.getUint32(pos, true) !== 0x02014b50) {
+        throw new Error('INVALID_CENTRAL_DIRECTORY_SIGNATURE');
+      }
+
+      const gpFlag = view.getUint16(pos + 8, true);
+      const compressionMethod = view.getUint16(pos + 10, true);
+      const expectedCrc = view.getUint32(pos + 16, true);
+      const compressedSize = view.getUint32(pos + 20, true);
+      const uncompressedSize = view.getUint32(pos + 24, true);
+      const nameLen = view.getUint16(pos + 28, true);
+      const extraLen = view.getUint16(pos + 30, true);
+      const commentLen = view.getUint16(pos + 32, true);
+      const localHeaderOffset = view.getUint32(pos + 42, true);
+
+      if ((gpFlag & 0x0001) !== 0) {
+        throw new Error('ENCRYPTED_ZIP_UNSUPPORTED');
+      }
+      if (compressionMethod !== 0) {
+        throw new Error(`UNSUPPORTED_COMPRESSION_METHOD_${compressionMethod}`);
+      }
+      if (compressedSize !== uncompressedSize) {
+        throw new Error('STORE_SIZE_MISMATCH');
+      }
+      if (pos + 46 + nameLen + extraLen + commentLen > cdEnd) {
+        throw new Error('TRUNCATED_CENTRAL_DIRECTORY_ENTRY');
+      }
+
+      const rawName = decoder.decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
+      pos += 46 + nameLen + extraLen + commentLen;
+
+      // Skip explicit directory entries
+      if ((rawName.endsWith('/') || rawName.endsWith('\\')) && uncompressedSize === 0) {
+        continue;
+      }
+
+      // 3. Validate Local File Header (0x04034b50)
+      if (localHeaderOffset + 30 > cdOffset) {
+        throw new Error('INVALID_LOCAL_HEADER_OFFSET');
+      }
+      if (view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
+        throw new Error('INVALID_LOCAL_HEADER_SIGNATURE');
+      }
+
+      const localMethod = view.getUint16(localHeaderOffset + 8, true);
+      if (localMethod !== 0) {
+        throw new Error(`UNSUPPORTED_LOCAL_COMPRESSION_METHOD_${localMethod}`);
+      }
+
+      const localCrc = view.getUint32(localHeaderOffset + 14, true);
+      const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+      const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+      const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+      const dataEnd = dataStart + compressedSize;
+
+      if (dataEnd > cdOffset || dataEnd > bytes.length) {
+        throw new Error('INVALID_ENTRY_DATA_BOUNDS');
+      }
+
+      const entryData = bytes.slice(dataStart, dataEnd);
+
+      // 4. Verify CRC-32
+      const computedCrc = AirgapUtilities._crc32(entryData);
+      if (computedCrc !== expectedCrc) {
+        throw new Error(`CRC32_MISMATCH_FOR_${rawName}`);
+      }
+      if ((gpFlag & 0x0008) === 0 && localCrc !== expectedCrc) {
+        throw new Error(`LOCAL_CRC32_MISMATCH_FOR_${rawName}`);
+      }
+
+      // 5. Sanitize path traversal & disambiguate colliding base names
+      const safeBaseName = AirgapUtilities._sanitizeZipEntryName(rawName, extracted.length + 1);
+      const finalName = AirgapUtilities._disambiguateFilename(safeBaseName, usedLowerNames);
+
+      extracted.push({
+        name: finalName,
+        size: entryData.length,
+        blob: new Blob([entryData], { type: 'application/octet-stream' })
+      });
+    }
+
+    return extracted;
+  }
+
+  static _crc32(uint8Array) {
+    if (!AirgapUtilities._crcTable) {
+      const table = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let j = 0; j < 8; j++) {
+          c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        }
+        table[i] = c >>> 0;
+      }
+      AirgapUtilities._crcTable = table;
+    }
+    const table = AirgapUtilities._crcTable;
+    let crc = 0xFFFFFFFF;
+    for (let i = 0; i < uint8Array.length; i++) {
+      crc = table[(crc ^ uint8Array[i]) & 0xFF] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xFFFFFFFF) >>> 0;
   }
 
   /**

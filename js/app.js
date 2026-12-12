@@ -398,17 +398,12 @@ class AirgapApp {
       mimeType = f.type || 'application/octet-stream';
       combinedBuffer = await f.arrayBuffer();
     } else {
-      fileName = `bundle_${this.txFiles.length}_files.airgap`;
-      mimeType = 'application/x-airgap-bundle';
-      
-      const parts = [];
-      for (const f of this.txFiles) {
-        const buf = await f.arrayBuffer();
-        const header = new TextEncoder().encode(JSON.stringify({ name: f.name, size: f.size, type: f.type }) + '\n--FILE--\n');
-        parts.push(header, new Uint8Array(buf));
-      }
-      const combinedBlob = new Blob(parts);
-      combinedBuffer = await combinedBlob.arrayBuffer();
+      fileName = `bundle_${this.txFiles.length}_files.zip`;
+      mimeType = 'application/zip';
+
+      const zipEntries = this.txFiles.map((f) => ({ name: f.name, blob: f }));
+      const zipBlob = await AirgapUtilities.createZipBundle(zipEntries);
+      combinedBuffer = await zipBlob.arrayBuffer();
       totalSize = combinedBuffer.byteLength;
     }
 
@@ -477,19 +472,34 @@ class AirgapApp {
     const metaCard = document.getElementById('txFileMetaCard');
     const fileListEl = document.getElementById('txFileListContainer');
     
-    fileListEl.innerHTML = '';
+    fileListEl.textContent = '';
     this.txFiles.forEach((f, idx) => {
       const row = document.createElement('div');
       row.className = 'file-list-item';
-      row.innerHTML = `
-        <span class="file-list-name" title="${f.name}">📄 ${f.name}</span>
-        <span class="file-list-size">${AirgapUtilities.formatBytes(f.size)}</span>
-        <button class="btn-remove-file" data-idx="${idx}" title="Remove file">✖</button>
-      `;
-      row.querySelector('.btn-remove-file').addEventListener('click', (e) => {
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'file-list-name';
+      nameSpan.setAttribute('title', f.name);
+      nameSpan.textContent = `📄 ${f.name}`;
+
+      const sizeSpan = document.createElement('span');
+      sizeSpan.className = 'file-list-size';
+      sizeSpan.textContent = AirgapUtilities.formatBytes(f.size);
+
+      const removeBtn = document.createElement('button');
+      removeBtn.className = 'btn-remove-file';
+      removeBtn.setAttribute('type', 'button');
+      removeBtn.setAttribute('data-idx', String(idx));
+      removeBtn.setAttribute('title', 'Remove file');
+      removeBtn.textContent = '✖';
+      removeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this._removeFileAtIndex(idx);
       });
+
+      row.appendChild(nameSpan);
+      row.appendChild(sizeSpan);
+      row.appendChild(removeBtn);
       fileListEl.appendChild(row);
     });
 
@@ -980,7 +990,7 @@ class AirgapApp {
     }
   }
 
-  _onDecodingComplete(result) {
+  async _onDecodingComplete(result) {
     this.rxState = 'COMPLETED';
     this._releaseWakeLock();
     this._updateRxUIState();
@@ -992,9 +1002,108 @@ class AirgapApp {
     const banner = document.getElementById('rxCompletionBanner');
     const title = document.getElementById('rxCompletionTitle');
     const shaText = document.getElementById('rxCompletionSha');
+    const btnDownload = document.getElementById('btnDownloadFile');
 
     title.textContent = i18n.t('rxStatusComplete');
     shaText.textContent = `SHA-256: ${result.sha256} ${result.hashMatched ? '✓ (Bit-Exact)' : '⚠️ (Mismatch)'}`;
+
+    let extractedContainer = document.getElementById('rxExtractedFilesContainer');
+    if (extractedContainer) {
+      extractedContainer.textContent = '';
+      extractedContainer.style.display = 'none';
+    }
+
+    const isZip =
+      (typeof result.fileName === 'string' && result.fileName.toLowerCase().endsWith('.zip')) ||
+      result.mimeType === 'application/zip';
+
+    let extractedFiles = null;
+    if (isZip) {
+      try {
+        const entries = await AirgapUtilities.extractZipBundle(result.reconstructedBuffer);
+        if (entries.length > 0) {
+          extractedFiles = entries;
+        }
+      } catch (err) {
+        Logger.warn('RX', `ZIP auto-extraction skipped (${err.message}); falling back to single-file archive download.`);
+      }
+    }
+
+    if (extractedFiles && banner) {
+      if (!extractedContainer) {
+        extractedContainer = document.createElement('div');
+        extractedContainer.id = 'rxExtractedFilesContainer';
+        extractedContainer.className = 'rx-extracted-files';
+        if (btnDownload && btnDownload.parentNode === banner) {
+          banner.insertBefore(extractedContainer, btnDownload);
+        } else {
+          banner.appendChild(extractedContainer);
+        }
+      }
+
+      const heading = document.createElement('div');
+      heading.className = 'rx-extracted-heading';
+      const headingText = document.createTextNode(
+        `${i18n.t('rxExtractedFilesHeading', { count: extractedFiles.length })} · `
+      );
+      const archiveSpan = document.createElement('span');
+      archiveSpan.className = 'rx-archive-meta';
+      archiveSpan.textContent = `${result.fileName} (${AirgapUtilities.formatBytes(this.rxCompletedBlob.size)})`;
+      heading.appendChild(headingText);
+      heading.appendChild(archiveSpan);
+      extractedContainer.appendChild(heading);
+
+      const listEl = document.createElement('div');
+      listEl.className = 'file-list-container rx-extracted-list';
+
+      extractedFiles.forEach((entry) => {
+        const row = document.createElement('div');
+        row.className = 'file-list-item';
+
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'file-list-name';
+        nameSpan.setAttribute('title', entry.name);
+        nameSpan.textContent = entry.name;
+
+        const sizeSpan = document.createElement('span');
+        sizeSpan.className = 'file-list-size';
+        sizeSpan.textContent = AirgapUtilities.formatBytes(entry.size);
+
+        const saveBtn = document.createElement('button');
+        saveBtn.className = 'btn-save-extracted';
+        saveBtn.setAttribute('type', 'button');
+        saveBtn.textContent = i18n.t('btnSaveFile');
+        saveBtn.addEventListener('click', () => {
+          this._vibrate([15, 25]);
+          const url = URL.createObjectURL(entry.blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = entry.name;
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(() => {
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+          }, 200);
+          Logger.success('RX', `Saved extracted file: ${entry.name}`);
+        });
+
+        row.appendChild(nameSpan);
+        row.appendChild(sizeSpan);
+        row.appendChild(saveBtn);
+        listEl.appendChild(row);
+      });
+
+      extractedContainer.appendChild(listEl);
+      extractedContainer.style.display = 'block';
+
+      if (btnDownload) {
+        btnDownload.textContent = i18n.t('btnSaveAllZip');
+      }
+    } else if (btnDownload) {
+      btnDownload.textContent = i18n.t('btnDownload');
+    }
+
     banner.classList.add('active');
 
     Logger.success('RX', `100% RECOVERY COMPLETE in ${(result.durationMs / 1000).toFixed(2)}s! SHA-256: ${result.sha256}`);

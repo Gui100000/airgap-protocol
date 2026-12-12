@@ -6,6 +6,7 @@ import type {
   ReconstructedFile,
 } from './types.ts';
 import { ensureWasmReady, WasmReceiver } from './wasm-bridge.ts';
+import { extractZipBundle, type ExtractedZipEntry } from './zip.ts';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -38,11 +39,15 @@ export class ReceiverController {
   private completionMime: HTMLElement;
   private completionSize: HTMLElement;
   private completionSha: HTMLElement;
+  private extractedSection: HTMLElement;
+  private extractedHeading: HTMLElement;
+  private extractedFileList: HTMLElement;
   private btnDownload: HTMLButtonElement;
 
   private scanner: OpticalScanner;
   private wasmRx: WasmReceiver | null = null;
   private reconstructed: ReconstructedFile | null = null;
+  private extractedEntries: ExtractedZipEntry[] = [];
   private lastDownloadUrl: string | null = null;
   private isCameraActive = false;
 
@@ -71,6 +76,9 @@ export class ReceiverController {
     this.completionMime = document.getElementById('rxCompletionMime') as HTMLElement;
     this.completionSize = document.getElementById('rxCompletionSize') as HTMLElement;
     this.completionSha = document.getElementById('rxCompletionSha') as HTMLElement;
+    this.extractedSection = document.getElementById('rxExtractedSection') as HTMLElement;
+    this.extractedHeading = document.getElementById('rxExtractedHeading') as HTMLElement;
+    this.extractedFileList = document.getElementById('rxExtractedFileList') as HTMLElement;
     this.btnDownload = document.getElementById('rxBtnDownload') as HTMLButtonElement;
 
     this.scanner = new OpticalScanner(this.video, {
@@ -274,11 +282,123 @@ export class ReceiverController {
       this.completionMime.textContent = file.mimeType;
       this.completionSize.textContent = `${formatBytes(file.originalSize)} (${file.originalSize.toLocaleString()} B)`;
       this.completionSha.textContent = file.sha256;
+
+      this.renderExtractedZipIfApplicable(file);
+
       this.statusText.textContent =
         'File reconstructed bit-for-bit and SHA-256 integrity verified!';
     } catch (err) {
       this.statusText.textContent = `Reconstruction failed: ${err instanceof Error ? err.message : String(err)}`;
     }
+  }
+
+  private renderExtractedZipIfApplicable(file: ReconstructedFile): void {
+    this.extractedEntries = [];
+    this.extractedFileList.textContent = '';
+    this.extractedHeading.textContent = '';
+    this.extractedSection.style.display = 'none';
+    this.btnDownload.textContent = 'DOWNLOAD RECONSTRUCTED FILE';
+    this.btnDownload.classList.add('btn-success');
+    this.btnDownload.classList.remove('btn-save-all-zip');
+
+    const isZip =
+      file.filename.toLowerCase().endsWith('.zip') || file.mimeType === 'application/zip';
+    if (!isZip) return;
+
+    const bytes =
+      file.data instanceof Uint8Array ? file.data : new Uint8Array(file.data);
+
+    let entries: ExtractedZipEntry[];
+    try {
+      entries = extractZipBundle(bytes);
+    } catch (err) {
+      console.warn(
+        `[AirGap RX] ZIP auto-extraction skipped (${err instanceof Error ? err.message : String(err)}); falling back to single-file archive download.`,
+      );
+      return;
+    }
+
+    if (entries.length === 0) return;
+
+    this.extractedEntries = entries;
+
+    const prefix = document.createTextNode(`Extracted Files (${entries.length}) · `);
+    const archiveSpan = document.createElement('span');
+    archiveSpan.className = 'rx-archive-meta';
+    archiveSpan.textContent = `${file.filename} (${formatBytes(file.originalSize)})`;
+    this.extractedHeading.appendChild(prefix);
+    this.extractedHeading.appendChild(archiveSpan);
+
+    for (const entry of entries) {
+      const row = document.createElement('div');
+      row.className = 'rx-extracted-row';
+
+      const info = document.createElement('div');
+      info.className = 'rx-extracted-info';
+
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      icon.setAttribute('class', 'rx-file-icon');
+      icon.setAttribute('viewBox', '0 0 24 24');
+      icon.setAttribute('fill', 'none');
+      icon.setAttribute('stroke', 'currentColor');
+      icon.setAttribute('stroke-width', '2');
+      icon.setAttribute('stroke-linecap', 'round');
+      icon.setAttribute('stroke-linejoin', 'round');
+      icon.setAttribute('aria-hidden', 'true');
+
+      const docPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      docPath.setAttribute(
+        'd',
+        'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z',
+      );
+      const foldLine = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+      foldLine.setAttribute('points', '14 2 14 8 20 8');
+      icon.appendChild(docPath);
+      icon.appendChild(foldLine);
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'rx-extracted-name';
+      nameSpan.setAttribute('title', entry.name);
+      nameSpan.textContent = entry.name;
+
+      const sizeSpan = document.createElement('span');
+      sizeSpan.className = 'rx-extracted-size';
+      sizeSpan.textContent = formatBytes(entry.size);
+
+      info.appendChild(icon);
+      info.appendChild(nameSpan);
+      info.appendChild(sizeSpan);
+
+      const saveBtn = document.createElement('button');
+      saveBtn.className = 'btn-save-extracted';
+      saveBtn.setAttribute('type', 'button');
+      saveBtn.textContent = 'SAVE';
+      saveBtn.addEventListener('click', () => {
+        this.triggerBlobDownload(entry.blob, entry.name);
+      });
+
+      row.appendChild(info);
+      row.appendChild(saveBtn);
+      this.extractedFileList.appendChild(row);
+    }
+
+    this.extractedSection.style.display = 'block';
+    this.btnDownload.textContent = 'SAVE ALL (.ZIP)';
+    this.btnDownload.classList.remove('btn-success');
+    this.btnDownload.classList.add('btn-save-all-zip');
+  }
+
+  private triggerBlobDownload(blob: Blob, filename: string): void {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 250);
   }
 
   private downloadReconstructed(): void {
@@ -310,6 +430,10 @@ export class ReceiverController {
 
   private clearReconstructed(): void {
     this.reconstructed = null;
+    this.extractedEntries = [];
+    this.extractedFileList.textContent = '';
+    this.extractedHeading.textContent = '';
+    this.extractedSection.style.display = 'none';
     this.completionCard.style.display = 'none';
     if (this.lastDownloadUrl) {
       URL.revokeObjectURL(this.lastDownloadUrl);
@@ -330,5 +454,9 @@ export class ReceiverController {
 
   getReconstructedFile(): ReconstructedFile | null {
     return this.reconstructed;
+  }
+
+  getExtractedEntries(): ReadonlyArray<ExtractedZipEntry> {
+    return this.extractedEntries;
   }
 }

@@ -48,12 +48,16 @@
           </p>
 
           <div id="txDropzone" class="dropzone">
-            <input type="file" id="txFileInput" aria-label="Select file to transmit" />
-            <div class="dropzone-title">Drop any file here, click to browse, or paste (Ctrl+V)</div>
-            <div class="dropzone-hint">Any file type · 100% client-side in Rust/WebAssembly</div>
+            <input type="file" id="txFileInput" multiple aria-label="Select file(s) to transmit" />
+            <div class="dropzone-title">Drop file(s) here, click to browse, or paste (Ctrl+V)</div>
+            <div class="dropzone-hint">Single or multiple files (auto-packed as .zip) · 100% client-side in Rust/WebAssembly</div>
           </div>
 
           <div id="txMetaCard" class="meta-card">
+            <div id="txFileListSection" class="tx-file-list-section" style="display: none;">
+              <div class="tx-file-list-heading">Files in Transfer Bundle</div>
+              <div id="txFileListContainer" class="file-list-container"></div>
+            </div>
             <div class="meta-row">
               <span class="meta-label">Filename</span>
               <span id="txMetaFilename" class="meta-val">—</span>
@@ -244,8 +248,8 @@
           </div>
 
           <div id="rxCompletionCard" class="completion-card">
-            <div class="completion-header">SHA-256 VERIFIED — BIT-EXACT RECONSTRUCTION</div>
-            <div class="meta-card" style="display: block; margin-bottom: 12px;">
+            <div class="completion-header">100% RECONSTRUCTION COMPLETE!</div>
+            <div id="rxCompletionMeta" class="meta-card" style="display: block; margin-bottom: 12px;">
               <div class="meta-row">
                 <span class="meta-label">Filename</span>
                 <span id="rxCompletionFile" class="meta-val">—</span>
@@ -262,6 +266,10 @@
                 <span class="meta-label">SHA-256</span>
                 <span id="rxCompletionSha" class="meta-val">—</span>
               </div>
+            </div>
+            <div id="rxExtractedSection" class="rx-extracted-section" style="display: none;">
+              <div id="rxExtractedHeading" class="rx-extracted-heading"></div>
+              <div id="rxExtractedFileList" class="rx-extracted-list"></div>
             </div>
             <button id="rxBtnDownload" class="btn-primary btn-success">
               DOWNLOAD RECONSTRUCTED FILE

@@ -1,5 +1,6 @@
 import type { EccLevel, QrFrame, TxMetadata } from './types.ts';
 import { ensureWasmReady, WasmTransmitter } from './wasm-bridge.ts';
+import { createZipBundle } from './zip.ts';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -14,6 +15,8 @@ export class TransmitterController {
   private ctx: CanvasRenderingContext2D;
 
   private metaCard: HTMLElement;
+  private fileListSection: HTMLElement;
+  private fileListContainer: HTMLElement;
   private metaFilename: HTMLElement;
   private metaMime: HTMLElement;
   private metaSize: HTMLElement;
@@ -37,6 +40,7 @@ export class TransmitterController {
   private statRate: HTMLElement;
   private statQrDim: HTMLElement;
 
+  private selectedFiles: File[] = [];
   private currentFile: { bytes: Uint8Array; name: string; mime: string } | null = null;
   private wasmTx: WasmTransmitter | null = null;
   private metadata: TxMetadata | null = null;
@@ -56,6 +60,8 @@ export class TransmitterController {
     this.ctx = ctx;
 
     this.metaCard = document.getElementById('txMetaCard') as HTMLElement;
+    this.fileListSection = document.getElementById('txFileListSection') as HTMLElement;
+    this.fileListContainer = document.getElementById('txFileListContainer') as HTMLElement;
     this.metaFilename = document.getElementById('txMetaFilename') as HTMLElement;
     this.metaMime = document.getElementById('txMetaMime') as HTMLElement;
     this.metaSize = document.getElementById('txMetaSize') as HTMLElement;
@@ -86,9 +92,9 @@ export class TransmitterController {
 
   private bindEvents(): void {
     this.fileInput.addEventListener('change', () => {
-      const file = this.fileInput.files?.[0];
-      if (file) {
-        void this.loadFile(file);
+      const files = this.fileInput.files;
+      if (files && files.length > 0) {
+        void this.loadFiles(Array.from(files));
       }
     });
 
@@ -102,9 +108,9 @@ export class TransmitterController {
     this.dropzone.addEventListener('drop', (e) => {
       e.preventDefault();
       this.dropzone.classList.remove('dragover');
-      const file = e.dataTransfer?.files?.[0];
-      if (file) {
-        void this.loadFile(file);
+      const files = e.dataTransfer?.files;
+      if (files && files.length > 0) {
+        void this.loadFiles(Array.from(files));
       }
     });
 
@@ -112,13 +118,14 @@ export class TransmitterController {
     window.addEventListener('paste', (e) => {
       const txPanel = document.getElementById('panel-tx');
       if (!txPanel || !txPanel.classList.contains('active')) return;
-      const itemFile = e.clipboardData?.files?.[0];
-      if (itemFile) {
-        void this.loadFile(itemFile);
+      const itemFiles = e.clipboardData?.files;
+      if (itemFiles && itemFiles.length > 0) {
+        void this.loadFiles(Array.from(itemFiles));
         return;
       }
       const text = e.clipboardData?.getData('text/plain');
       if (text && text.length > 0) {
+        this.selectedFiles = [];
         const bytes = new TextEncoder().encode(text);
         void this.loadBytes(bytes, 'clipboard.txt', 'text/plain');
       }
@@ -173,12 +180,78 @@ export class TransmitterController {
   }
 
   async loadFile(file: File): Promise<void> {
-    const buffer = await file.arrayBuffer();
-    await this.loadBytes(
-      new Uint8Array(buffer),
-      file.name,
-      file.type || 'application/octet-stream',
-    );
+    await this.loadFiles([file]);
+  }
+
+  async loadFiles(files: File[]): Promise<void> {
+    if (files.length === 0) return;
+    this.selectedFiles = [...files];
+
+    if (files.length === 1) {
+      const file = files[0];
+      const buffer = await file.arrayBuffer();
+      await this.loadBytes(
+        new Uint8Array(buffer),
+        file.name,
+        file.type || 'application/octet-stream',
+      );
+      return;
+    }
+
+    this.pause();
+    this.statusText.textContent = `Packing ${files.length} files into standard Store-mode ZIP archive...`;
+    const zipBytes = await createZipBundle(files);
+    const bundleName = `bundle_${files.length}_files.zip`;
+    await this.loadBytes(zipBytes, bundleName, 'application/zip');
+  }
+
+  private removeSelectedFileAt(index: number): void {
+    const remaining = this.selectedFiles.filter((_, idx) => idx !== index);
+    if (remaining.length === 0) {
+      this.reset();
+    } else {
+      void this.loadFiles(remaining);
+    }
+  }
+
+  private renderSelectedFileList(): void {
+    this.fileListContainer.textContent = '';
+    if (this.selectedFiles.length <= 1) {
+      this.fileListSection.style.display = 'none';
+      return;
+    }
+
+    this.selectedFiles.forEach((file, idx) => {
+      const row = document.createElement('div');
+      row.className = 'file-list-item';
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'file-list-name';
+      nameSpan.setAttribute('title', file.name);
+      nameSpan.textContent = file.name;
+
+      const sizeSpan = document.createElement('span');
+      sizeSpan.className = 'file-list-size';
+      sizeSpan.textContent = formatBytes(file.size);
+
+      const removeBtn = document.createElement('button');
+      removeBtn.className = 'btn-remove-file';
+      removeBtn.setAttribute('type', 'button');
+      removeBtn.setAttribute('title', 'Remove file');
+      removeBtn.setAttribute('aria-label', `Remove ${file.name}`);
+      removeBtn.textContent = '✕';
+      removeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.removeSelectedFileAt(idx);
+      });
+
+      row.appendChild(nameSpan);
+      row.appendChild(sizeSpan);
+      row.appendChild(removeBtn);
+      this.fileListContainer.appendChild(row);
+    });
+
+    this.fileListSection.style.display = 'block';
   }
 
   async loadBytes(bytes: Uint8Array, name: string, mime: string): Promise<void> {
@@ -229,6 +302,7 @@ export class TransmitterController {
 
   private renderMetadata(meta: TxMetadata): void {
     this.metaCard.style.display = 'block';
+    this.renderSelectedFileList();
     this.metaFilename.textContent = meta.filename;
     this.metaMime.textContent = meta.mimeType;
     this.metaSize.textContent = `${formatBytes(meta.originalSize)} (${meta.originalSize.toLocaleString()} B)`;
@@ -287,10 +361,13 @@ export class TransmitterController {
       this.wasmTx.free();
       this.wasmTx = null;
     }
+    this.selectedFiles = [];
     this.currentFile = null;
     this.metadata = null;
     this.currentIndex = 0;
     this.fileInput.value = '';
+    this.fileListContainer.textContent = '';
+    this.fileListSection.style.display = 'none';
     this.metaCard.style.display = 'none';
     this.btnStartPause.disabled = true;
     this.btnStepPrev.disabled = true;

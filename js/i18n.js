@@ -93,6 +93,9 @@ const I18N_DICTIONARY = {
     rxStatusReceiving: "Receiving packets. Solving linear equations in Web Worker...",
     rxStatusComplete: "100% RECONSTRUCTION COMPLETE! SHA-256 Verified Bit-Exact.",
     btnDownload: "SAVE RECONSTRUCTED FILE",
+    btnSaveFile: "SAVE",
+    btnSaveAllZip: "SAVE ALL (.ZIP)",
+    rxExtractedFilesHeading: "Extracted Files ({count})",
     rxVerificationPassed: "Cryptographic SHA-256 Hash Matched",
     rxVerificationFailed: "CRITICAL: SHA-256 Integrity Mismatch!",
 
@@ -247,6 +250,9 @@ const I18N_DICTIONARY = {
     rxStatusReceiving: "Ricezione pacchetti. Risoluzione equazioni lineari nel Web Worker...",
     rxStatusComplete: "RICOSTRUZIONE 100% COMPLETATA! SHA-256 Verificato Bit-Exact.",
     btnDownload: "SALVA FILE RICOSTRUITO",
+    btnSaveFile: "SALVA",
+    btnSaveAllZip: "SALVA TUTTO (.ZIP)",
+    rxExtractedFilesHeading: "File Estratti ({count})",
     rxVerificationPassed: "Hash Crittografico SHA-256 Confermato",
     rxVerificationFailed: "CRITICO: Mancata corrispondenza di integrità SHA-256!",
 
