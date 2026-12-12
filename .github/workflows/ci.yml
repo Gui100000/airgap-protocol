@@ -10,6 +10,24 @@ permissions:
   contents: read
 
 jobs:
+  static-checks:
+    name: Static Analysis, Security & Hygiene Checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js 22.x
+      uses: actions/setup-node@v4
+      with:
+        node-version: 22.x
+
+    - name: Run Zero-Dependency Static Checks
+      run: node scripts/check-static.js
+
   verify-legacy:
     name: Legacy JS Fountain & QR Test Suite
     runs-on: ubuntu-latest
