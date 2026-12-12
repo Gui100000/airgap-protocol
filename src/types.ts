@@ -87,7 +87,6 @@ export interface DecodeWorkerResultMsg {
   text: string | null;
   backend: ActiveDecoderBackend;
   durationMs: number;
-  rgbaBuffer: ArrayBuffer;
 }
 
 export interface DecodeWorkerErrorMsg {
