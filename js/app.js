@@ -146,7 +146,7 @@ class AirgapApp {
     if (!this.audioEnabled || this.audioVolume <= 0) return;
     try {
       if (!this.audioCtx) {
-        this.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        this.audioCtx = new window.AudioContext();
       }
       if (this.audioCtx.state === 'suspended') {
         this.audioCtx.resume();
