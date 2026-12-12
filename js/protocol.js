@@ -235,6 +235,31 @@ class ProtocolEngine {
   }
 
   /**
+   * Pipes a Uint8Array through a TransformStream and concatenates output chunks.
+   */
+  static async _runTransformStream(stream, uint8) {
+    const writer = stream.writable.getWriter();
+    writer.write(uint8);
+    writer.close();
+    const reader = stream.readable.getReader();
+    const chunks = [];
+    let totalLen = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      totalLen += value.byteLength;
+    }
+    const result = new Uint8Array(totalLen);
+    let offset = 0;
+    for (const chunk of chunks) {
+      result.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return result;
+  }
+
+  /**
    * Compresses an ArrayBuffer using native CompressionStream ('deflate-raw').
    */
   static async compress(dataBuffer) {
@@ -242,25 +267,7 @@ class ProtocolEngine {
     if (typeof CompressionStream !== 'undefined') {
       try {
         const cs = new CompressionStream('deflate-raw');
-        const writer = cs.writable.getWriter();
-        writer.write(uint8);
-        writer.close();
-        const reader = cs.readable.getReader();
-        const chunks = [];
-        let totalLen = 0;
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          chunks.push(value);
-          totalLen += value.byteLength;
-        }
-        const result = new Uint8Array(totalLen);
-        let offset = 0;
-        for (const chunk of chunks) {
-          result.set(chunk, offset);
-          offset += chunk.byteLength;
-        }
-        return result;
+        return await ProtocolEngine._runTransformStream(cs, uint8);
       } catch (e) {
         console.warn('CompressionStream failed, returning uncompressed:', e);
       }
@@ -276,25 +283,7 @@ class ProtocolEngine {
     if (typeof DecompressionStream !== 'undefined') {
       try {
         const ds = new DecompressionStream('deflate-raw');
-        const writer = ds.writable.getWriter();
-        writer.write(uint8);
-        writer.close();
-        const reader = ds.readable.getReader();
-        const chunks = [];
-        let totalLen = 0;
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          chunks.push(value);
-          totalLen += value.byteLength;
-        }
-        const result = new Uint8Array(totalLen);
-        let offset = 0;
-        for (const chunk of chunks) {
-          result.set(chunk, offset);
-          offset += chunk.byteLength;
-        }
-        return result;
+        return await ProtocolEngine._runTransformStream(ds, uint8);
       } catch (e) {
         console.error('DecompressionStream failed:', e);
         throw e;
