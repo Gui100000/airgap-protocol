@@ -87,6 +87,7 @@ export class TransmitterController {
   private bindEvents(): void {
     this.fileInput.addEventListener('change', () => {
       const file = this.fileInput.files?.[0];
+      this.fileInput.value = '';
       if (file) {
         void this.loadFile(file);
       }
@@ -102,26 +103,45 @@ export class TransmitterController {
     this.dropzone.addEventListener('drop', (e) => {
       e.preventDefault();
       this.dropzone.classList.remove('dragover');
-      const file = e.dataTransfer?.files?.[0];
-      if (file) {
-        void this.loadFile(file);
+      const files = e.dataTransfer?.files;
+      const file = files?.[0];
+      if (!file) {
+        this.statusText.textContent =
+          'No file detected in drop. Drop a single file, click to browse, or paste (Ctrl+V).';
+        return;
       }
+      const statusNote =
+        files.length > 1 ? this.formatMultiFileNotice(file.name, files.length - 1) : undefined;
+      void this.loadFile(file, statusNote);
     });
 
     // Support Ctrl+V / Cmd+V clipboard paste when TX tab is active
     window.addEventListener('paste', (e) => {
       const txPanel = document.getElementById('panel-tx');
       if (!txPanel || !txPanel.classList.contains('active')) return;
-      const itemFile = e.clipboardData?.files?.[0];
+      if (this.isPlaying) {
+        this.statusText.textContent =
+          'Stream is active — pause the QR stream before pasting new content.';
+        return;
+      }
+      const files = e.clipboardData?.files;
+      const itemFile = files?.[0];
       if (itemFile) {
-        void this.loadFile(itemFile);
+        const statusNote =
+          files.length > 1
+            ? this.formatMultiFileNotice(itemFile.name, files.length - 1)
+            : undefined;
+        void this.loadFile(itemFile, statusNote);
         return;
       }
       const text = e.clipboardData?.getData('text/plain');
       if (text && text.length > 0) {
         const bytes = new TextEncoder().encode(text);
         void this.loadBytes(bytes, 'clipboard.txt', 'text/plain');
+        return;
       }
+      this.statusText.textContent =
+        'Clipboard does not contain a supported file or plain text.';
     });
 
     this.fpsSlider.addEventListener('input', () => {
@@ -172,23 +192,34 @@ export class TransmitterController {
     });
   }
 
-  async loadFile(file: File): Promise<void> {
+  private formatMultiFileNotice(loadedName: string, ignoredCount: number): string {
+    const noun = ignoredCount === 1 ? 'file' : 'files';
+    return `Only one file is supported at a time — loaded "${loadedName}" and ignored ${ignoredCount} other ${noun}.`;
+  }
+
+  async loadFile(file: File, statusNote?: string): Promise<void> {
     const buffer = await file.arrayBuffer();
     await this.loadBytes(
       new Uint8Array(buffer),
       file.name,
       file.type || 'application/octet-stream',
+      statusNote,
     );
   }
 
-  async loadBytes(bytes: Uint8Array, name: string, mime: string): Promise<void> {
+  async loadBytes(
+    bytes: Uint8Array,
+    name: string,
+    mime: string,
+    statusNote?: string,
+  ): Promise<void> {
     this.pause();
     this.currentFile = { bytes, name, mime };
     this.statusText.textContent = 'Packaging file & initializing RaptorQ WASM encoder...';
-    await this.initializeEncoder();
+    await this.initializeEncoder(statusNote);
   }
 
-  private async initializeEncoder(): Promise<void> {
+  private async initializeEncoder(statusNote?: string): Promise<void> {
     if (!this.currentFile) return;
 
     try {
@@ -221,7 +252,8 @@ export class TransmitterController {
 
       // Render frame 0 immediately so the user can align the receiver camera.
       this.renderFrameAt(0);
-      this.statusText.textContent = `Ready to stream ${this.metadata.totalSourcePackets} source blocks + unlimited RaptorQ repair packets.`;
+      const readyMessage = `Ready to stream ${this.metadata.totalSourcePackets} source blocks + unlimited RaptorQ repair packets.`;
+      this.statusText.textContent = statusNote ? `${readyMessage} ${statusNote}` : readyMessage;
     } catch (err) {
       this.statusText.textContent = `Encoder error: ${err instanceof Error ? err.message : String(err)}`;
     }

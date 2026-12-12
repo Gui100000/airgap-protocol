@@ -49,8 +49,8 @@
 
           <div id="txDropzone" class="dropzone">
             <input type="file" id="txFileInput" aria-label="Select file to transmit" />
-            <div class="dropzone-title">Drop any file here, click to browse, or paste (Ctrl+V)</div>
-            <div class="dropzone-hint">Any file type · 100% client-side in Rust/WebAssembly</div>
+            <div class="dropzone-title">Drop a single file here, click to browse, or paste (Ctrl+V)</div>
+            <div class="dropzone-hint">One file at a time · Any file type · 100% client-side in Rust/WebAssembly</div>
           </div>
 
           <div id="txMetaCard" class="meta-card">
@@ -124,7 +124,7 @@
             <button id="txBtnReset" class="btn-secondary" disabled>RESET</button>
           </div>
 
-          <p id="txStatusText" class="status-line">
+          <p id="txStatusText" class="status-line" role="status" aria-live="polite">
             Select or drop any file to initialize the Rust/WASM RaptorQ fountain encoder.
           </p>
         </div>
