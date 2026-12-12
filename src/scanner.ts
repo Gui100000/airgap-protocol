@@ -227,6 +227,7 @@ export class OpticalScanner {
           width,
           height,
           rgbaBuffer,
+          tryInverted: true,
         },
         [rgbaBuffer],
       );

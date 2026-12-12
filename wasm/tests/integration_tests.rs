@@ -216,3 +216,46 @@ fn full_end_to_end_qr_encode_render_rqrr_decode_reconstruct() {
     assert_eq!(unpacked.metadata.mime_type, "text/plain");
     assert_eq!(unpacked.data, original);
 }
+
+fn luma_to_rgba(luma: &[u8]) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(luma.len() * 4);
+    for &px in luma {
+        rgba.extend_from_slice(&[px, px, px, 255]);
+    }
+    rgba
+}
+
+#[test]
+fn decode_rgba_gates_inverted_qr_pass() {
+    let payload = "AG1:TEST-INVERTED-GATING-PAYLOAD";
+    let matrix = encode_qr_matrix(payload, parse_ec_level("L")).expect("qr encode");
+    let (dim, normal_luma) = render_matrix_to_luma(&matrix, 4, 4);
+    let normal_rgba = luma_to_rgba(&normal_luma);
+    let inverted_luma: Vec<u8> = normal_luma.iter().map(|&px| 255 - px).collect();
+    let inverted_rgba = luma_to_rgba(&inverted_luma);
+
+    let mut decoder = QrFrameDecoder::new();
+
+    // 1. Normal dark-on-light QR decodes with try_inverted = false
+    let decoded_normal = decoder.decode_rgba(&normal_rgba, dim, dim, false);
+    assert_eq!(
+        decoded_normal.as_deref(),
+        Some(payload),
+        "normal QR frame should decode with try_inverted = false"
+    );
+
+    // 2. Inverted light-on-dark QR is skipped when try_inverted = false
+    let skipped_inverted = decoder.decode_rgba(&inverted_rgba, dim, dim, false);
+    assert_eq!(
+        skipped_inverted, None,
+        "inverted QR frame should be skipped when try_inverted = false"
+    );
+
+    // 3. Inverted light-on-dark QR decodes when try_inverted = true
+    let decoded_inverted = decoder.decode_rgba(&inverted_rgba, dim, dim, true);
+    assert_eq!(
+        decoded_inverted.as_deref(),
+        Some(payload),
+        "inverted QR frame should decode when try_inverted = true"
+    );
+}

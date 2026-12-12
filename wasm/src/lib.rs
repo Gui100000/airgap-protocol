@@ -239,9 +239,16 @@ impl WasmQrDecoder {
     }
 
     /// Decodes a QR code from an RGBA buffer (`width * height * 4` bytes).
+    /// When `try_inverted` is `true`, retries inverted polarity on miss.
     /// Returns `Some(String)` on detection or `None` if no QR code was found.
-    pub fn decode_rgba(&mut self, rgba: &[u8], width: u32, height: u32) -> Option<String> {
-        self.inner.decode_rgba(rgba, width, height)
+    pub fn decode_rgba(
+        &mut self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        try_inverted: bool,
+    ) -> Option<String> {
+        self.inner.decode_rgba(rgba, width, height, try_inverted)
     }
 
     /// Decodes a QR code from a grayscale buffer (`width * height` bytes).
