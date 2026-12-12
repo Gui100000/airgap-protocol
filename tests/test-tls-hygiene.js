@@ -42,10 +42,10 @@ function httpGet(port, reqPath) {
   });
 }
 
-function httpsGet(port, reqPath) {
+function httpsGet(port, reqPath, ca) {
   return new Promise((resolve, reject) => {
     const req = https.get(
-      { hostname: '127.0.0.1', port, path: reqPath, rejectUnauthorized: false },
+      { hostname: '127.0.0.1', port, path: reqPath, ca },
       res => {
         const chunks = [];
         res.on('data', chunk => chunks.push(chunk));
@@ -250,10 +250,14 @@ async function runTests() {
           '1',
           '-nodes',
           '-subj',
-          '/CN=localhost'
+          '/CN=localhost',
+          '-addext',
+          'subjectAltName=IP:127.0.0.1,DNS:localhost'
         ],
         { stdio: 'ignore' }
       );
+
+      const certCa = fs.readFileSync(certPath);
 
       execFileSync(
         'openssl',
@@ -307,7 +311,7 @@ async function runTests() {
           await waitListening(httpServer);
           assert(httpsServer !== null, 'HTTPS server must start with valid TLS_PFX_PATH and TLS_PFX_PASSPHRASE');
           const httpsPort = await waitListening(httpsServer);
-          const res = await httpsGet(httpsPort, '/');
+          const res = await httpsGet(httpsPort, '/', certCa);
           assert(res.statusCode === 200, `Expected 200 over HTTPS (PFX), got ${res.statusCode}`);
         } finally {
           await closeServer(httpServer);
@@ -329,7 +333,7 @@ async function runTests() {
           await waitListening(httpServer);
           assert(httpsServer !== null, 'HTTPS server must start with valid TLS_KEY_PATH and TLS_CERT_PATH');
           const httpsPort = await waitListening(httpsServer);
-          const res = await httpsGet(httpsPort, '/');
+          const res = await httpsGet(httpsPort, '/', certCa);
           assert(res.statusCode === 200, `Expected 200 over HTTPS (PEM), got ${res.statusCode}`);
         } finally {
           await closeServer(httpServer);
