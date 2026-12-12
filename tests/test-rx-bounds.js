@@ -462,11 +462,18 @@ async function main() {
     assert(app.rxBlockMap && app.rxBlockMap.length === MAX_BLOCKS_K, 'rxBlockMap should allocate for valid MAX_BLOCKS_K');
     assert(fillRectCalls.length === 4096, `Expected 4096 fillRect calls for K=${MAX_BLOCKS_K}, got ${fillRectCalls.length}`);
 
-    // Mark half of the blocks resolved and re-render to check color aggregation
+    // Mark half of the blocks resolved: incremental delta update draws only the 2048 newly resolved buckets
     fillRectCalls.length = 0;
     fillStyles.length = 0;
     app._updateRxTelemetry({ resolvedCount: MAX_BLOCKS_K / 2, totalBlocksK: MAX_BLOCKS_K, rank: MAX_BLOCKS_K / 2 });
-    assert(fillRectCalls.length === 4096, `Expected <= 4096 fillRect calls on telemetry update, got ${fillRectCalls.length}`);
+    assert(fillRectCalls.length === 2048, `Expected 2048 incremental fillRect calls on half-resolved update, got ${fillRectCalls.length}`);
+    assert(fillStyles.every((s) => s === '#39ff14'), 'Expected incremental delta buckets to be resolved green');
+
+    // Full redraw renders all 4096 downsampled buckets with both resolved green and unresolved dark cells
+    fillRectCalls.length = 0;
+    fillStyles.length = 0;
+    app._renderConstellation(true);
+    assert(fillRectCalls.length === 4096, `Expected 4096 fillRect calls on full redraw, got ${fillRectCalls.length}`);
     assert(fillStyles.includes('#39ff14'), 'Expected resolved green buckets');
     assert(fillStyles.includes('#1c2128'), 'Expected unresolved dark buckets');
 
