@@ -216,3 +216,118 @@ fn full_end_to_end_qr_encode_render_rqrr_decode_reconstruct() {
     assert_eq!(unpacked.metadata.mime_type, "text/plain");
     assert_eq!(unpacked.data, original);
 }
+
+#[test]
+fn ingest_status_serializes_with_expected_camelcase_keys() {
+    let original = pseudo_random_bytes(4096, 2026);
+    let packaged = pack_file(&original, "contract.bin", "application/octet-stream").expect("pack");
+    let mut tx = FountainTransmitter::new(&packaged.container, packaged.session_id, 500);
+    let mut rx = FountainReceiver::new();
+
+    let first_pkt = tx.next_packet();
+    let status = rx.ingest_qr_text(&first_pkt.qr_text).expect("ingest first");
+
+    let json = serde_json::to_value(&status).expect("serialize IngestStatus to JSON");
+    let obj = json.as_object().expect("IngestStatus must serialize to JSON object");
+
+    let expected_keys = [
+        "accepted",
+        "duplicate",
+        "sessionChanged",
+        "sessionId",
+        "uniquePackets",
+        "duplicatePackets",
+        "estimatedTotal",
+        "progress",
+        "complete",
+        "isRepair",
+    ];
+    assert_eq!(obj.len(), expected_keys.len(), "unexpected key count: {obj:?}");
+    for key in expected_keys {
+        assert!(obj.contains_key(key), "missing expected camelCase key `{key}` in {obj:?}");
+    }
+
+    assert_eq!(obj["accepted"], serde_json::json!(true));
+    assert_eq!(obj["duplicate"], serde_json::json!(false));
+    assert_eq!(obj["sessionChanged"], serde_json::json!(true));
+    assert_eq!(obj["sessionId"], serde_json::json!(packaged.session_id));
+    assert_eq!(obj["uniquePackets"], serde_json::json!(1));
+    assert_eq!(obj["duplicatePackets"], serde_json::json!(0));
+    assert_eq!(obj["estimatedTotal"], serde_json::json!(status.estimated_total));
+    assert_eq!(obj["progress"], serde_json::json!(status.progress));
+    assert_eq!(obj["complete"], serde_json::json!(false));
+    assert_eq!(obj["isRepair"], serde_json::json!(false));
+}
+
+#[test]
+fn ingest_status_tracks_accepted_duplicate_and_post_completion_states() {
+    let original = pseudo_random_bytes(4096, 4242);
+    let packaged = pack_file(&original, "status.bin", "application/octet-stream").expect("pack");
+    let tx = FountainTransmitter::new(&packaged.container, packaged.session_id, 500);
+    let k = tx.total_source_packets();
+    assert!(k >= 5, "expected multiple packets, got {k}");
+
+    let mut rx = FountainReceiver::new();
+
+    // 1. First accepted packet
+    let pkt0 = tx.packet_at(0);
+    let st_accepted = rx.ingest_qr_text(&pkt0.qr_text).expect("ingest pkt0");
+    assert!(st_accepted.accepted);
+    assert!(!st_accepted.duplicate);
+    assert!(st_accepted.session_changed);
+    assert_eq!(st_accepted.session_id, packaged.session_id);
+    assert_eq!(st_accepted.unique_packets, 1);
+    assert_eq!(st_accepted.duplicate_packets, 0);
+    assert!(!st_accepted.complete);
+    assert!(!st_accepted.is_repair);
+    assert!(st_accepted.progress > 0.0 && st_accepted.progress <= 0.99);
+
+    // 2. Pre-completion duplicate increments duplicate_packets and stays incomplete
+    let st_dup = rx.ingest_qr_text(&pkt0.qr_text).expect("ingest dup pkt0");
+    assert!(!st_dup.accepted);
+    assert!(st_dup.duplicate);
+    assert!(!st_dup.session_changed);
+    assert_eq!(st_dup.unique_packets, 1);
+    assert_eq!(st_dup.duplicate_packets, 1);
+    assert!(!st_dup.complete);
+    assert_eq!(st_dup.progress, st_accepted.progress);
+
+    // 3. Feed packets until reconstruction completes
+    let mut idx = 1u32;
+    let mut last_status = st_dup;
+    while !last_status.complete && idx < k * 3 {
+        let pkt = tx.packet_at(idx);
+        last_status = rx.ingest_qr_text(&pkt.qr_text).expect("ingest packet");
+        if !last_status.complete {
+            assert!(last_status.accepted);
+            assert!(!last_status.duplicate);
+            assert!(last_status.progress <= 0.99);
+        }
+        idx += 1;
+    }
+
+    assert!(last_status.complete, "receiver should complete");
+    assert!(last_status.accepted);
+    assert!(!last_status.duplicate);
+    assert_eq!(last_status.progress, 1.0);
+    let final_unique = last_status.unique_packets;
+    let final_dups = last_status.duplicate_packets;
+    assert_eq!(final_dups, 1);
+
+    // 4. Post-completion packet returns complete=true, progress=1.0, and does NOT increment duplicate_packets
+    let repair_pkt = tx.packet_at(k + 2);
+    let st_post = rx
+        .ingest_qr_text(&repair_pkt.qr_text)
+        .expect("ingest post-completion repair packet");
+    assert!(!st_post.accepted);
+    assert!(st_post.duplicate);
+    assert!(!st_post.session_changed);
+    assert!(st_post.complete);
+    assert_eq!(st_post.progress, 1.0);
+    assert_eq!(st_post.unique_packets, final_unique);
+    assert_eq!(
+        st_post.duplicate_packets, final_dups,
+        "post-completion packets must not increment duplicate_packets"
+    );
+    assert!(st_post.is_repair);
+}
