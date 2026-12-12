@@ -63,3 +63,6 @@ jobs:
 
     - name: Build Rust/WASM, Typecheck & Build Offline PWA
       run: npm run build
+
+    - name: Run WASM FFI Uint8Array Regression Tests
+      run: npm run test:wasm

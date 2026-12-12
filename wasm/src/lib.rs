@@ -38,8 +38,8 @@ struct QrFrameJs {
     is_repair: bool,
     wire_bytes: usize,
     width: u32,
+    #[serde(with = "serde_bytes")]
     modules: Vec<u8>,
-    qr_text: String,
 }
 
 #[derive(Serialize)]
@@ -66,6 +66,7 @@ struct ReconstructedFileJs {
     sha256: String,
     compressed: bool,
     verified: bool,
+    #[serde(with = "serde_bytes")]
     data: Vec<u8>,
 }
 
@@ -152,7 +153,6 @@ impl WasmTransmitter {
             wire_bytes: pkt.wire_len,
             width: matrix.width,
             modules: matrix.modules,
-            qr_text: pkt.qr_text,
         };
         serde_wasm_bindgen::to_value(&js_frame).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -253,5 +253,389 @@ impl WasmQrDecoder {
 impl Default for WasmQrDecoder {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::ser::{self, Impossible, SerializeSeq, SerializeStruct, Serializer};
+    use std::collections::HashMap;
+    use std::fmt;
+
+    #[derive(Debug)]
+    struct InspectError(String);
+
+    impl fmt::Display for InspectError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    impl std::error::Error for InspectError {}
+
+    impl ser::Error for InspectError {
+        fn custom<T: fmt::Display>(msg: T) -> Self {
+            Self(msg.to_string())
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum FieldKind {
+        Bytes,
+        Seq,
+        Other,
+    }
+
+    struct FieldKindSerializer;
+
+    impl Serializer for FieldKindSerializer {
+        type Ok = FieldKind;
+        type Error = InspectError;
+        type SerializeSeq = SeqCollector;
+        type SerializeTuple = Impossible<FieldKind, InspectError>;
+        type SerializeTupleStruct = Impossible<FieldKind, InspectError>;
+        type SerializeTupleVariant = Impossible<FieldKind, InspectError>;
+        type SerializeMap = Impossible<FieldKind, InspectError>;
+        type SerializeStruct = Impossible<FieldKind, InspectError>;
+        type SerializeStructVariant = Impossible<FieldKind, InspectError>;
+
+        fn serialize_bool(self, _: bool) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_i8(self, _: i8) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_i16(self, _: i16) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_i32(self, _: i32) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_i64(self, _: i64) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_u8(self, _: u8) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_u16(self, _: u16) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_u32(self, _: u32) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_u64(self, _: u64) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_f32(self, _: f32) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_f64(self, _: f64) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_char(self, _: char) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_str(self, _: &str) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_bytes(self, _: &[u8]) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Bytes)
+        }
+        fn serialize_none(self) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_some<T: ?Sized + Serialize>(self, v: &T) -> Result<FieldKind, InspectError> {
+            v.serialize(self)
+        }
+        fn serialize_unit(self) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_unit_struct(self, _: &'static str) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_unit_variant(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+        ) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Other)
+        }
+        fn serialize_newtype_struct<T: ?Sized + Serialize>(
+            self,
+            _: &'static str,
+            v: &T,
+        ) -> Result<FieldKind, InspectError> {
+            v.serialize(self)
+        }
+        fn serialize_newtype_variant<T: ?Sized + Serialize>(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+            v: &T,
+        ) -> Result<FieldKind, InspectError> {
+            v.serialize(self)
+        }
+        fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, InspectError> {
+            Ok(SeqCollector)
+        }
+        fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, InspectError> {
+            Err(InspectError("unexpected tuple".into()))
+        }
+        fn serialize_tuple_struct(
+            self,
+            _: &'static str,
+            _: usize,
+        ) -> Result<Self::SerializeTupleStruct, InspectError> {
+            Err(InspectError("unexpected tuple struct".into()))
+        }
+        fn serialize_tuple_variant(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+            _: usize,
+        ) -> Result<Self::SerializeTupleVariant, InspectError> {
+            Err(InspectError("unexpected tuple variant".into()))
+        }
+        fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, InspectError> {
+            Err(InspectError("unexpected map".into()))
+        }
+        fn serialize_struct(
+            self,
+            _: &'static str,
+            _: usize,
+        ) -> Result<Self::SerializeStruct, InspectError> {
+            Err(InspectError("unexpected nested struct".into()))
+        }
+        fn serialize_struct_variant(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+            _: usize,
+        ) -> Result<Self::SerializeStructVariant, InspectError> {
+            Err(InspectError("unexpected struct variant".into()))
+        }
+    }
+
+    struct SeqCollector;
+
+    impl SerializeSeq for SeqCollector {
+        type Ok = FieldKind;
+        type Error = InspectError;
+
+        fn serialize_element<T: ?Sized + Serialize>(&mut self, _: &T) -> Result<(), InspectError> {
+            Ok(())
+        }
+        fn end(self) -> Result<FieldKind, InspectError> {
+            Ok(FieldKind::Seq)
+        }
+    }
+
+    struct StructInspector {
+        fields: HashMap<&'static str, FieldKind>,
+    }
+
+    impl SerializeStruct for StructInspector {
+        type Ok = HashMap<&'static str, FieldKind>;
+        type Error = InspectError;
+
+        fn serialize_field<T: ?Sized + Serialize>(
+            &mut self,
+            key: &'static str,
+            value: &T,
+        ) -> Result<(), InspectError> {
+            let kind = value.serialize(FieldKindSerializer)?;
+            self.fields.insert(key, kind);
+            Ok(())
+        }
+
+        fn end(self) -> Result<Self::Ok, InspectError> {
+            Ok(self.fields)
+        }
+    }
+
+    struct TopLevelStructSerializer;
+
+    impl Serializer for TopLevelStructSerializer {
+        type Ok = HashMap<&'static str, FieldKind>;
+        type Error = InspectError;
+        type SerializeSeq = Impossible<Self::Ok, InspectError>;
+        type SerializeTuple = Impossible<Self::Ok, InspectError>;
+        type SerializeTupleStruct = Impossible<Self::Ok, InspectError>;
+        type SerializeTupleVariant = Impossible<Self::Ok, InspectError>;
+        type SerializeMap = Impossible<Self::Ok, InspectError>;
+        type SerializeStruct = StructInspector;
+        type SerializeStructVariant = Impossible<Self::Ok, InspectError>;
+
+        fn serialize_bool(self, _: bool) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_i8(self, _: i8) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_i16(self, _: i16) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_i32(self, _: i32) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_i64(self, _: i64) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_u8(self, _: u8) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_u16(self, _: u16) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_u32(self, _: u32) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_u64(self, _: u64) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_f32(self, _: f32) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_f64(self, _: f64) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_char(self, _: char) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_str(self, _: &str) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_bytes(self, _: &[u8]) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_none(self) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_some<T: ?Sized + Serialize>(self, _: &T) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_unit(self) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_unit_struct(self, _: &'static str) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_unit_variant(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+        ) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_newtype_struct<T: ?Sized + Serialize>(
+            self,
+            _: &'static str,
+            _: &T,
+        ) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_newtype_variant<T: ?Sized + Serialize>(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+            _: &T,
+        ) -> Result<Self::Ok, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_tuple_struct(
+            self,
+            _: &'static str,
+            _: usize,
+        ) -> Result<Self::SerializeTupleStruct, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_tuple_variant(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+            _: usize,
+        ) -> Result<Self::SerializeTupleVariant, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+        fn serialize_struct(
+            self,
+            _: &'static str,
+            _: usize,
+        ) -> Result<Self::SerializeStruct, InspectError> {
+            Ok(StructInspector {
+                fields: HashMap::new(),
+            })
+        }
+        fn serialize_struct_variant(
+            self,
+            _: &'static str,
+            _: u32,
+            _: &'static str,
+            _: usize,
+        ) -> Result<Self::SerializeStructVariant, InspectError> {
+            Err(InspectError("expected struct".into()))
+        }
+    }
+
+    #[test]
+    fn qr_frame_js_serializes_modules_as_bytes_and_omits_qr_text() {
+        let frame = QrFrameJs {
+            packet_index: 0,
+            session_id: 1,
+            source_block: 0,
+            esi: 0,
+            is_repair: false,
+            wire_bytes: 16,
+            width: 21,
+            modules: vec![0, 1, 0, 1],
+        };
+        let fields = frame.serialize(TopLevelStructSerializer).expect("serialize QrFrameJs");
+        assert_eq!(
+            fields.get("modules"),
+            Some(&FieldKind::Bytes),
+            "QrFrameJs.modules must serialize via serde_bytes (serialize_bytes), not serialize_seq"
+        );
+        assert!(
+            !fields.contains_key("qrText"),
+            "QrFrameJs must not serialize unused qrText field"
+        );
+    }
+
+    #[test]
+    fn reconstructed_file_js_serializes_data_as_bytes() {
+        let file = ReconstructedFileJs {
+            filename: "sample.bin".to_string(),
+            mime_type: "application/octet-stream".to_string(),
+            original_size: 4,
+            sha256: "00".repeat(32),
+            compressed: false,
+            verified: true,
+            data: vec![1, 2, 3, 4],
+        };
+        let fields = file
+            .serialize(TopLevelStructSerializer)
+            .expect("serialize ReconstructedFileJs");
+        assert_eq!(
+            fields.get("data"),
+            Some(&FieldKind::Bytes),
+            "ReconstructedFileJs.data must serialize via serde_bytes (serialize_bytes), not serialize_seq"
+        );
     }
 }

@@ -286,15 +286,7 @@ export class ReceiverController {
     if (this.lastDownloadUrl) {
       URL.revokeObjectURL(this.lastDownloadUrl);
     }
-    const bytes =
-      this.reconstructed.data instanceof Uint8Array
-        ? this.reconstructed.data
-        : new Uint8Array(this.reconstructed.data);
-    const arrayBuffer = bytes.buffer.slice(
-      bytes.byteOffset,
-      bytes.byteOffset + bytes.byteLength,
-    ) as ArrayBuffer;
-    const blob = new Blob([arrayBuffer], {
+    const blob = new Blob([this.reconstructed.data as BlobPart], {
       type: this.reconstructed.mimeType || 'application/octet-stream',
     });
     const url = URL.createObjectURL(blob);
