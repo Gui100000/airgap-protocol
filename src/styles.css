@@ -17,10 +17,27 @@
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 }
 
+html {
+  scroll-padding-top: 80px;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 body {
@@ -356,6 +373,20 @@ body {
 .btn-secondary.active-toggle {
   border-color: var(--neon-amber);
   color: var(--neon-amber);
+}
+
+.btn-primary:focus-visible,
+.btn-secondary:focus-visible,
+.tab-btn:focus-visible,
+.select-input:focus-visible,
+.range-slider:focus-visible,
+.dropzone:has(input:focus-visible) {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  box-shadow:
+    0 0 0 2px var(--bg-primary),
+    0 0 0 4px #ffffff,
+    0 0 0 6px var(--neon-cyan);
 }
 
 .btn-row {

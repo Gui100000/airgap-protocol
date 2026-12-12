@@ -743,6 +743,7 @@ class AirgapApp {
     const btnTorch = document.getElementById('btnTorchToggle');
     const btnInvert = document.getElementById('btnInvertToggle');
     const camSelect = document.getElementById('rxCameraSelect');
+    const btnUploadSnapshot = document.getElementById('btnRxUploadSnapshot');
     const fileUpload = document.getElementById('rxSnapshotInput');
     const btnDownload = document.getElementById('btnDownloadReconstructed');
 
@@ -795,11 +796,22 @@ class AirgapApp {
       }
     });
 
+    if (btnUploadSnapshot && fileUpload) {
+      btnUploadSnapshot.addEventListener('click', () => {
+        this._vibrate(10);
+        fileUpload.click();
+      });
+    }
+
     fileUpload.addEventListener('change', async (e) => {
       if (e.target.files && e.target.files.length > 0) {
-        const success = await this.scanner.scanImageFile(e.target.files[0]);
-        if (!success) {
-          Logger.warn('RX', 'No valid QR code detected in uploaded snapshot.');
+        try {
+          const success = await this.scanner.scanImageFile(e.target.files[0]);
+          if (!success) {
+            Logger.warn('RX', 'No valid QR code detected in uploaded snapshot.');
+          }
+        } finally {
+          e.target.value = '';
         }
       }
     });

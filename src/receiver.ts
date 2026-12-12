@@ -22,6 +22,7 @@ export class ReceiverController {
   private btnStopCam: HTMLButtonElement;
   private btnTorch: HTMLButtonElement;
   private btnReset: HTMLButtonElement;
+  private btnUploadSnapshot: HTMLButtonElement | null;
   private snapshotInput: HTMLInputElement;
 
   private statusText: HTMLElement;
@@ -55,6 +56,7 @@ export class ReceiverController {
     this.btnStopCam = document.getElementById('rxBtnStopCam') as HTMLButtonElement;
     this.btnTorch = document.getElementById('rxBtnTorch') as HTMLButtonElement;
     this.btnReset = document.getElementById('rxBtnReset') as HTMLButtonElement;
+    this.btnUploadSnapshot = document.getElementById('btnRxUploadSnapshot') as HTMLButtonElement | null;
     this.snapshotInput = document.getElementById('rxSnapshotInput') as HTMLInputElement;
 
     this.statusText = document.getElementById('rxStatusText') as HTMLElement;
@@ -129,6 +131,10 @@ export class ReceiverController {
 
     this.btnReset.addEventListener('click', () => {
       this.resetSession();
+    });
+
+    this.btnUploadSnapshot?.addEventListener('click', () => {
+      this.snapshotInput.click();
     });
 
     this.snapshotInput.addEventListener('change', () => {

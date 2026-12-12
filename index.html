@@ -197,10 +197,18 @@
             <button id="rxBtnReset" class="btn-secondary">RESET SESSION</button>
           </div>
 
-          <label class="btn-secondary snapshot-label">
+          <button
+            type="button"
+            id="btnRxUploadSnapshot"
+            class="btn-secondary snapshot-label"
+            aria-describedby="rxSnapshotHint"
+          >
             Decode QR Snapshot Image(s)
-            <input type="file" id="rxSnapshotInput" accept="image/*" multiple style="display: none" />
-          </label>
+          </button>
+          <input type="file" id="rxSnapshotInput" accept="image/*" multiple hidden />
+          <span id="rxSnapshotHint" class="sr-only">
+            Opens a file picker to decode one or more saved AirGap QR code snapshot images without a camera.
+          </span>
 
           <p id="rxStatusText" class="status-line">
             Awaiting AirGap QR frames...
