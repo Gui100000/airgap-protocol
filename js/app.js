@@ -715,7 +715,7 @@ class AirgapApp {
 
     switch (this.txState) {
       case 'IDLE':
-        statusText.textContent = hasFile ? i18n.t('txStatusIdle') : i18n.t('txStatusIdle');
+        statusText.textContent = i18n.t('txStatusIdle');
         break;
       case 'ENCODING':
         statusText.textContent = i18n.t('txStatusEncoding');
@@ -901,7 +901,7 @@ class AirgapApp {
   }
 
   _updateRxTelemetry(progress) {
-    const { resolvedCount, totalBlocksK, rank } = progress;
+    const { resolvedCount, totalBlocksK } = progress;
     
     if (!this.rxBlockMap || this.rxBlockMap.length !== totalBlocksK) {
       this.rxBlockMap = new Uint8Array(totalBlocksK);
@@ -970,8 +970,6 @@ class AirgapApp {
       const state = this.rxBlockMap[i];
       if (state === 1) {
         ctx.fillStyle = '#39ff14';
-      } else if (state === 2) {
-        ctx.fillStyle = '#00f0ff';
       } else {
         ctx.fillStyle = '#1c2128';
       }
@@ -1034,8 +1032,6 @@ class AirgapApp {
     const btnClearSplit = document.getElementById('btnClearSplitFile');
     const splitFileNameDisplay = document.getElementById('splitFileNameDisplay');
 
-    let currentSplitParts = [];
-
     if (btnBrowseSplit) {
       btnBrowseSplit.addEventListener('click', () => {
         this._vibrate(10);
@@ -1073,7 +1069,6 @@ class AirgapApp {
         splitFileNameDisplay.style.display = 'none';
         btnClearSplit.style.display = 'none';
         splitResults.innerHTML = '';
-        currentSplitParts = [];
       });
     }
 
@@ -1108,8 +1103,6 @@ class AirgapApp {
           Logger.info('TOOLS', `Splitting ${file.name} into ${val} ${unit} parts...`);
           res = await AirgapUtilities.splitFile(file, val, unit);
         }
-
-        currentSplitParts = res.parts;
 
         // Generate instant 1-click ZIP package
         const zipBlob = await AirgapUtilities.createZipBundle(res.parts);
