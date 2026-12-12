@@ -13,6 +13,9 @@
 
   --text-main: #f0f6fc;
   --text-muted: #8b949e;
+  --focus-ring-color: var(--neon-cyan);
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
   --font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace;
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 }
@@ -198,6 +201,13 @@ body {
   background: rgba(0, 240, 255, 0.08);
 }
 
+.dropzone:focus-within {
+  border-color: var(--focus-ring-color);
+  background: rgba(0, 240, 255, 0.08);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
 .dropzone input[type='file'] {
   position: absolute;
   inset: 0;
@@ -356,6 +366,15 @@ body {
 .btn-secondary.active-toggle {
   border-color: var(--neon-amber);
   color: var(--neon-amber);
+}
+
+.tab-btn:focus-visible,
+.btn-primary:focus-visible,
+.btn-secondary:focus-visible,
+.select-input:focus-visible,
+.range-slider:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .btn-row {
@@ -548,8 +567,9 @@ body {
   transition: width 0.18s ease;
 }
 
-/* Snapshot upload label */
-.snapshot-label {
+/* Snapshot upload button */
+.snapshot-label,
+.snapshot-btn {
   display: block;
   text-align: center;
   margin-top: 10px;

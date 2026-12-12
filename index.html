@@ -29,17 +29,35 @@
   </header>
 
   <nav class="tab-bar" role="tablist" aria-label="Transfer Mode">
-    <button class="tab-btn active" role="tab" aria-selected="true" data-tab="tx">
+    <button
+      type="button"
+      id="tab-tx"
+      class="tab-btn active"
+      role="tab"
+      aria-selected="true"
+      aria-controls="panel-tx"
+      tabindex="0"
+      data-tab="tx"
+    >
       Transmitter (TX)
     </button>
-    <button class="tab-btn" role="tab" aria-selected="false" data-tab="rx">
+    <button
+      type="button"
+      id="tab-rx"
+      class="tab-btn"
+      role="tab"
+      aria-selected="false"
+      aria-controls="panel-rx"
+      tabindex="-1"
+      data-tab="rx"
+    >
       Receiver (RX)
     </button>
   </nav>
 
   <main class="main-content">
     <!-- TRANSMITTER PANEL -->
-    <section id="panel-tx" class="tab-panel active" role="tabpanel">
+    <section id="panel-tx" class="tab-panel active" role="tabpanel" aria-labelledby="tab-tx">
       <div class="hud-grid">
         <div class="hud-card">
           <h1 class="card-title">Optical Transmitter (TX)</h1>
@@ -124,7 +142,7 @@
             <button id="txBtnReset" class="btn-secondary" disabled>RESET</button>
           </div>
 
-          <p id="txStatusText" class="status-line">
+          <p id="txStatusText" class="status-line" role="status" aria-live="polite">
             Select or drop any file to initialize the Rust/WASM RaptorQ fountain encoder.
           </p>
         </div>
@@ -157,7 +175,7 @@
     </section>
 
     <!-- RECEIVER PANEL -->
-    <section id="panel-rx" class="tab-panel" role="tabpanel">
+    <section id="panel-rx" class="tab-panel" role="tabpanel" aria-labelledby="tab-rx">
       <div class="hud-grid">
         <div class="hud-card">
           <h2 class="card-title">Optical Receiver (RX)</h2>
@@ -187,22 +205,30 @@
             </select>
           </div>
 
-          <button id="rxBtnStartCam" class="btn-primary">START CAMERA SCANNER</button>
-          <button id="rxBtnStopCam" class="btn-primary btn-danger" style="display: none">
+          <button type="button" id="rxBtnStartCam" class="btn-primary">START CAMERA SCANNER</button>
+          <button type="button" id="rxBtnStopCam" class="btn-primary btn-danger" style="display: none">
             STOP CAMERA
           </button>
 
           <div class="btn-row two-col">
-            <button id="rxBtnTorch" class="btn-secondary">TORCH</button>
-            <button id="rxBtnReset" class="btn-secondary">RESET SESSION</button>
+            <button type="button" id="rxBtnTorch" class="btn-secondary" aria-pressed="false">TORCH</button>
+            <button type="button" id="rxBtnReset" class="btn-secondary">RESET SESSION</button>
           </div>
 
-          <label class="btn-secondary snapshot-label">
+          <button type="button" id="rxBtnSnapshot" class="btn-secondary snapshot-btn">
             Decode QR Snapshot Image(s)
-            <input type="file" id="rxSnapshotInput" accept="image/*" multiple style="display: none" />
-          </label>
+          </button>
+          <input
+            type="file"
+            id="rxSnapshotInput"
+            accept="image/*"
+            multiple
+            tabindex="-1"
+            aria-hidden="true"
+            hidden
+          />
 
-          <p id="rxStatusText" class="status-line">
+          <p id="rxStatusText" class="status-line" role="status" aria-live="polite">
             Awaiting AirGap QR frames...
           </p>
         </div>
@@ -217,10 +243,18 @@
           </div>
 
           <div class="progress-header">
-            <span>Reconstruction Progress</span>
+            <span id="rxProgressTitle">Reconstruction Progress</span>
             <strong id="rxProgressLabel">0%</strong>
           </div>
-          <div class="progress-track">
+          <div
+            id="rxProgressTrack"
+            class="progress-track"
+            role="progressbar"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+            aria-labelledby="rxProgressTitle"
+          >
             <div id="rxProgressBar" class="progress-fill"></div>
           </div>
 
