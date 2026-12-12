@@ -1,5 +1,6 @@
 import type { EccLevel, QrFrame, TxMetadata } from './types.ts';
 import { ensureWasmReady, WasmTransmitter } from './wasm-bridge.ts';
+import { prepareTransmitterPayload, type ZipEntrySummary } from './zip-bundle.ts';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -10,6 +11,9 @@ function formatBytes(bytes: number): string {
 export class TransmitterController {
   private fileInput: HTMLInputElement;
   private dropzone: HTMLElement;
+  private bundleNotice: HTMLElement;
+  private bundleTitle: HTMLElement;
+  private bundleFileList: HTMLElement;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
 
@@ -50,6 +54,9 @@ export class TransmitterController {
   constructor() {
     this.fileInput = document.getElementById('txFileInput') as HTMLInputElement;
     this.dropzone = document.getElementById('txDropzone') as HTMLElement;
+    this.bundleNotice = document.getElementById('txBundleNotice') as HTMLElement;
+    this.bundleTitle = document.getElementById('txBundleTitle') as HTMLElement;
+    this.bundleFileList = document.getElementById('txBundleFileList') as HTMLElement;
     this.canvas = document.getElementById('txQrCanvas') as HTMLCanvasElement;
     const ctx = this.canvas.getContext('2d');
     if (!ctx) throw new Error('Transmitter canvas 2D context unavailable');
@@ -86,9 +93,9 @@ export class TransmitterController {
 
   private bindEvents(): void {
     this.fileInput.addEventListener('change', () => {
-      const file = this.fileInput.files?.[0];
-      if (file) {
-        void this.loadFile(file);
+      const files = Array.from(this.fileInput.files ?? []);
+      if (files.length > 0) {
+        void this.loadFiles(files);
       }
     });
 
@@ -102,9 +109,9 @@ export class TransmitterController {
     this.dropzone.addEventListener('drop', (e) => {
       e.preventDefault();
       this.dropzone.classList.remove('dragover');
-      const file = e.dataTransfer?.files?.[0];
-      if (file) {
-        void this.loadFile(file);
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      if (files.length > 0) {
+        void this.loadFiles(files);
       }
     });
 
@@ -112,13 +119,14 @@ export class TransmitterController {
     window.addEventListener('paste', (e) => {
       const txPanel = document.getElementById('panel-tx');
       if (!txPanel || !txPanel.classList.contains('active')) return;
-      const itemFile = e.clipboardData?.files?.[0];
-      if (itemFile) {
-        void this.loadFile(itemFile);
+      const files = Array.from(e.clipboardData?.files ?? []);
+      if (files.length > 0) {
+        void this.loadFiles(files);
         return;
       }
       const text = e.clipboardData?.getData('text/plain');
       if (text && text.length > 0) {
+        this.hideBundleNotice();
         const bytes = new TextEncoder().encode(text);
         void this.loadBytes(bytes, 'clipboard.txt', 'text/plain');
       }
@@ -172,13 +180,80 @@ export class TransmitterController {
     });
   }
 
+  async loadFiles(files: File[]): Promise<void> {
+    if (files.length === 0) return;
+
+    if (files.length === 1) {
+      this.hideBundleNotice();
+      await this.loadFile(files[0]);
+      return;
+    }
+
+    this.pause();
+    this.statusText.textContent = `Bundling ${files.length} files into a ZIP archive...`;
+
+    const entries: Array<{ name: string; bytes: Uint8Array; mime: string; modifiedAt: Date }> = [];
+    for (const file of files) {
+      try {
+        const buffer = await file.arrayBuffer();
+        entries.push({
+          name: file.name || 'file',
+          bytes: new Uint8Array(buffer),
+          mime: file.type || 'application/octet-stream',
+          modifiedAt: file.lastModified ? new Date(file.lastModified) : new Date(),
+        });
+      } catch {
+        this.hideBundleNotice();
+        this.statusText.textContent = `Unable to read "${file.name || 'dropped item'}" — folders cannot be bundled directly. Select individual files instead.`;
+        return;
+      }
+    }
+
+    const payload = prepareTransmitterPayload(entries);
+    if (!payload) return;
+
+    this.renderBundleNotice(payload.name, payload.bundledFiles);
+    await this.loadBytes(payload.bytes, payload.name, payload.mime);
+  }
+
   async loadFile(file: File): Promise<void> {
-    const buffer = await file.arrayBuffer();
-    await this.loadBytes(
-      new Uint8Array(buffer),
-      file.name,
-      file.type || 'application/octet-stream',
-    );
+    this.hideBundleNotice();
+    try {
+      const buffer = await file.arrayBuffer();
+      await this.loadBytes(
+        new Uint8Array(buffer),
+        file.name,
+        file.type || 'application/octet-stream',
+      );
+    } catch {
+      this.statusText.textContent = `Unable to read "${file.name || 'dropped item'}" — folders cannot be transmitted directly. Select individual files instead.`;
+    }
+  }
+
+  private renderBundleNotice(archiveName: string, files: ZipEntrySummary[]): void {
+    this.bundleTitle.textContent = `Bundled ${files.length} files into ${archiveName}`;
+    this.bundleFileList.textContent = '';
+
+    files.forEach((entry, index) => {
+      if (index > 0) {
+        const sep = document.createElement('span');
+        sep.className = 'bundle-notice-sep';
+        sep.textContent = '·';
+        sep.setAttribute('aria-hidden', 'true');
+        this.bundleFileList.appendChild(sep);
+      }
+      const item = document.createElement('span');
+      item.textContent = `${entry.name} (${formatBytes(entry.size)})`;
+      this.bundleFileList.appendChild(item);
+    });
+
+    this.bundleNotice.classList.add('visible');
+  }
+
+  private hideBundleNotice(): void {
+    this.bundleNotice.classList.remove('visible');
+    this.bundleTitle.textContent = '';
+    this.bundleFileList.textContent = '';
   }
 
   async loadBytes(bytes: Uint8Array, name: string, mime: string): Promise<void> {
@@ -291,6 +366,7 @@ export class TransmitterController {
     this.metadata = null;
     this.currentIndex = 0;
     this.fileInput.value = '';
+    this.hideBundleNotice();
     this.metaCard.style.display = 'none';
     this.btnStartPause.disabled = true;
     this.btnStepPrev.disabled = true;

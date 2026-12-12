@@ -217,6 +217,53 @@ body {
   font-family: var(--font-mono);
 }
 
+/* Multi-File Bundle Notice */
+.bundle-notice {
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  background: rgba(0, 240, 255, 0.08);
+  border: 1px solid var(--border-glow);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+}
+
+.bundle-notice.visible {
+  display: flex;
+}
+
+.bundle-notice-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--neon-cyan);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.bundle-notice-icon {
+  flex-shrink: 0;
+}
+
+.bundle-notice-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding-left: 24px;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  max-height: 96px;
+  overflow-y: auto;
+  word-break: break-word;
+}
+
+.bundle-notice-sep {
+  opacity: 0.6;
+}
+
 /* Metadata Card */
 .meta-card {
   display: none;
