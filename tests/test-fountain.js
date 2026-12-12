@@ -230,6 +230,61 @@ async function runTests() {
     console.log('❌ FAILED:', e.message);
   }
 
+  // TEST 8: Per-Block Resolution Provenance (Systematic vs Fountain-Repaired)
+  process.stdout.write('• Testing: GF2Solver Per-Block Provenance (blockStates: 0/1/2) ... ');
+  try {
+    const sourceData = new Uint8Array(3200);
+    for (let i = 0; i < sourceData.length; i++) sourceData[i] = (i * 13 + 7) & 0xFF;
+
+    const chunkSize = 200;
+    const { blocks, K } = FountainCodec.chunkBuffer(sourceData.buffer, chunkSize);
+    assert(K === 16, `Expected K=16, got ${K}`);
+
+    const fileId = 0xCAFEBABE;
+    const soliton = new RobustSolitonDistribution(K);
+    const solver = new GF2Solver(K, chunkSize);
+
+    // Feed only even systematic packets (0, 2, 4, ..., 14)
+    for (let i = 0; i < K; i += 2) {
+      const neighbors = FountainCodec.getPacketNeighbors(fileId, i, K, soliton);
+      const payload = new Uint8Array(chunkSize);
+      for (const n of neighbors) FountainCodec.xorBuffers(payload, blocks[n]);
+      const res = solver.addPacket(i, payload, fileId);
+      assert(res.blockStates[i] === 1, `Expected blockStates[${i}] === 1 (systematic), got ${res.blockStates[i]}`);
+    }
+
+    // Odd indices must still be pending (0)
+    for (let i = 1; i < K; i += 2) {
+      assert(solver.blockStates[i] === 0, `Expected blockStates[${i}] === 0 (pending), got ${solver.blockStates[i]}`);
+    }
+
+    // Feed fountain repair packets (index >= K) until solved
+    let idx = K;
+    let solved = false;
+    while (!solved && idx < K * 8) {
+      const neighbors = FountainCodec.getPacketNeighbors(fileId, idx, K, soliton);
+      const payload = new Uint8Array(chunkSize);
+      for (const n of neighbors) FountainCodec.xorBuffers(payload, blocks[n]);
+      const res = solver.addPacket(idx, payload, fileId);
+      solved = res.isComplete;
+      idx++;
+    }
+
+    assert(solved === true, 'Failed to solve mixed systematic + fountain stream');
+    for (let i = 0; i < K; i++) {
+      const expectedState = (i % 2 === 0) ? 1 : 2;
+      assert(
+        solver.blockStates[i] === expectedState,
+        `Expected blockStates[${i}] === ${expectedState}, got ${solver.blockStates[i]}`
+      );
+    }
+
+    console.log('✅ PASSED');
+    passedTests++;
+  } catch (e) {
+    console.log('❌ FAILED:', e.message);
+  }
+
   console.log('\n====================================================');
   console.log(`📊 TEST RESULTS: ${passedTests} Passed, ${failedTests} Failed`);
   console.log('====================================================\n');

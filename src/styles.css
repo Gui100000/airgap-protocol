@@ -445,8 +445,13 @@ body {
   background: #000000;
   border-radius: 12px;
   overflow: hidden;
-  border: 1px solid var(--border-glow);
+  border: 1px solid var(--border-subtle);
   margin-bottom: 14px;
+  transition: border-color 0.2s ease;
+}
+
+.camera-stage.is-scanning {
+  border-color: var(--border-glow);
 }
 
 #rxVideo {
@@ -456,13 +461,64 @@ body {
   display: block;
 }
 
-.camera-reticle-overlay {
+#rxVideo.inverted {
+  filter: invert(1);
+}
+
+.camera-standby-overlay {
   position: absolute;
   inset: 0;
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px;
+  text-align: center;
+  background: #020408;
+  z-index: 2;
+}
+
+.camera-stage.is-scanning .camera-standby-overlay {
+  display: none;
+}
+
+.standby-icon-circle {
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(51, 65, 85, 0.7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #64748b;
+}
+
+.standby-icon-circle svg {
+  width: 24px;
+  height: 24px;
+}
+
+.standby-label {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  max-width: 300px;
+  line-height: 1.5;
+}
+
+.camera-reticle-overlay {
+  position: absolute;
+  inset: 0;
+  display: none;
   align-items: center;
   justify-content: center;
   pointer-events: none;
+}
+
+.camera-stage.is-scanning .camera-reticle-overlay {
+  display: flex;
 }
 
 .camera-reticle {
@@ -484,11 +540,11 @@ body {
   height: 2px;
   background: var(--neon-cyan);
   box-shadow: 0 0 12px var(--neon-cyan);
-  animation: scan-sweep 2s linear infinite;
 }
 
-.scanline.active {
+.camera-stage.is-scanning .scanline.active {
   display: block;
+  animation: scan-sweep 2s linear infinite;
 }
 
 @keyframes scan-sweep {
@@ -548,11 +604,113 @@ body {
   transition: width 0.18s ease;
 }
 
-/* Snapshot upload label */
+/* Snapshot upload label, helper & inline feedback */
 .snapshot-label {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   text-align: center;
+}
+
+.snapshot-helper {
   margin-top: 10px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  text-align: center;
+  line-height: 1.45;
+}
+
+.snapshot-feedback {
+  display: none;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  line-height: 1.45;
+  text-align: center;
+}
+
+.snapshot-feedback.visible {
+  display: block;
+}
+
+.snapshot-feedback.warning {
+  background: rgba(255, 183, 3, 0.12);
+  border: 1px solid rgba(255, 183, 3, 0.45);
+  color: #fcd34d;
+}
+
+.snapshot-feedback.success {
+  background: rgba(57, 255, 20, 0.1);
+  border: 1px solid rgba(57, 255, 20, 0.4);
+  color: var(--neon-green);
+}
+
+/* Fountain Block Constellation */
+.constellation-section {
+  margin-top: 16px;
+}
+
+.constellation-title {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--neon-cyan);
+  margin-bottom: 8px;
+  letter-spacing: 0.02em;
+}
+
+.constellation-frame {
+  width: 100%;
+  background: #05080f;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 10px;
+}
+
+#rxConstellationCanvas {
+  width: 100%;
+  height: 112px;
+  display: block;
+}
+
+.constellation-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+  margin-top: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.legend-swatch.systematic {
+  background: var(--neon-green);
+}
+
+.legend-swatch.repaired {
+  background: var(--neon-cyan);
+}
+
+.legend-swatch.pending {
+  background: #1c2128;
+  border: 1px solid rgba(148, 163, 184, 0.3);
 }
 
 /* Completion Banner */
@@ -565,12 +723,27 @@ body {
   background: rgba(57, 255, 20, 0.08);
 }
 
+.completion-card.mismatch {
+  border-color: var(--neon-crimson);
+  background: rgba(255, 59, 92, 0.12);
+}
+
 .completion-header {
   color: var(--neon-green);
   font-family: var(--font-mono);
   font-weight: 700;
   font-size: 0.92rem;
   margin-bottom: 10px;
+}
+
+.completion-card.mismatch .completion-header {
+  color: var(--neon-crimson);
+}
+
+.completion-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .footer-bar {

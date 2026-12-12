@@ -1,6 +1,6 @@
 use airgap_wasm::base45;
 use airgap_wasm::fountain::{FountainReceiver, FountainTransmitter};
-use airgap_wasm::framing::{pack_file, sha256_hex, unpack_file};
+use airgap_wasm::framing::{pack_file, sha256_hex, unpack_file, unpack_file_allow_mismatch};
 use airgap_wasm::qr::{encode_qr_matrix, parse_ec_level, render_matrix_to_luma, QrFrameDecoder};
 
 fn pseudo_random_bytes(len: usize, seed: u64) -> Vec<u8> {
@@ -215,4 +215,64 @@ fn full_end_to_end_qr_encode_render_rqrr_decode_reconstruct() {
     assert_eq!(unpacked.metadata.filename, "optical_test.txt");
     assert_eq!(unpacked.metadata.mime_type, "text/plain");
     assert_eq!(unpacked.data, original);
+}
+
+#[test]
+fn fountain_block_states_tracks_systematic_and_repaired_provenance() {
+    let original = pseudo_random_bytes(8192, 2026);
+    let packaged = pack_file(&original, "provenance.bin", "application/octet-stream").expect("pack");
+
+    let tx = FountainTransmitter::new(&packaged.container, packaged.session_id, 512);
+    let k = tx.total_source_packets();
+    assert!(k >= 10);
+    let mut rx = FountainReceiver::new();
+
+    // Feed only even systematic packets (0, 2, 4, ...)
+    for idx in (0..k).step_by(2) {
+        let pkt = tx.packet_at(idx);
+        let st = rx.ingest_qr_text(&pkt.qr_text).expect("ingest systematic");
+        assert_eq!(st.block_states[idx as usize], 1, "systematic block must be state 1");
+    }
+
+    // Odd indices should still be pending (0) before repair packets arrive
+    for idx in (1..k).step_by(2) {
+        assert_eq!(rx.block_states()[idx as usize], 0, "missing block must be pending 0");
+    }
+
+    // Feed repair packets until complete
+    let mut repair_idx = k;
+    while !rx.is_complete() && repair_idx < k * 4 {
+        let pkt = tx.packet_at(repair_idx);
+        assert!(pkt.is_repair);
+        let _ = rx.ingest_qr_text(&pkt.qr_text).expect("ingest repair");
+        repair_idx += 1;
+    }
+
+    assert!(rx.is_complete());
+    let final_states = rx.block_states();
+    assert_eq!(final_states.len(), k as usize);
+    for idx in 0..k {
+        if idx % 2 == 0 {
+            assert_eq!(final_states[idx as usize], 1, "even block was received systematically");
+        } else {
+            assert_eq!(final_states[idx as usize], 2, "odd block was fountain-repaired");
+        }
+    }
+
+    // Reset must clear block_states
+    rx.reset();
+    assert!(rx.block_states().is_empty());
+}
+
+#[test]
+fn framing_allow_mismatch_reports_unverified_and_computed_hash() {
+    let data = pseudo_random_bytes(1024, 555);
+    let mut packed = pack_file(&data, "corrupted.bin", "application/octet-stream").expect("pack");
+    let last = packed.container.len() - 1;
+    packed.container[last] ^= 0xFF;
+
+    let unpacked = unpack_file_allow_mismatch(&packed.container).expect("should unpack with mismatch");
+    assert!(!unpacked.verified);
+    assert_ne!(unpacked.metadata.sha256, unpacked.computed_sha256);
+    assert_eq!(unpacked.computed_sha256.len(), 64);
 }

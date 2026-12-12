@@ -173,6 +173,7 @@ class GF2Solver {
     // Status tracking
     this.resolvedBlocks = new Array(this.K).fill(null);
     this.isResolved = new Uint8Array(this.K);
+    this.blockStates = new Uint8Array(this.K); // 0 = pending, 1 = systematic, 2 = fountain-repaired
     this.resolvedCount = 0;
 
     // Bit-vector word sizing (32-bit words per equation)
@@ -197,15 +198,16 @@ class GF2Solver {
     // Safety timeout protection: prevent unbounded loop on heavily corrupted stream
     const maxLimit = Math.max(500, this.K * 10);
     if (this.totalPacketsReceived > maxLimit && !this.isComplete()) {
-      return { isComplete: false, isTimeout: true, resolvedCount: this.resolvedCount, totalBlocksK: this.K, rank: this.rank };
+      return { isComplete: false, isTimeout: true, resolvedCount: this.resolvedCount, totalBlocksK: this.K, rank: this.rank, blockStates: this.blockStates };
     }
 
     if (this.isComplete()) {
-      return { isComplete: true, resolvedCount: this.resolvedCount, totalBlocksK: this.K, rank: this.rank };
+      return { isComplete: true, resolvedCount: this.resolvedCount, totalBlocksK: this.K, rank: this.rank, blockStates: this.blockStates };
     }
 
     // Determine neighbor indices
     const neighbors = FountainCodec.getPacketNeighbors(fileId, packetIndex, this.K, this.soliton);
+    const isSystematic = packetIndex < this.K && neighbors.length === 1 && neighbors[0] === packetIndex;
     
     // Create equation mask
     const mask = new Uint32Array(this.wordsPerEquation);
@@ -224,13 +226,13 @@ class GF2Solver {
     const degree = this._getDegree(mask);
     if (degree === 0) {
       // Linearly dependent / redundant packet
-      return { isComplete: this.isComplete(), resolvedCount: this.resolvedCount, totalBlocksK: this.K, rank: this.rank };
+      return { isComplete: this.isComplete(), resolvedCount: this.resolvedCount, totalBlocksK: this.K, rank: this.rank, blockStates: this.blockStates };
     }
 
     if (degree === 1) {
       // Immediate Peeling candidate!
       const blockIdx = this._getFirstNeighbor(mask);
-      this._resolveBlock(blockIdx, eqPayload);
+      this._resolveBlock(blockIdx, eqPayload, isSystematic ? 1 : 2);
       this._cascadePeeling();
     } else {
       // Step 3: Incremental Gaussian Elimination
@@ -247,7 +249,8 @@ class GF2Solver {
       resolvedCount: this.resolvedCount,
       totalBlocksK: this.K,
       rank: this.rank,
-      progressRatio: this.resolvedCount / this.K
+      progressRatio: this.resolvedCount / this.K,
+      blockStates: this.blockStates
     };
   }
 
@@ -292,13 +295,14 @@ class GF2Solver {
     }
   }
 
-  _resolveBlock(blockIdx, payload) {
+  _resolveBlock(blockIdx, payload, provenance = 2) {
     if (this.isResolved[blockIdx]) return;
 
     const blockData = new Uint8Array(this.chunkSize);
     blockData.set(payload);
     this.resolvedBlocks[blockIdx] = blockData;
     this.isResolved[blockIdx] = 1;
+    this.blockStates[blockIdx] = provenance;
     this.resolvedCount++;
     this.peelQueue.push(blockIdx);
   }
@@ -326,7 +330,7 @@ class GF2Solver {
             const rowPayload = row.payload;
             this.pivotRows[p] = null;
             this.rank--;
-            this._resolveBlock(nextSolved, rowPayload);
+            this._resolveBlock(nextSolved, rowPayload, 2);
           }
         }
       }
@@ -365,7 +369,7 @@ class GF2Solver {
       if (deg === 0) return;
       if (deg === 1) {
         const solved = this._getFirstNeighbor(currentMask);
-        this._resolveBlock(solved, currentPayload);
+        this._resolveBlock(solved, currentPayload, 2);
         this._cascadePeeling();
         return;
       }
@@ -381,7 +385,7 @@ class GF2Solver {
       const deg = this._getDegree(row.mask);
       if (deg === 1) {
         const solved = this._getFirstNeighbor(row.mask);
-        this._resolveBlock(solved, row.payload);
+        this._resolveBlock(solved, row.payload, 2);
         this._cascadePeeling();
       }
     }

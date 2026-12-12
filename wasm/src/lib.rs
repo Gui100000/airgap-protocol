@@ -10,7 +10,7 @@ use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 use crate::fountain::{FountainReceiver, FountainTransmitter, GeneratedPacket};
-use crate::framing::{pack_file, unpack_file};
+use crate::framing::{pack_file, unpack_file_allow_mismatch};
 use crate::qr::{encode_qr_matrix, parse_ec_level, QrFrameDecoder};
 
 #[derive(Serialize)]
@@ -55,6 +55,7 @@ struct IngestStatusJs {
     progress: f64,
     complete: bool,
     is_repair: bool,
+    block_states: Vec<u8>,
 }
 
 #[derive(Serialize)]
@@ -64,6 +65,7 @@ struct ReconstructedFileJs {
     mime_type: String,
     original_size: u64,
     sha256: String,
+    computed_sha256: String,
     compressed: bool,
     verified: bool,
     data: Vec<u8>,
@@ -194,6 +196,7 @@ impl WasmReceiver {
             progress: status.progress,
             complete: status.complete,
             is_repair: status.is_repair,
+            block_states: status.block_states,
         };
         serde_wasm_bindgen::to_value(&js_status).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -203,12 +206,14 @@ impl WasmReceiver {
             .fountain
             .take_reconstructed()
             .ok_or_else(|| JsValue::from_str("File reconstruction is not complete yet"))?;
-        let unpacked = unpack_file(&container).map_err(|e| JsValue::from_str(&e))?;
+        let unpacked =
+            unpack_file_allow_mismatch(&container).map_err(|e| JsValue::from_str(&e))?;
         let js_file = ReconstructedFileJs {
             filename: unpacked.metadata.filename,
             mime_type: unpacked.metadata.mime_type,
             original_size: unpacked.metadata.original_size,
             sha256: unpacked.metadata.sha256,
+            computed_sha256: unpacked.computed_sha256,
             compressed: unpacked.compressed,
             verified: unpacked.verified,
             data: unpacked.data,

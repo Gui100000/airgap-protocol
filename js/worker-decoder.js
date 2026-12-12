@@ -20,6 +20,7 @@ function initSession(fileId, totalBlocksK, chunkSize) {
     packetsReceived: 0,
     startTime: Date.now(),
     lastFrameTime: Date.now(),
+    lastBlockStatesEmit: 0,
     isComplete: false
   };
 }
@@ -81,19 +82,41 @@ self.onmessage = async function(e) {
 
         const solverStatus = session.solver.addPacket(packet.packetIndex, packet.payload, packet.fileId);
 
-        // Emit telemetry update
-        self.postMessage({
-          type: 'DECODER_PROGRESS',
-          payload: {
-            fileId: session.fileId,
-            resolvedCount: solverStatus.resolvedCount,
-            totalBlocksK: solverStatus.totalBlocksK,
-            rank: solverStatus.rank,
-            progressRatio: solverStatus.progressRatio,
-            packetsReceived: session.packetsReceived,
-            isComplete: solverStatus.isComplete
-          }
-        });
+        // Throttle blockStates copy/transfer to <=20 Hz (plus first/final packets) to avoid main-thread jank at 35 Hz
+        const now = Date.now();
+        const shouldEmitBlockStates =
+          solverStatus.blockStates &&
+          (solverStatus.isComplete ||
+            session.packetsReceived === 1 ||
+            now - session.lastBlockStatesEmit >= 50);
+
+        const progressPayload = {
+          fileId: session.fileId,
+          resolvedCount: solverStatus.resolvedCount,
+          totalBlocksK: solverStatus.totalBlocksK,
+          rank: solverStatus.rank,
+          progressRatio: solverStatus.progressRatio,
+          packetsReceived: session.packetsReceived,
+          isComplete: solverStatus.isComplete
+        };
+
+        if (shouldEmitBlockStates) {
+          session.lastBlockStatesEmit = now;
+          const blockStatesCopy = new Uint8Array(solverStatus.blockStates);
+          progressPayload.blockStates = blockStatesCopy;
+          self.postMessage(
+            {
+              type: 'DECODER_PROGRESS',
+              payload: progressPayload
+            },
+            [blockStatesCopy.buffer]
+          );
+        } else {
+          self.postMessage({
+            type: 'DECODER_PROGRESS',
+            payload: progressPayload
+          });
+        }
 
         // Check completion
         if (solverStatus.isComplete && !session.isComplete) {

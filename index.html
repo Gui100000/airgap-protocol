@@ -165,8 +165,19 @@
             Scans animated QR frames in a dedicated Web Worker. Join at any point — dropped frames never require restarting.
           </p>
 
-          <div class="camera-stage">
+          <div id="rxCameraStage" class="camera-stage">
             <video id="rxVideo" playsinline autoplay muted></video>
+            <div id="rxStandbyOverlay" class="camera-standby-overlay">
+              <div class="standby-icon-circle" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="2" y1="2" x2="22" y2="22"></line>
+                  <path d="M7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16"></path>
+                  <path d="M9.5 4h5L17 7h3a2 2 0 0 1 2 2v7.5"></path>
+                  <path d="M14.121 15.121A3 3 0 1 1 9.88 10.88"></path>
+                </svg>
+              </div>
+              <p class="standby-label">Camera Standby — Click Start Camera Scanner or upload QR snapshots</p>
+            </div>
             <div class="camera-reticle-overlay">
               <div class="camera-reticle">
                 <div id="rxScanline" class="scanline"></div>
@@ -193,14 +204,23 @@
           </button>
 
           <div class="btn-row two-col">
-            <button id="rxBtnTorch" class="btn-secondary">TORCH</button>
-            <button id="rxBtnReset" class="btn-secondary">RESET SESSION</button>
+            <button id="rxBtnTorch" class="btn-secondary" disabled aria-disabled="true">TORCH / FLASH</button>
+            <button id="rxBtnInvert" class="btn-secondary" disabled aria-disabled="true">INVERT COLORS (DARK MODE)</button>
           </div>
 
-          <label class="btn-secondary snapshot-label">
-            Decode QR Snapshot Image(s)
-            <input type="file" id="rxSnapshotInput" accept="image/*" multiple style="display: none" />
-          </label>
+          <div class="btn-row two-col">
+            <label class="btn-secondary snapshot-label">
+              Upload QR Snapshot / Image
+              <input type="file" id="rxSnapshotInput" accept="image/*" multiple style="display: none" />
+            </label>
+            <button id="rxBtnReset" class="btn-secondary">Reset Session</button>
+          </div>
+
+          <p class="snapshot-helper">
+            If camera is blocked or unavailable, you can upload photos of the QR codes.
+          </p>
+
+          <div id="rxSnapshotFeedback" class="snapshot-feedback" role="status" aria-live="polite"></div>
 
           <p id="rxStatusText" class="status-line">
             Awaiting AirGap QR frames...
@@ -243,8 +263,20 @@
             </div>
           </div>
 
+          <div class="constellation-section">
+            <div class="constellation-title">Fountain Block Constellation</div>
+            <div class="constellation-frame">
+              <canvas id="rxConstellationCanvas" aria-label="Fountain Block Constellation"></canvas>
+            </div>
+            <div class="constellation-legend">
+              <span class="legend-item"><span class="legend-swatch systematic"></span>Systematic (Raw)</span>
+              <span class="legend-item"><span class="legend-swatch repaired"></span>Fountain (Repaired)</span>
+              <span class="legend-item"><span class="legend-swatch pending"></span>Pending / Missing</span>
+            </div>
+          </div>
+
           <div id="rxCompletionCard" class="completion-card">
-            <div class="completion-header">SHA-256 VERIFIED — BIT-EXACT RECONSTRUCTION</div>
+            <div id="rxCompletionHeader" class="completion-header">SHA-256 VERIFIED — BIT-EXACT RECONSTRUCTION</div>
             <div class="meta-card" style="display: block; margin-bottom: 12px;">
               <div class="meta-row">
                 <span class="meta-label">Filename</span>
@@ -259,13 +291,22 @@
                 <span id="rxCompletionSize" class="meta-val">—</span>
               </div>
               <div class="meta-row">
-                <span class="meta-label">SHA-256</span>
+                <span class="meta-label">Expected SHA-256</span>
                 <span id="rxCompletionSha" class="meta-val">—</span>
               </div>
+              <div id="rxCompletionComputedRow" class="meta-row" style="display: none;">
+                <span class="meta-label">Computed SHA-256</span>
+                <span id="rxCompletionComputedSha" class="meta-val">—</span>
+              </div>
             </div>
-            <button id="rxBtnDownload" class="btn-primary btn-success">
-              DOWNLOAD RECONSTRUCTED FILE
-            </button>
+            <div class="completion-actions">
+              <button id="rxBtnDownload" class="btn-primary btn-success">
+                DOWNLOAD RECONSTRUCTED FILE
+              </button>
+              <button id="rxBtnNewTransfer" class="btn-secondary">
+                START NEW TRANSFER
+              </button>
+            </div>
           </div>
         </div>
       </div>

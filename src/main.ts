@@ -65,6 +65,9 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
     panels.forEach((panel) => {
       panel.classList.toggle('active', panel.id === `panel-${tab}`);
     });
+    if (tab === 'rx') {
+      rx.renderConstellation();
+    }
   };
 
   buttons.forEach((btn) => {

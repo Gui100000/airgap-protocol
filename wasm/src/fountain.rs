@@ -140,6 +140,7 @@ pub struct IngestStatus {
     pub progress: f64,
     pub complete: bool,
     pub is_repair: bool,
+    pub block_states: Vec<u8>,
 }
 
 pub struct FountainReceiver {
@@ -149,6 +150,7 @@ pub struct FountainReceiver {
     seen_packets: HashSet<(u8, u32)>,
     duplicate_count: u32,
     estimated_total: u32,
+    block_states: Vec<u8>,
     reconstructed: Option<Vec<u8>>,
 }
 
@@ -167,6 +169,7 @@ impl FountainReceiver {
             seen_packets: HashSet::new(),
             duplicate_count: 0,
             estimated_total: 0,
+            block_states: Vec::new(),
             reconstructed: None,
         }
     }
@@ -178,7 +181,12 @@ impl FountainReceiver {
         self.seen_packets.clear();
         self.duplicate_count = 0;
         self.estimated_total = 0;
+        self.block_states.clear();
         self.reconstructed = None;
+    }
+
+    pub fn block_states(&self) -> &[u8] {
+        &self.block_states
     }
 
     pub fn is_complete(&self) -> bool {
@@ -226,8 +234,13 @@ impl FountainReceiver {
             self.decoder = Some(Decoder::new(oti));
             let sym = oti.symbol_size() as u64;
             self.estimated_total = ((oti.transfer_length() + sym - 1) / sym).max(1) as u32;
+            self.block_states = vec![0u8; self.estimated_total as usize];
             session_changed = true;
         }
+
+        let block_count = oti.source_blocks().max(1) as usize;
+        let k_per_block = (self.estimated_total as usize + block_count - 1) / block_count;
+        let is_repair = (esi as usize) >= k_per_block;
 
         // If already complete for this session, return completed status without reprocessing.
         if self.reconstructed.is_some() {
@@ -241,7 +254,8 @@ impl FountainReceiver {
                 estimated_total: self.estimated_total,
                 progress: 1.0,
                 complete: true,
-                is_repair: esi >= self.estimated_total,
+                is_repair,
+                block_states: self.block_states.clone(),
             });
         }
 
@@ -263,13 +277,49 @@ impl FountainReceiver {
                 estimated_total: self.estimated_total,
                 progress,
                 complete: false,
-                is_repair: esi >= self.estimated_total,
+                is_repair,
+                block_states: self.block_states.clone(),
             });
+        }
+
+        if !self.block_states.is_empty() {
+            let total = self.block_states.len();
+            if !is_repair {
+                let block_idx = (sbn as usize)
+                    .saturating_mul(k_per_block)
+                    .saturating_add(esi as usize);
+                if block_idx < total {
+                    let was_repaired = self.block_states[block_idx] == 2;
+                    self.block_states[block_idx] = 1;
+                    if was_repaired {
+                        // Reassign repair credit to a remaining pending slot if available.
+                        if let Some(slot) = self.block_states.iter_mut().find(|s| **s == 0) {
+                            *slot = 2;
+                        }
+                    }
+                }
+            } else {
+                // Mark a pending slot as fountain-repaired (2) to reflect repair coverage.
+                let start = (esi as usize) % total;
+                for offset in 0..total {
+                    let idx = (start + offset) % total;
+                    if self.block_states[idx] == 0 {
+                        self.block_states[idx] = 2;
+                        break;
+                    }
+                }
+            }
         }
 
         if let Some(decoder) = self.decoder.as_mut() {
             if let Some(result) = decoder.decode(packet) {
                 self.reconstructed = Some(result);
+                // Any block not received systematically was recovered via fountain repair.
+                for state in &mut self.block_states {
+                    if *state == 0 {
+                        *state = 2;
+                    }
+                }
             }
         }
 
@@ -293,7 +343,8 @@ impl FountainReceiver {
             estimated_total: self.estimated_total,
             progress,
             complete,
-            is_repair: esi >= self.estimated_total,
+            is_repair,
+            block_states: self.block_states.clone(),
         })
     }
 }
