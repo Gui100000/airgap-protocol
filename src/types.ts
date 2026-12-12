@@ -93,6 +93,8 @@ export interface DecodeWorkerResultMsg {
 export interface DecodeWorkerErrorMsg {
   type: 'error';
   message: string;
+  id?: number;
+  fatal?: boolean;
 }
 
 export type DecodeWorkerResponse =

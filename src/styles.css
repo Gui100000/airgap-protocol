@@ -523,6 +523,12 @@ body {
   background: rgba(57, 255, 20, 0.1);
 }
 
+.backend-pill[data-backend='error'] {
+  border-color: var(--neon-crimson);
+  color: var(--neon-crimson);
+  background: rgba(255, 59, 92, 0.12);
+}
+
 .progress-header {
   display: flex;
   justify-content: space-between;
@@ -571,6 +577,12 @@ body {
   font-weight: 700;
   font-size: 0.92rem;
   margin-bottom: 10px;
+}
+
+.completion-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .footer-bar {

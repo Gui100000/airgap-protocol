@@ -8,7 +8,18 @@ export interface ScannerCallbacks {
   onQrDecoded: (text: string, backend: ActiveDecoderBackend, durationMs: number) => void;
   onBackendChange: (backend: ActiveDecoderBackend, nativeSupported: boolean) => void;
   onScanMetrics: (scanFps: number, lastDecodeMs: number) => void;
-  onError: (message: string) => void;
+  onError: (message: string, fatal?: boolean) => void;
+}
+
+interface SnapshotDecodeResult {
+  text: string | null;
+  backend: ActiveDecoderBackend;
+  durationMs: number;
+}
+
+interface SnapshotResolver {
+  resolve: (res: SnapshotDecodeResult) => void;
+  reject: (err: Error) => void;
 }
 
 /** Central square crop ratio matching the on-screen reticle. */
@@ -22,9 +33,14 @@ export class OpticalScanner {
   private cropCtx: CanvasRenderingContext2D;
   private callbacks: ScannerCallbacks;
 
-  private worker: Worker;
+  private worker!: Worker;
   private workerReady = false;
   private workerBusy = false;
+  private workerFailed = false;
+  private workerReadyPromise!: Promise<void>;
+  private resolveWorkerReady: (() => void) | null = null;
+  private rejectWorkerReady: ((err: Error) => void) | null = null;
+  private currentPreference: DecoderPreference = 'auto';
   private reusableBuffer: ArrayBuffer | null = null;
   private frameId = 0;
 
@@ -36,10 +52,7 @@ export class OpticalScanner {
 
   // Sliding window for scan FPS telemetry
   private processedTimestamps: number[] = [];
-  private snapshotResolvers = new Map<
-    number,
-    (res: { text: string | null; backend: ActiveDecoderBackend; durationMs: number }) => void
-  >();
+  private snapshotResolvers = new Map<number, SnapshotResolver>();
 
   constructor(video: HTMLVideoElement, callbacks: ScannerCallbacks) {
     this.video = video;
@@ -52,6 +65,22 @@ export class OpticalScanner {
     }
     this.cropCtx = ctx;
 
+    this.initWorker();
+  }
+
+  private initWorker(): void {
+    this.workerReady = false;
+    this.workerBusy = false;
+    this.workerFailed = false;
+    this.reusableBuffer = null;
+
+    this.workerReadyPromise = new Promise<void>((resolve, reject) => {
+      this.resolveWorkerReady = resolve;
+      this.rejectWorkerReady = reject;
+    });
+    // Prevent unhandled rejection if initialization fails before any caller awaits readiness.
+    this.workerReadyPromise.catch(() => {});
+
     this.worker = new Worker(new URL('./workers/qr-decode.worker.ts', import.meta.url), {
       type: 'module',
     });
@@ -59,13 +88,64 @@ export class OpticalScanner {
       this.handleWorkerMessage(event.data);
     };
     this.worker.onerror = (err) => {
-      this.callbacks.onError(`Decode worker error: ${err.message}`);
+      const detail = err.message || 'Unexpected decode worker failure';
+      this.handleFatalWorkerError(`Decode worker error: ${detail}`);
     };
 
-    this.worker.postMessage({ type: 'init', preference: 'auto' });
+    this.worker.postMessage({ type: 'init', preference: this.currentPreference });
+  }
+
+  private ensureWorkerReady(): Promise<void> {
+    if (this.workerFailed) {
+      this.initWorker();
+    }
+    return this.workerReadyPromise;
+  }
+
+  private rejectAllSnapshots(err: Error): void {
+    for (const resolver of this.snapshotResolvers.values()) {
+      resolver.reject(err);
+    }
+    this.snapshotResolvers.clear();
+  }
+
+  private handleFatalWorkerError(message: string): void {
+    const wasReady = this.workerReady;
+    const error = new Error(message);
+
+    this.workerReady = false;
+    this.workerBusy = false;
+    this.reusableBuffer = null;
+
+    const rejectReady = this.rejectWorkerReady;
+    this.resolveWorkerReady = null;
+    this.rejectWorkerReady = null;
+    rejectReady?.(error);
+
+    this.rejectAllSnapshots(error);
+    this.callbacks.onError(message, true);
+
+    try {
+      this.worker.terminate();
+    } catch {
+      // Ignore termination errors on already-dead workers.
+    }
+
+    if (wasReady) {
+      // Runtime crash after successful startup: recreate immediately for seamless recovery.
+      this.initWorker();
+    } else {
+      // Startup/WASM init failure: avoid tight restart loops; recreate on next user action.
+      this.workerFailed = true;
+    }
   }
 
   setDecoderPreference(preference: DecoderPreference): void {
+    this.currentPreference = preference;
+    if (this.workerFailed) {
+      this.initWorker();
+      return;
+    }
     this.worker.postMessage({ type: 'set-preference', preference });
   }
 
@@ -81,6 +161,9 @@ export class OpticalScanner {
 
   async startCamera(deviceId?: string): Promise<void> {
     this.stopCamera();
+    if (this.workerFailed) {
+      this.initWorker();
+    }
 
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('Camera API (getUserMedia) is unavailable in this browser/context.');
@@ -212,14 +295,15 @@ export class OpticalScanner {
     return this.dispatchSingleBuffer(copy, w, h);
   }
 
-  private dispatchSingleBuffer(
+  private async dispatchSingleBuffer(
     rgbaBuffer: ArrayBuffer,
     width: number,
     height: number,
-  ): Promise<{ text: string | null; backend: ActiveDecoderBackend; durationMs: number }> {
-    return new Promise((resolve) => {
+  ): Promise<SnapshotDecodeResult> {
+    await this.ensureWorkerReady();
+    return new Promise((resolve, reject) => {
       const id = ++this.frameId;
-      this.snapshotResolvers.set(id, resolve);
+      this.snapshotResolvers.set(id, { resolve, reject });
       this.worker.postMessage(
         {
           type: 'decode-frame',
@@ -303,13 +387,34 @@ export class OpticalScanner {
   private handleWorkerMessage(msg: DecodeWorkerResponse): void {
     if (msg.type === 'ready') {
       this.workerReady = true;
+      this.workerFailed = false;
+      const resolveReady = this.resolveWorkerReady;
+      this.resolveWorkerReady = null;
+      this.rejectWorkerReady = null;
+      resolveReady?.();
       this.callbacks.onBackendChange(msg.activeBackend, msg.nativeSupported);
       return;
     }
 
     if (msg.type === 'error') {
       this.workerBusy = false;
-      this.callbacks.onError(msg.message);
+      if (msg.fatal) {
+        this.handleFatalWorkerError(msg.message);
+        return;
+      }
+
+      const error = new Error(msg.message);
+      if (msg.id !== undefined) {
+        const resolver = this.snapshotResolvers.get(msg.id);
+        if (resolver) {
+          this.snapshotResolvers.delete(msg.id);
+          resolver.reject(error);
+        }
+      } else {
+        this.rejectAllSnapshots(error);
+      }
+
+      this.callbacks.onError(msg.message, false);
       return;
     }
 
@@ -318,7 +423,7 @@ export class OpticalScanner {
       const resolver = this.snapshotResolvers.get(msg.id);
       if (resolver) {
         this.snapshotResolvers.delete(msg.id);
-        resolver({
+        resolver.resolve({
           text: msg.text,
           backend: msg.backend,
           durationMs: msg.durationMs,
@@ -329,6 +434,10 @@ export class OpticalScanner {
       // Reclaim transferred ArrayBuffer for zero-allocation reuse on next camera frame.
       this.reusableBuffer = msg.rgbaBuffer;
       this.workerBusy = false;
+
+      if (!this.scanning) {
+        return;
+      }
 
       const now = performance.now();
       this.processedTimestamps.push(now);
@@ -346,6 +455,12 @@ export class OpticalScanner {
 
   destroy(): void {
     this.stopCamera();
+    const err = new Error('Scanner destroyed');
+    const rejectReady = this.rejectWorkerReady;
+    this.resolveWorkerReady = null;
+    this.rejectWorkerReady = null;
+    rejectReady?.(err);
+    this.rejectAllSnapshots(err);
     this.worker.terminate();
   }
 }

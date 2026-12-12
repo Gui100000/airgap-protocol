@@ -150,6 +150,7 @@ pub struct FountainReceiver {
     duplicate_count: u32,
     estimated_total: u32,
     reconstructed: Option<Vec<u8>>,
+    completed: bool,
 }
 
 impl Default for FountainReceiver {
@@ -168,6 +169,7 @@ impl FountainReceiver {
             duplicate_count: 0,
             estimated_total: 0,
             reconstructed: None,
+            completed: false,
         }
     }
 
@@ -179,10 +181,11 @@ impl FountainReceiver {
         self.duplicate_count = 0;
         self.estimated_total = 0;
         self.reconstructed = None;
+        self.completed = false;
     }
 
     pub fn is_complete(&self) -> bool {
-        self.reconstructed.is_some()
+        self.completed
     }
 
     pub fn take_reconstructed(&mut self) -> Option<Vec<u8>> {
@@ -230,7 +233,7 @@ impl FountainReceiver {
         }
 
         // If already complete for this session, return completed status without reprocessing.
-        if self.reconstructed.is_some() {
+        if self.completed {
             return Ok(IngestStatus {
                 accepted: false,
                 duplicate: true,
@@ -270,10 +273,11 @@ impl FountainReceiver {
         if let Some(decoder) = self.decoder.as_mut() {
             if let Some(result) = decoder.decode(packet) {
                 self.reconstructed = Some(result);
+                self.completed = true;
             }
         }
 
-        let complete = self.reconstructed.is_some();
+        let complete = self.completed;
         let unique = self.seen_packets.len() as u32;
         let progress = if complete {
             1.0

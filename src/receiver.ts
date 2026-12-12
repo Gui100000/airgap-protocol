@@ -39,6 +39,7 @@ export class ReceiverController {
   private completionSize: HTMLElement;
   private completionSha: HTMLElement;
   private btnDownload: HTMLButtonElement;
+  private btnNewTransfer: HTMLButtonElement;
 
   private scanner: OpticalScanner;
   private wasmRx: WasmReceiver | null = null;
@@ -72,6 +73,7 @@ export class ReceiverController {
     this.completionSize = document.getElementById('rxCompletionSize') as HTMLElement;
     this.completionSha = document.getElementById('rxCompletionSha') as HTMLElement;
     this.btnDownload = document.getElementById('rxBtnDownload') as HTMLButtonElement;
+    this.btnNewTransfer = document.getElementById('rxBtnNewTransfer') as HTMLButtonElement;
 
     this.scanner = new OpticalScanner(this.video, {
       onQrDecoded: (text, backend, durationMs) => {
@@ -84,7 +86,10 @@ export class ReceiverController {
       onScanMetrics: (scanFps, lastDecodeMs) => {
         this.statScanFps.textContent = `${scanFps} FPS (${lastDecodeMs.toFixed(1)} ms)`;
       },
-      onError: (msg) => {
+      onError: (msg, fatal) => {
+        if (fatal) {
+          this.setBackendErrorState();
+        }
         this.statusText.textContent = msg;
       },
     });
@@ -142,6 +147,11 @@ export class ReceiverController {
     this.btnDownload.addEventListener('click', () => {
       this.downloadReconstructed();
     });
+
+    this.btnNewTransfer.addEventListener('click', () => {
+      this.resetSession();
+      this.btnStartCam.focus();
+    });
   }
 
   async startCamera(deviceId?: string): Promise<void> {
@@ -197,18 +207,105 @@ export class ReceiverController {
       backend === 'BarcodeDetector' ? 'native' : 'wasm';
   }
 
+  private setBackendErrorState(): void {
+    this.backendBadge.textContent = 'Decoder Unavailable';
+    this.backendBadge.dataset.backend = 'error';
+  }
+
   private async processSnapshotFiles(files: File[]): Promise<void> {
+    if (this.isCameraActive) {
+      this.stopCamera();
+    }
+
     await this.initWasmReceiver();
-    let decodedCount = 0;
-    for (const file of files) {
-      const res = await this.scanner.decodeImageFile(file);
-      if (res.text) {
-        decodedCount += 1;
-        await this.ingestQrText(res.text, res.backend, res.durationMs);
+
+    let validAirGapCount = 0;
+    let nonAirGapCount = 0;
+    let noQrCount = 0;
+    let failedCount = 0;
+    let completed = false;
+    let lastErrorMessage: string | null = null;
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      this.statusText.textContent = `Decoding snapshot ${i + 1} / ${files.length} (${file.name})...`;
+
+      let res: { text: string | null; backend: ActiveDecoderBackend; durationMs: number };
+      try {
+        res = await this.scanner.decodeImageFile(file);
+      } catch (err) {
+        failedCount += 1;
+        lastErrorMessage = err instanceof Error ? err.message : String(err);
+        continue;
+      }
+
+      this.updateBackendBadge(res.backend);
+
+      if (!res.text) {
+        noQrCount += 1;
+        continue;
+      }
+
+      const trimmed = res.text.trim();
+      if (!trimmed.startsWith('AG1:')) {
+        nonAirGapCount += 1;
+        continue;
+      }
+
+      const status = await this.ingestQrText(trimmed, res.backend, res.durationMs);
+      if (!status) {
+        nonAirGapCount += 1;
+        continue;
+      }
+
+      validAirGapCount += 1;
+      if (status.complete) {
+        completed = true;
+        break;
       }
     }
-    if (decodedCount === 0) {
-      this.statusText.textContent = 'No valid AirGap QR code detected in uploaded image(s).';
+
+    if (completed) {
+      const baseMsg = 'File reconstructed bit-for-bit and SHA-256 integrity verified!';
+      if (failedCount > 0 || nonAirGapCount > 0 || noQrCount > 0) {
+        const skippedParts: string[] = [];
+        if (failedCount > 0) skippedParts.push(`${failedCount} failed to decode`);
+        if (nonAirGapCount > 0) skippedParts.push(`${nonAirGapCount} non-AirGap QR`);
+        if (noQrCount > 0) skippedParts.push(`${noQrCount} without QR`);
+        this.statusText.textContent = `${baseMsg} (${skippedParts.join(', ')} skipped)`;
+      } else {
+        this.statusText.textContent = baseMsg;
+      }
+      return;
+    }
+
+    const issueParts: string[] = [];
+    if (failedCount > 0) {
+      issueParts.push(
+        `${failedCount} unreadable image${failedCount === 1 ? '' : 's'} failed to decode`,
+      );
+    }
+    if (nonAirGapCount > 0) {
+      issueParts.push(
+        `${nonAirGapCount} non-AirGap QR code${nonAirGapCount === 1 ? '' : 's'}`,
+      );
+    }
+    if (noQrCount > 0) {
+      issueParts.push(
+        `${noQrCount} image${noQrCount === 1 ? '' : 's'} without a QR code`,
+      );
+    }
+
+    if (validAirGapCount === 0) {
+      if (failedCount > 0 && nonAirGapCount === 0 && noQrCount === 0) {
+        const detail = lastErrorMessage ? ` (${lastErrorMessage})` : '';
+        this.statusText.textContent = `Failed to decode ${failedCount} uploaded image${failedCount === 1 ? '' : 's'}${detail}.`;
+      } else {
+        const detail = issueParts.length > 0 ? ` (${issueParts.join(', ')})` : '';
+        this.statusText.textContent = `No valid AirGap QR code found in uploaded image(s)${detail}.`;
+      }
+    } else if (issueParts.length > 0) {
+      this.statusText.textContent = `Ingested ${validAirGapCount} AirGap frame${validAirGapCount === 1 ? '' : 's'}; skipped ${issueParts.join(', ')}.`;
     }
   }
 
@@ -238,6 +335,10 @@ export class ReceiverController {
 
       if (status.sessionChanged) {
         this.clearReconstructed();
+      }
+
+      if (this.reconstructed) {
+        return status;
       }
 
       const pct = Math.min(100, Math.round(status.progress * 100));
@@ -276,6 +377,7 @@ export class ReceiverController {
       this.completionSha.textContent = file.sha256;
       this.statusText.textContent =
         'File reconstructed bit-for-bit and SHA-256 integrity verified!';
+      this.completionCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } catch (err) {
       this.statusText.textContent = `Reconstruction failed: ${err instanceof Error ? err.message : String(err)}`;
     }

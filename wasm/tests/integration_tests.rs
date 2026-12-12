@@ -216,3 +216,78 @@ fn full_end_to_end_qr_encode_render_rqrr_decode_reconstruct() {
     assert_eq!(unpacked.metadata.mime_type, "text/plain");
     assert_eq!(unpacked.data, original);
 }
+
+#[test]
+fn fountain_completion_persists_after_take_reconstructed_until_new_session() {
+    let file_a = pseudo_random_bytes(3200, 101);
+    let file_b = pseudo_random_bytes(3600, 202);
+
+    let pack_a = pack_file(&file_a, "first.bin", "application/octet-stream").expect("pack a");
+    let pack_b = pack_file(&file_b, "second.bin", "application/octet-stream").expect("pack b");
+
+    let mut tx_a = FountainTransmitter::new(&pack_a.container, pack_a.session_id, 600);
+    let mut tx_b = FountainTransmitter::new(&pack_b.container, pack_b.session_id, 600);
+    let mut rx = FountainReceiver::new();
+
+    let mut last_packet_a = None;
+    while !rx.is_complete() {
+        let pkt = tx_a.next_packet();
+        rx.ingest_qr_text(&pkt.qr_text).expect("ingest a");
+        last_packet_a = Some(pkt);
+    }
+
+    // Consume reconstructed bytes (just like WasmReceiver::take_reconstructed_file does).
+    let reconstructed_a = rx
+        .take_reconstructed()
+        .expect("reconstructed bytes available once");
+    let unpacked_a = unpack_file(&reconstructed_a).expect("unpack a");
+    assert!(unpacked_a.verified);
+    assert_eq!(unpacked_a.data, file_a);
+    assert!(
+        rx.is_complete(),
+        "session must remain marked complete after take_reconstructed"
+    );
+
+    // Feeding a duplicate packet from the same session must keep progress at 1.0 and complete == true.
+    let dup_status = rx
+        .ingest_qr_text(&last_packet_a.unwrap().qr_text)
+        .expect("ingest duplicate after take");
+    assert_eq!(dup_status.progress, 1.0);
+    assert!(dup_status.complete);
+    assert!(!dup_status.accepted);
+    assert!(dup_status.duplicate);
+    assert!(!dup_status.session_changed);
+
+    // Feeding an unseen repair packet from the same session must also keep progress at 1.0 and complete == true.
+    let extra_repair_a = tx_a.packet_at(tx_a.total_source_packets() + 10);
+    let extra_status = rx
+        .ingest_qr_text(&extra_repair_a.qr_text)
+        .expect("ingest extra repair after take");
+    assert_eq!(extra_status.progress, 1.0);
+    assert!(extra_status.complete);
+    assert!(!extra_status.accepted);
+    assert!(extra_status.duplicate);
+    assert!(!extra_status.session_changed);
+
+    // Feeding a packet from a new session_id must reset completion and start a fresh transfer.
+    let first_b = tx_b.next_packet();
+    let switch_status = rx
+        .ingest_qr_text(&first_b.qr_text)
+        .expect("ingest new session");
+    assert!(switch_status.session_changed);
+    assert_eq!(switch_status.session_id, pack_b.session_id);
+    assert!(switch_status.accepted);
+    assert!(!switch_status.complete);
+    assert!(switch_status.progress < 1.0);
+    assert!(!rx.is_complete());
+
+    while !rx.is_complete() {
+        let pkt = tx_b.next_packet();
+        rx.ingest_qr_text(&pkt.qr_text).expect("ingest b");
+    }
+
+    let unpacked_b = unpack_file(&rx.take_reconstructed().expect("reconstructed b")).expect("unpack b");
+    assert!(unpacked_b.verified);
+    assert_eq!(unpacked_b.metadata.filename, "second.bin");
+    assert_eq!(unpacked_b.data, file_b);
+}
