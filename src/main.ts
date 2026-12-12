@@ -1,4 +1,5 @@
 import { registerSW } from 'virtual:pwa-register';
+import { i18n } from './i18n.ts';
 import { ReceiverController } from './receiver.ts';
 import './styles.css';
 import { TransmitterController } from './transmitter.ts';
@@ -9,43 +10,65 @@ declare global {
     __AIRGAP_APP__?: {
       tx: TransmitterController;
       rx: ReceiverController;
+      i18n: typeof i18n;
     };
   }
 }
 
 function setupOfflineBadge(): void {
   const badge = document.getElementById('pwaOfflineBadge');
-  if (!badge) return;
+  const badgeText = document.getElementById('pwaOfflineBadgeText');
+  if (!badge || !badgeText) return;
 
-  const updateNetworkLabel = (swReady: boolean) => {
+  let isSwReady = Boolean(navigator.serviceWorker?.controller);
+
+  const updateNetworkLabel = () => {
     if (!navigator.onLine) {
-      badge.textContent = 'AIR-GAPPED (OFFLINE)';
+      badgeText.textContent = i18n.t('offlineAirgapped');
       badge.dataset.state = 'offline';
-    } else if (swReady) {
-      badge.textContent = '100% OFFLINE READY';
+    } else if (isSwReady) {
+      badgeText.textContent = i18n.t('offlineAirgapped');
       badge.dataset.state = 'ready';
     } else {
-      badge.textContent = 'CACHING ASSETS...';
-      badge.dataset.state = 'loading';
+      badgeText.textContent = i18n.t('offlineAirgapped');
+      badge.dataset.state = 'ready';
     }
   };
 
-  let isSwReady = Boolean(navigator.serviceWorker?.controller);
-  updateNetworkLabel(isSwReady);
+  updateNetworkLabel();
 
-  window.addEventListener('online', () => updateNetworkLabel(isSwReady));
-  window.addEventListener('offline', () => updateNetworkLabel(isSwReady));
+  window.addEventListener('online', updateNetworkLabel);
+  window.addEventListener('offline', updateNetworkLabel);
+  i18n.onChange(updateNetworkLabel);
 
   registerSW({
     immediate: true,
     onOfflineReady() {
       isSwReady = true;
-      updateNetworkLabel(true);
+      updateNetworkLabel();
     },
     onRegisteredSW() {
       isSwReady = true;
-      updateNetworkLabel(true);
+      updateNetworkLabel();
     },
+  });
+}
+
+function setupLanguageToggle(): void {
+  const btn = document.getElementById('langToggleBtn') as HTMLButtonElement | null;
+  if (!btn) return;
+
+  const syncLabel = () => {
+    btn.textContent = i18n.getLang().toUpperCase();
+  };
+
+  syncLabel();
+  i18n.applyToDom();
+  document.documentElement.lang = i18n.getLang();
+
+  btn.addEventListener('click', () => {
+    i18n.toggle();
+    syncLabel();
   });
 }
 
@@ -76,6 +99,7 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
 }
 
 async function bootstrap(): Promise<void> {
+  setupLanguageToggle();
   setupOfflineBadge();
   await ensureWasmReady();
 
@@ -83,7 +107,7 @@ async function bootstrap(): Promise<void> {
   const rx = new ReceiverController();
   setupTabs(tx, rx);
 
-  window.__AIRGAP_APP__ = { tx, rx };
+  window.__AIRGAP_APP__ = { tx, rx, i18n };
 }
 
 void bootstrap();

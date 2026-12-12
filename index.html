@@ -3,153 +3,283 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AirGap Protocol — Offline QR File Transfer PWA</title>
+  <title>AirGap Protocol — Offline QR File Transfer</title>
   <meta
     http-equiv="Content-Security-Policy"
     content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self';"
   />
   <meta
     name="description"
-    content="100% offline air-gapped optical file transfer PWA powered by Rust/WebAssembly RaptorQ fountain codes, LZ4 compression, and SHA-256 verification."
+    content="100% offline air-gapped file transfer using animated QR codes with automatic recovery and SHA-256 verification."
   />
-  <meta name="theme-color" content="#00f0ff" />
+  <meta name="theme-color" content="#00e5ff" />
   <link rel="icon" type="image/jpeg" href="./assets/logo.jpg" />
   <link rel="apple-touch-icon" href="./assets/icon-192.png" />
 </head>
 <body>
   <header class="top-nav">
-    <div class="brand">
-      <img src="./assets/logo.jpg" alt="AirGap Protocol Logo" class="brand-logo" />
-      <div>
-        <div class="brand-title">AirGap Protocol</div>
-        <div class="brand-sub">Rust/WASM RaptorQ · LZ4 · SHA-256</div>
+    <div class="top-nav-inner">
+      <div class="brand-group">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+              <path d="M9 12l2 2 4-4"></path>
+            </svg>
+          </div>
+          <span class="brand-title" data-i18n="brandTitle">AIRGAP PROTOCOL</span>
+        </div>
+        <span id="pwaOfflineBadge" class="offline-badge" data-state="ready">
+          <span class="offline-dot" aria-hidden="true"></span>
+          <span id="pwaOfflineBadgeText" data-i18n="offlineAirgapped">100% AIR-GAPPED (OFFLINE)</span>
+        </span>
       </div>
+      <button id="langToggleBtn" class="lang-toggle-btn" type="button" aria-label="Switch language">EN</button>
     </div>
-    <span id="pwaOfflineBadge" class="offline-badge" data-state="loading">CACHING ASSETS...</span>
   </header>
 
   <nav class="tab-bar" role="tablist" aria-label="Transfer Mode">
-    <button class="tab-btn active" role="tab" aria-selected="true" data-tab="tx">
-      Transmitter (TX)
-    </button>
-    <button class="tab-btn" role="tab" aria-selected="false" data-tab="rx">
-      Receiver (RX)
-    </button>
+    <div class="tab-bar-inner">
+      <button class="tab-btn active" role="tab" aria-selected="true" data-tab="tx" type="button">
+        <svg class="tab-icon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"></path>
+          <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"></path>
+          <circle cx="12" cy="12" r="2"></circle>
+          <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"></path>
+          <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"></path>
+        </svg>
+        <span data-i18n="tabTransmitter">Transmitter (TX)</span>
+      </button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="rx" type="button">
+        <svg class="tab-icon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+          <circle cx="12" cy="13" r="4"></circle>
+        </svg>
+        <span data-i18n="tabReceiver">Receiver (RX)</span>
+      </button>
+    </div>
   </nav>
 
   <main class="main-content">
     <!-- TRANSMITTER PANEL -->
     <section id="panel-tx" class="tab-panel active" role="tabpanel">
       <div class="hud-grid">
-        <div class="hud-card">
-          <h1 class="card-title">Optical Transmitter (TX)</h1>
-          <p class="card-subtitle">
-            Packages any file with metadata + SHA-256, compresses with LZ4, and emits an endless RaptorQ fountain QR stream.
-          </p>
+        <div class="hud-card tx-controls-card">
+          <div class="tx-controls-top">
+            <h1 class="card-title card-title-cyan" data-i18n="txTitle">Optical Transmitter</h1>
+            <p class="card-subtitle" data-i18n="txSubtitle">
+              Send files offline using animated QR codes.
+            </p>
 
-          <div id="txDropzone" class="dropzone">
-            <input type="file" id="txFileInput" aria-label="Select file to transmit" />
-            <div class="dropzone-title">Drop any file here, click to browse, or paste (Ctrl+V)</div>
-            <div class="dropzone-hint">Any file type · 100% client-side in Rust/WebAssembly</div>
+            <div id="txDropzone" class="dropzone">
+              <input type="file" id="txFileInput" aria-label="Select file to transmit" />
+              <div class="dropzone-icon" aria-hidden="true">
+                <svg width="42" height="42" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"></path>
+                </svg>
+              </div>
+              <div class="dropzone-title" data-i18n="dropzonePrompt">
+                Drag &amp; Drop file(s) here, paste clipboard (Ctrl+V), or browse
+              </div>
+              <div class="dropzone-hint" data-i18n="dropzoneHint">
+                Up to 30 MB recommended (max 100 MB)
+              </div>
+            </div>
+
+            <!-- Inline Oversized File Recovery Banner (>30 MB warning / >100 MB error) -->
+            <div id="txRecoveryBanner" class="recovery-banner" hidden>
+              <div class="recovery-header">
+                <span id="txRecoveryTitle" class="recovery-title"></span>
+              </div>
+              <p id="txRecoveryDesc" class="recovery-desc"></p>
+              <div class="recovery-actions">
+                <button id="txBtnSplitFile" class="btn-recovery-primary" type="button" data-i18n="btnSplit25Mb">
+                  Split into 25 MB Parts
+                </button>
+                <button id="txBtnCompressImage" class="btn-recovery-secondary" type="button" hidden data-i18n="btnCompressImage">
+                  Compress Image
+                </button>
+              </div>
+              <div id="txRecoveryStatus" class="recovery-status" hidden></div>
+              <div id="txRecoveryResults" class="recovery-results" hidden></div>
+            </div>
+
+            <!-- Selected File Metadata -->
+            <div id="txMetaCard" class="meta-card">
+              <div class="meta-row">
+                <span class="meta-label" data-i18n="metaFilename">Filename</span>
+                <span id="txMetaFilename" class="meta-val">—</span>
+              </div>
+              <div class="meta-row">
+                <span class="meta-label" data-i18n="metaType">File Type</span>
+                <span id="txMetaMime" class="meta-val">—</span>
+              </div>
+              <div class="meta-row">
+                <span class="meta-label" data-i18n="metaSize">File Size</span>
+                <span id="txMetaSize" class="meta-val">—</span>
+              </div>
+              <div class="meta-row">
+                <span class="meta-label" data-i18n="metaTransferSize">Transfer Size</span>
+                <span id="txMetaCompressed" class="meta-val">—</span>
+              </div>
+              <div class="meta-row">
+                <span class="meta-label" data-i18n="metaTotalFrames">Total Frames</span>
+                <span id="txMetaPackets" class="meta-val">—</span>
+              </div>
+              <div class="meta-row">
+                <span class="meta-label" data-i18n="metaChecksum">SHA-256 Checksum</span>
+                <span id="txMetaSha" class="meta-val">—</span>
+              </div>
+            </div>
+
+            <!-- Transfer Profile Segmented Selector -->
+            <div class="profile-section">
+              <div class="profile-label" data-i18n="profileLabel">Transfer Profile</div>
+              <div class="profile-segmented" role="group" aria-label="Transfer Profile">
+                <button
+                  type="button"
+                  class="profile-btn"
+                  data-profile="fast"
+                  aria-pressed="false"
+                  data-i18n="profileFast"
+                >Fast</button>
+                <button
+                  type="button"
+                  class="profile-btn active"
+                  data-profile="balanced"
+                  aria-pressed="true"
+                  data-i18n="profileBalanced"
+                >Balanced</button>
+                <button
+                  type="button"
+                  class="profile-btn"
+                  data-profile="reliable"
+                  aria-pressed="false"
+                  data-i18n="profileReliable"
+                >Reliable</button>
+              </div>
+              <p id="txProfileSummary" class="profile-summary" data-i18n="profileSummaryBalanced">
+                15 FPS · Balanced density · Auto-stop at 100%
+              </p>
+            </div>
+
+            <!-- Collapsed Advanced Settings Disclosure -->
+            <div class="advanced-section">
+              <button
+                id="txAdvancedToggle"
+                class="advanced-toggle"
+                type="button"
+                aria-expanded="false"
+                aria-controls="txAdvancedPanel"
+              >
+                <span data-i18n="advancedSettings">Advanced Settings</span>
+                <svg class="advanced-chevron" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="9 18 15 12 9 6"></polyline>
+                </svg>
+              </button>
+
+              <div id="txAdvancedPanel" class="advanced-panel" hidden>
+                <div class="control-group">
+                  <label class="control-label" for="txFpsSlider">
+                    <span data-i18n="fpsLabel">Frame Rate (FPS)</span>
+                    <strong id="txFpsValue">15 FPS</strong>
+                  </label>
+                  <input
+                    type="range"
+                    id="txFpsSlider"
+                    class="range-slider"
+                    min="1"
+                    max="30"
+                    value="15"
+                  />
+                </div>
+
+                <div class="controls-two-col">
+                  <div class="control-group">
+                    <label class="control-label" for="txChunkSelect" data-i18n="chunkLabel">Data per QR Frame</label>
+                    <select id="txChunkSelect" class="select-input">
+                      <option value="500" data-i18n="chunkOpt500">500 B / frame (Easy scan)</option>
+                      <option value="650" selected data-i18n="chunkOpt650">650 B / frame (Balanced)</option>
+                      <option value="800" data-i18n="chunkOpt800">800 B / frame (Fast)</option>
+                      <option value="900" data-i18n="chunkOpt900">900 B / frame (Max density)</option>
+                    </select>
+                  </div>
+
+                  <div class="control-group">
+                    <label class="control-label" for="txEccSelect" data-i18n="eccLabel">Error Tolerance</label>
+                    <select id="txEccSelect" class="select-input">
+                      <option value="L" selected data-i18n="eccOptL">Low (~7% · Fastest)</option>
+                      <option value="M" data-i18n="eccOptM">Medium (~15% · Balanced)</option>
+                      <option value="Q" data-i18n="eccOptQ">High (~25% · Resilient)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label class="checkbox-row" for="txStopAt100Toggle">
+                  <input type="checkbox" id="txStopAt100Toggle" checked />
+                  <span data-i18n="stopAt100Label">Stop automatically at 100% progress</span>
+                </label>
+
+                <p id="txSettingsLockedHint" class="settings-locked-hint" hidden data-i18n="settingsLockedHint">
+                  Settings are locked while transferring. Click Stop to make changes.
+                </p>
+              </div>
+            </div>
           </div>
 
-          <div id="txMetaCard" class="meta-card">
-            <div class="meta-row">
-              <span class="meta-label">Filename</span>
-              <span id="txMetaFilename" class="meta-val">—</span>
+          <!-- Progressive Playback Controls -->
+          <div class="tx-actions-bottom">
+            <button id="txBtnStartPause" class="btn-primary" type="button" disabled data-i18n="btnStartTransfer">
+              START TRANSFER
+            </button>
+
+            <div id="txSecondaryControls" class="btn-row two-col" hidden>
+              <button id="txBtnStop" class="btn-secondary btn-danger-outline" type="button" hidden data-i18n="btnStop">
+                STOP
+              </button>
+              <button id="txBtnReset" class="btn-secondary" type="button" hidden data-i18n="btnResetFile">
+                RESET FILE
+              </button>
             </div>
-            <div class="meta-row">
-              <span class="meta-label">MIME Type</span>
-              <span id="txMetaMime" class="meta-val">—</span>
+
+            <div id="txStepControls" class="btn-row two-col compact-step-row" hidden>
+              <button id="txBtnStepPrev" class="btn-secondary btn-compact" type="button" data-i18n="btnStepPrev">
+                STEP -1
+              </button>
+              <button id="txBtnStepNext" class="btn-secondary btn-compact" type="button" data-i18n="btnStepNext">
+                STEP +1
+              </button>
             </div>
-            <div class="meta-row">
-              <span class="meta-label">Original Size</span>
-              <span id="txMetaSize" class="meta-val">—</span>
-            </div>
-            <div class="meta-row">
-              <span class="meta-label">Wire Payload</span>
-              <span id="txMetaCompressed" class="meta-val">—</span>
-            </div>
-            <div class="meta-row">
-              <span class="meta-label">Fountain Blocks</span>
-              <span id="txMetaPackets" class="meta-val">—</span>
-            </div>
-            <div class="meta-row">
-              <span class="meta-label">SHA-256</span>
-              <span id="txMetaSha" class="meta-val">—</span>
-            </div>
+
+            <p id="txStatusText" class="status-line" data-i18n="txStatusIdle">
+              Select a file to begin your offline transfer.
+            </p>
           </div>
-
-          <div class="control-group">
-            <label class="control-label" for="txFpsSlider">
-              <span>Frame Rate (FPS)</span>
-              <strong id="txFpsValue">10 FPS</strong>
-            </label>
-            <input
-              type="range"
-              id="txFpsSlider"
-              class="range-slider"
-              min="1"
-              max="30"
-              value="10"
-            />
-          </div>
-
-          <div class="controls-two-col">
-            <div class="control-group">
-              <label class="control-label" for="txChunkSelect">Payload Density</label>
-              <select id="txChunkSelect" class="select-input">
-                <option value="500">500 B / frame (Easy scan)</option>
-                <option value="650" selected>650 B / frame (Balanced)</option>
-                <option value="800">800 B / frame (Fast)</option>
-                <option value="900">900 B / frame (Max density)</option>
-              </select>
-            </div>
-
-            <div class="control-group">
-              <label class="control-label" for="txEccSelect">QR Error Correction</label>
-              <select id="txEccSelect" class="select-input">
-                <option value="L" selected>Level L (~7% · Fastest)</option>
-                <option value="M">Level M (~15% · Balanced)</option>
-                <option value="Q">Level Q (~25% · Robust)</option>
-              </select>
-            </div>
-          </div>
-
-          <button id="txBtnStartPause" class="btn-primary" disabled>START QR STREAM</button>
-
-          <div class="btn-row">
-            <button id="txBtnStepPrev" class="btn-secondary" disabled>STEP -1</button>
-            <button id="txBtnStepNext" class="btn-secondary" disabled>STEP +1</button>
-            <button id="txBtnReset" class="btn-secondary" disabled>RESET</button>
-          </div>
-
-          <p id="txStatusText" class="status-line">
-            Select or drop any file to initialize the Rust/WASM RaptorQ fountain encoder.
-          </p>
         </div>
 
-        <div class="hud-card">
-          <div class="qr-stage">
-            <canvas id="txQrCanvas" width="420" height="420"></canvas>
+        <div class="hud-card tx-preview-card">
+          <div class="qr-stage-wrap">
+            <div class="qr-stage">
+              <canvas id="txQrCanvas" width="420" height="420"></canvas>
+            </div>
           </div>
 
-          <div class="telemetry-grid">
+          <div class="telemetry-grid tx-telemetry-grid">
             <div class="telemetry-box">
-              <div class="telemetry-label">Current Frame</div>
-              <div id="txStatFrame" class="telemetry-val">—</div>
+              <div class="telemetry-label" data-i18n="statCurrentFrame">Current Frame</div>
+              <div id="txStatFrame" class="telemetry-val" data-i18n="statFrameReady">READY</div>
             </div>
             <div class="telemetry-box">
-              <div class="telemetry-label">Stream Phase</div>
-              <div id="txStatMode" class="telemetry-val">IDLE</div>
+              <div class="telemetry-label" data-i18n="statProgress">Progress</div>
+              <div id="txStatProgress" class="telemetry-val">0%</div>
             </div>
             <div class="telemetry-box">
-              <div class="telemetry-label">Est. Throughput</div>
+              <div class="telemetry-label" data-i18n="statEstimatedTime">Estimated Time</div>
+              <div id="txStatEta" class="telemetry-val">0:00</div>
+            </div>
+            <div class="telemetry-box">
+              <div class="telemetry-label" data-i18n="statTransferSpeed">Transfer Speed</div>
               <div id="txStatRate" class="telemetry-val">0.0 KB/s</div>
-            </div>
-            <div class="telemetry-box">
-              <div class="telemetry-label">QR Matrix / Wire</div>
-              <div id="txStatQrDim" class="telemetry-val">—</div>
             </div>
           </div>
         </div>
@@ -160,9 +290,9 @@
     <section id="panel-rx" class="tab-panel" role="tabpanel">
       <div class="hud-grid">
         <div class="hud-card">
-          <h2 class="card-title">Optical Receiver (RX)</h2>
-          <p class="card-subtitle">
-            Scans animated QR frames in a dedicated Web Worker. Join at any point — dropped frames never require restarting.
+          <h2 class="card-title card-title-cyan" data-i18n="rxTitle">Optical Receiver</h2>
+          <p class="card-subtitle" data-i18n="rxSubtitle">
+            Scan animated QR codes with your camera or uploaded photos. Join at any point — missed frames are recovered automatically.
           </p>
 
           <div class="camera-stage">
@@ -180,91 +310,95 @@
           </div>
 
           <div class="control-group">
-            <label class="control-label" for="rxBackendSelect">QR Decoder Backend</label>
+            <label class="control-label" for="rxBackendSelect" data-i18n="rxDecoderLabel">Scanner Engine</label>
             <select id="rxBackendSelect" class="select-input">
-              <option value="auto" selected>Hybrid: BarcodeDetector → Rust/WASM (rqrr)</option>
-              <option value="wasm">Force Rust/WASM (rqrr)</option>
+              <option value="auto" selected data-i18n="rxDecoderAuto">Automatic (Hardware + Offline Fallback)</option>
+              <option value="wasm" data-i18n="rxDecoderWasm">Offline Software Scanner</option>
             </select>
           </div>
 
-          <button id="rxBtnStartCam" class="btn-primary">START CAMERA SCANNER</button>
-          <button id="rxBtnStopCam" class="btn-primary btn-danger" style="display: none">
+          <button id="rxBtnStartCam" class="btn-primary" type="button" data-i18n="rxBtnStartCam">
+            START CAMERA SCANNER
+          </button>
+          <button id="rxBtnStopCam" class="btn-primary btn-danger" type="button" style="display: none" data-i18n="rxBtnStopCam">
             STOP CAMERA
           </button>
 
           <div class="btn-row two-col">
-            <button id="rxBtnTorch" class="btn-secondary">TORCH</button>
-            <button id="rxBtnReset" class="btn-secondary">RESET SESSION</button>
+            <button id="rxBtnTorch" class="btn-secondary" type="button" data-i18n="rxBtnTorch">TORCH</button>
+            <button id="rxBtnReset" class="btn-secondary" type="button" data-i18n="rxBtnReset">RESET SESSION</button>
           </div>
 
           <label class="btn-secondary snapshot-label">
-            Decode QR Snapshot Image(s)
+            <span data-i18n="rxBtnSnapshot">Decode QR Photo(s)</span>
             <input type="file" id="rxSnapshotInput" accept="image/*" multiple style="display: none" />
           </label>
 
-          <p id="rxStatusText" class="status-line">
-            Awaiting AirGap QR frames...
+          <p id="rxStatusText" class="status-line" data-i18n="rxStatusWaiting">
+            Ready to scan QR frames...
           </p>
         </div>
 
         <div class="hud-card">
-          <h3 class="card-title">Reconstruction Telemetry</h3>
-          <p class="card-subtitle">Real-time RaptorQ fountain decoding &amp; SHA-256 verification.</p>
+          <h3 class="card-title card-title-cyan" data-i18n="rxTelemetryTitle">Transfer Progress</h3>
+          <p class="card-subtitle" data-i18n="rxTelemetrySubtitle">
+            Live scan progress and automatic file verification.
+          </p>
 
           <div class="backend-bar">
-            <span>Active Decoder:</span>
-            <span id="rxBackendBadge" class="backend-pill" data-backend="wasm">Initializing...</span>
+            <span data-i18n="rxActiveEngine">Scanner:</span>
+            <span id="rxBackendBadge" class="backend-pill" data-backend="wasm" data-i18n="rxEngineInit">Ready</span>
           </div>
 
           <div class="progress-header">
-            <span>Reconstruction Progress</span>
+            <span data-i18n="rxProgressTitle">Transfer Progress</span>
             <strong id="rxProgressLabel">0%</strong>
           </div>
           <div class="progress-track">
             <div id="rxProgressBar" class="progress-fill"></div>
           </div>
 
-          <div class="telemetry-grid">
+          <div class="telemetry-grid rx-telemetry-grid">
             <div class="telemetry-box">
-              <div class="telemetry-label">Scan Rate</div>
+              <div class="telemetry-label" data-i18n="rxStatScanRate">Scan Rate</div>
               <div id="rxStatScanFps" class="telemetry-val">0 FPS</div>
             </div>
             <div class="telemetry-box">
-              <div class="telemetry-label">Unique Packets</div>
+              <div class="telemetry-label" data-i18n="rxStatPartsReceived">Parts Received</div>
               <div id="rxStatUnique" class="telemetry-val">0 / 0</div>
             </div>
             <div class="telemetry-box">
-              <div class="telemetry-label">Duplicates Ignored</div>
+              <div class="telemetry-label" data-i18n="rxStatDuplicates">Duplicates Skipped</div>
               <div id="rxStatDuplicates" class="telemetry-val">0</div>
             </div>
             <div class="telemetry-box">
-              <div class="telemetry-label">Session ID</div>
+              <div class="telemetry-label" data-i18n="rxStatTransferId">Transfer ID</div>
               <div id="rxStatSession" class="telemetry-val">—</div>
             </div>
           </div>
 
           <div id="rxCompletionCard" class="completion-card">
-            <div class="completion-header">SHA-256 VERIFIED — BIT-EXACT RECONSTRUCTION</div>
+            <div class="completion-header" data-i18n="rxCompletionHeader">FILE VERIFIED — READY TO SAVE</div>
             <div class="meta-card" style="display: block; margin-bottom: 12px;">
               <div class="meta-row">
-                <span class="meta-label">Filename</span>
+                <span class="meta-label" data-i18n="metaFilename">Filename</span>
                 <span id="rxCompletionFile" class="meta-val">—</span>
               </div>
               <div class="meta-row">
-                <span class="meta-label">MIME Type</span>
+                <span class="meta-label" data-i18n="metaType">File Type</span>
                 <span id="rxCompletionMime" class="meta-val">—</span>
               </div>
               <div class="meta-row">
-                <span class="meta-label">Exact Size</span>
+                <span class="meta-label" data-i18n="rxCompletionSize">Exact Size</span>
                 <span id="rxCompletionSize" class="meta-val">—</span>
               </div>
               <div class="meta-row">
-                <span class="meta-label">SHA-256</span>
+                <span class="meta-label" data-i18n="metaChecksum">SHA-256 Checksum</span>
                 <span id="rxCompletionSha" class="meta-val">—</span>
               </div>
             </div>
-            <button id="rxBtnDownload" class="btn-primary btn-success">
-              DOWNLOAD RECONSTRUCTED FILE
+            <button id="rxBtnDownload" class="btn-primary btn-success" type="button" data-i18n="rxBtnDownload">
+              SAVE VERIFIED FILE
             </button>
           </div>
         </div>
@@ -272,8 +406,8 @@
     </section>
   </main>
 
-  <footer class="footer-bar">
-    AirGap Protocol · Zero External Network Requests · 100% Client-Side Rust/WASM PWA
+  <footer class="footer-bar" data-i18n="footerText">
+    AirGap Protocol · 100% Offline · Zero External Network Requests
   </footer>
 
   <script type="module" src="/src/main.ts"></script>

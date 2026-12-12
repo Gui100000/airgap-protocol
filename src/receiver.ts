@@ -1,3 +1,4 @@
+import { i18n } from './i18n.ts';
 import { OpticalScanner } from './scanner.ts';
 import type {
   ActiveDecoderBackend,
@@ -45,6 +46,8 @@ export class ReceiverController {
   private reconstructed: ReconstructedFile | null = null;
   private lastDownloadUrl: string | null = null;
   private isCameraActive = false;
+  private lastBackend: ActiveDecoderBackend | null = null;
+  private torchOn = false;
 
   constructor() {
     this.video = document.getElementById('rxVideo') as HTMLVideoElement;
@@ -78,8 +81,8 @@ export class ReceiverController {
         this.updateBackendBadge(backend);
         void this.ingestQrText(text, backend, durationMs);
       },
-      onBackendChange: (backend, nativeSupported) => {
-        this.updateBackendBadge(backend, nativeSupported);
+      onBackendChange: (backend) => {
+        this.updateBackendBadge(backend);
       },
       onScanMetrics: (scanFps, lastDecodeMs) => {
         this.statScanFps.textContent = `${scanFps} FPS (${lastDecodeMs.toFixed(1)} ms)`;
@@ -91,6 +94,10 @@ export class ReceiverController {
 
     this.bindEvents();
     void this.initWasmReceiver();
+
+    i18n.onChange(() => {
+      this.refreshLocalizedText();
+    });
   }
 
   private async initWasmReceiver(): Promise<void> {
@@ -122,7 +129,8 @@ export class ReceiverController {
 
     this.btnTorch.addEventListener('click', () => {
       void this.scanner.toggleTorch().then((on) => {
-        this.btnTorch.textContent = on ? 'TORCH: ON' : 'TORCH';
+        this.torchOn = on;
+        this.btnTorch.textContent = on ? i18n.t('rxBtnTorchOn') : i18n.t('rxBtnTorch');
         this.btnTorch.classList.toggle('active-toggle', on);
       });
     });
@@ -147,25 +155,28 @@ export class ReceiverController {
   async startCamera(deviceId?: string): Promise<void> {
     try {
       await this.initWasmReceiver();
-      this.statusText.textContent = 'Requesting rear camera (720p, continuous autofocus)...';
+      this.statusText.textContent = i18n.t('rxStatusRequestingCam');
       await this.scanner.startCamera(deviceId || this.cameraSelect.value || undefined);
       this.isCameraActive = true;
       this.btnStartCam.style.display = 'none';
       this.btnStopCam.style.display = 'block';
       this.scanline.classList.add('active');
-      this.statusText.textContent = 'Scanning optical QR stream — align QR inside the reticle.';
+      this.statusText.textContent = i18n.t('rxStatusScanning');
       await this.populateCameras();
     } catch (err) {
-      this.statusText.textContent = `Camera error: ${err instanceof Error ? err.message : String(err)}`;
+      this.statusText.textContent = i18n.t('rxStatusCameraErr', {
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
   stopCamera(): void {
     this.scanner.stopCamera();
     this.isCameraActive = false;
+    this.torchOn = false;
     this.btnStartCam.style.display = 'block';
     this.btnStopCam.style.display = 'none';
-    this.btnTorch.textContent = 'TORCH';
+    this.btnTorch.textContent = i18n.t('rxBtnTorch');
     this.btnTorch.classList.remove('active-toggle');
     this.scanline.classList.remove('active');
     this.statScanFps.textContent = '0 FPS';
@@ -189,12 +200,13 @@ export class ReceiverController {
     this.cameraSelect.style.display = 'block';
   }
 
-  private updateBackendBadge(backend: ActiveDecoderBackend, nativeSupported?: boolean): void {
-    const suffix =
-      nativeSupported === false && backend === 'Rust/WASM (rqrr)' ? ' (Fallback)' : '';
-    this.backendBadge.textContent = `${backend}${suffix}`;
-    this.backendBadge.dataset.backend =
-      backend === 'BarcodeDetector' ? 'native' : 'wasm';
+  private updateBackendBadge(backend: ActiveDecoderBackend): void {
+    this.lastBackend = backend;
+    const isNative = backend === 'BarcodeDetector';
+    this.backendBadge.textContent = isNative
+      ? i18n.t('rxEngineNative')
+      : i18n.t('rxEngineOffline');
+    this.backendBadge.dataset.backend = isNative ? 'native' : 'wasm';
   }
 
   private async processSnapshotFiles(files: File[]): Promise<void> {
@@ -208,14 +220,10 @@ export class ReceiverController {
       }
     }
     if (decodedCount === 0) {
-      this.statusText.textContent = 'No valid AirGap QR code detected in uploaded image(s).';
+      this.statusText.textContent = i18n.t('rxStatusNoQrInPhoto');
     }
   }
 
-  /**
-   * Decodes a canvas element via the Receiver's dedicated Web Worker and feeds it
-   * into the RaptorQ WASM receiver. Useful for loopback self-tests and verification.
-   */
   async decodeAndIngestCanvas(canvas: HTMLCanvasElement): Promise<IngestStatus | null> {
     await this.initWasmReceiver();
     const res = await this.scanner.decodeCanvas(canvas);
@@ -226,7 +234,7 @@ export class ReceiverController {
 
   async ingestQrText(
     text: string,
-    backend: ActiveDecoderBackend,
+    _backend: ActiveDecoderBackend,
     durationMs = 0,
   ): Promise<IngestStatus | null> {
     await this.initWasmReceiver();
@@ -250,8 +258,9 @@ export class ReceiverController {
       if (status.complete && !this.reconstructed) {
         this.finalizeReconstruction();
       } else if (status.accepted) {
-        const kind = status.isRepair ? 'repair' : 'source';
-        this.statusText.textContent = `Receiving ${kind} packets via ${backend} (${durationMs.toFixed(1)} ms)...`;
+        this.statusText.textContent = i18n.t('rxStatusReceiving', {
+          ms: durationMs.toFixed(1),
+        });
       }
 
       return status;
@@ -274,10 +283,11 @@ export class ReceiverController {
       this.completionMime.textContent = file.mimeType;
       this.completionSize.textContent = `${formatBytes(file.originalSize)} (${file.originalSize.toLocaleString()} B)`;
       this.completionSha.textContent = file.sha256;
-      this.statusText.textContent =
-        'File reconstructed bit-for-bit and SHA-256 integrity verified!';
+      this.statusText.textContent = i18n.t('rxStatusComplete');
     } catch (err) {
-      this.statusText.textContent = `Reconstruction failed: ${err instanceof Error ? err.message : String(err)}`;
+      this.statusText.textContent = i18n.t('rxStatusFailed', {
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
@@ -325,7 +335,21 @@ export class ReceiverController {
     this.statUnique.textContent = '0 / 0';
     this.statDuplicates.textContent = '0';
     this.statSession.textContent = '—';
-    this.statusText.textContent = 'Session cleared. Awaiting AirGap QR frames...';
+    this.statusText.textContent = i18n.t('rxStatusCleared');
+  }
+
+  private refreshLocalizedText(): void {
+    if (this.lastBackend) {
+      this.updateBackendBadge(this.lastBackend);
+    }
+    this.btnTorch.textContent = this.torchOn ? i18n.t('rxBtnTorchOn') : i18n.t('rxBtnTorch');
+    if (this.reconstructed) {
+      this.statusText.textContent = i18n.t('rxStatusComplete');
+    } else if (this.isCameraActive) {
+      this.statusText.textContent = i18n.t('rxStatusScanning');
+    } else {
+      this.statusText.textContent = i18n.t('rxStatusWaiting');
+    }
   }
 
   getReconstructedFile(): ReconstructedFile | null {
