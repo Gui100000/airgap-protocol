@@ -11,7 +11,7 @@
     "preview": "vite preview --host 0.0.0.0 --port 4173",
     "typecheck": "tsc --noEmit",
     "test:rust": "cargo test --manifest-path wasm/Cargo.toml",
-    "test:legacy": "node tests/test-fountain.js && node tests/test-qr.js && node tests/test-settings-theme.js",
+    "test:legacy": "node tests/test-fountain.js && node tests/test-qr.js && node tests/test-rx-telemetry.js && node tests/test-settings-theme.js",
     "test": "npm run test:rust && npm run test:legacy"
   },
   "devDependencies": {

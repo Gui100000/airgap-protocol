@@ -32,6 +32,14 @@ class AirgapApp {
     this.rxCompletedName = '';
     this.rxDroppedCount = 0;
     this.rxBlockMap = null;
+    this.rxLastMarkedCount = 0;
+    this.rxLastDrawnCount = 0;
+    this.rxPendingProgress = null;
+    this.rxRafId = null;
+    this.rxCanvasWidth = 0;
+    this.rxCanvasHeight = 0;
+    this.rxCanvasDirty = true;
+    this.rxResizeObserver = null;
 
     // Wake Lock
     this.wakeLock = null;
@@ -195,7 +203,9 @@ class AirgapApp {
         langBtn.textContent = next.toUpperCase();
         this._updateTxUIState();
         this._updateRxUIState();
-        this._renderConstellation();
+        this.rxLastDrawnCount = 0;
+        this.rxCanvasDirty = true;
+        this._renderConstellation(true);
         if (this.txState === 'IDLE' && !this.txMeta) {
           this._renderTestPattern();
         }
@@ -221,6 +231,9 @@ class AirgapApp {
 
         if (targetTab !== 'rx' && this.scanner && this.scanner.isScanning) {
           this._stopReceiverCamera();
+        }
+        if (targetTab === 'rx' && !this.rxResizeObserver) {
+          this._onConstellationResize();
         }
       });
     });
@@ -760,6 +773,8 @@ class AirgapApp {
       this._onOpticalPacketDetected(packetBuffer);
     });
 
+    this._initConstellationResizeObserver();
+
     btnStartCam.addEventListener('click', async () => {
       this._vibrate(15);
       try {
@@ -879,24 +894,108 @@ class AirgapApp {
     }, [rawUint8Array.buffer]);
   }
 
+  _initConstellationResizeObserver() {
+    const constellationCanvas = document.getElementById('rxConstellationCanvas');
+    if (!constellationCanvas) return;
+
+    if (typeof ResizeObserver !== 'undefined') {
+      if (this.rxResizeObserver) {
+        this.rxResizeObserver.disconnect();
+      }
+      this.rxResizeObserver = new ResizeObserver((entries) => {
+        const entry = entries && entries[0];
+        const rect = entry && entry.contentRect;
+        const width = rect ? Math.round(rect.width) : constellationCanvas.clientWidth;
+        const height = rect ? Math.round(rect.height) : constellationCanvas.clientHeight;
+        this._onConstellationResize(width, height);
+      });
+      this.rxResizeObserver.observe(constellationCanvas);
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', () => {
+        this._onConstellationResize();
+      });
+    }
+  }
+
+  _onConstellationResize(nextWidth, nextHeight) {
+    const canvas = document.getElementById('rxConstellationCanvas');
+    if (!canvas) return;
+
+    const width = typeof nextWidth === 'number' ? nextWidth : canvas.clientWidth;
+    const height = typeof nextHeight === 'number' ? nextHeight : canvas.clientHeight;
+    if (width <= 0 || height <= 0) return;
+
+    if (width !== this.rxCanvasWidth || height !== this.rxCanvasHeight) {
+      this.rxCanvasWidth = width;
+      this.rxCanvasHeight = height;
+      this.rxLastDrawnCount = 0;
+      this.rxCanvasDirty = true;
+      if (this.rxBlockMap) {
+        this._renderConstellation(true);
+      }
+    }
+  }
+
+  _cancelPendingRxTelemetry() {
+    if (this.rxRafId !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.rxRafId);
+      } else {
+        clearTimeout(this.rxRafId);
+      }
+      this.rxRafId = null;
+    }
+    this.rxPendingProgress = null;
+  }
+
+  _scheduleRxTelemetryUpdate(progress) {
+    this.rxPendingProgress = progress;
+    if (this.rxRafId !== null) return;
+
+    const schedule = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame
+      : (cb) => setTimeout(cb, 0);
+
+    this.rxRafId = schedule(() => {
+      this.rxRafId = null;
+      const pending = this.rxPendingProgress;
+      this.rxPendingProgress = null;
+      if (pending) {
+        this._updateRxTelemetry(pending);
+      }
+    });
+  }
+
   _handleRxWorkerMessage(msg) {
     const { type, payload } = msg;
 
     switch (type) {
       case 'MANIFEST_ACQUIRED':
+        this._cancelPendingRxTelemetry();
         this.rxMeta = payload;
         this.rxBlockMap = new Uint8Array(payload.totalBlocksK);
+        this.rxLastMarkedCount = 0;
+        this.rxLastDrawnCount = 0;
+        this.rxCanvasDirty = true;
         Logger.success('RX', `Manifest received: ${payload.fileName} (${AirgapUtilities.formatBytes(payload.fileSize)}, K=${payload.totalBlocksK})`);
-        this._renderConstellation();
+        this._renderConstellation(true);
         break;
 
       case 'DECODER_PROGRESS':
-        this._updateRxTelemetry(payload);
+        this._scheduleRxTelemetryUpdate(payload);
         break;
 
-      case 'DECODING_COMPLETE':
+      case 'DECODING_COMPLETE': {
+        const pending = this.rxPendingProgress;
+        this._cancelPendingRxTelemetry();
+        if (pending) {
+          this._updateRxTelemetry(pending);
+        }
         this._onDecodingComplete(payload);
         break;
+      }
 
       case 'PACKET_CORRUPTED':
         this.rxDroppedCount++;
@@ -912,13 +1011,25 @@ class AirgapApp {
 
   _updateRxTelemetry(progress) {
     const { resolvedCount, totalBlocksK, rank } = progress;
-    
+
     if (!this.rxBlockMap || this.rxBlockMap.length !== totalBlocksK) {
       this.rxBlockMap = new Uint8Array(totalBlocksK);
+      this.rxLastMarkedCount = 0;
+      this.rxLastDrawnCount = 0;
+      this.rxCanvasDirty = true;
+    } else if (resolvedCount < this.rxLastMarkedCount) {
+      this.rxBlockMap.fill(0);
+      this.rxLastMarkedCount = 0;
+      this.rxLastDrawnCount = 0;
+      this.rxCanvasDirty = true;
     }
 
-    for (let i = 0; i < resolvedCount; i++) {
-      if (!this.rxBlockMap[i]) this.rxBlockMap[i] = 1;
+    const clampedResolved = Math.min(resolvedCount, totalBlocksK);
+    for (let i = this.rxLastMarkedCount; i < clampedResolved; i++) {
+      this.rxBlockMap[i] = 1;
+    }
+    if (clampedResolved > this.rxLastMarkedCount) {
+      this.rxLastMarkedCount = clampedResolved;
     }
 
     const missing = totalBlocksK - resolvedCount;
@@ -954,14 +1065,27 @@ class AirgapApp {
     this._renderConstellation();
   }
 
-  _renderConstellation() {
+  _renderConstellation(forceFullRedraw = false) {
     const canvas = document.getElementById('rxConstellationCanvas');
     if (!canvas || !this.rxBlockMap) return;
 
+    if (this.rxCanvasWidth <= 0 || this.rxCanvasHeight <= 0) {
+      this.rxCanvasWidth = canvas.clientWidth;
+      this.rxCanvasHeight = canvas.clientHeight;
+    }
+
+    const width = this.rxCanvasWidth;
+    const height = this.rxCanvasHeight;
+    if (width <= 0 || height <= 0) return;
+
     const ctx = canvas.getContext('2d');
-    const width = canvas.width = canvas.clientWidth;
-    const height = canvas.height = canvas.clientHeight;
-    ctx.clearRect(0, 0, width, height);
+    let fullRedraw = forceFullRedraw || this.rxCanvasDirty;
+
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+      fullRedraw = true;
+    }
 
     const K = this.rxBlockMap.length;
     if (K === 0) return;
@@ -970,28 +1094,57 @@ class AirgapApp {
     const rows = Math.ceil(K / cols);
     const cellW = width / cols;
     const cellH = height / rows;
+    const drawW = Math.max(1, cellW - 2);
+    const drawH = Math.max(1, cellH - 2);
 
     const computedAccent = (typeof getComputedStyle === 'function' && document.body)
       ? getComputedStyle(document.body).getPropertyValue('--neon-cyan').trim()
       : '';
     const fountainColor = computedAccent || '#00f0ff';
 
-    for (let i = 0; i < K; i++) {
-      const col = i % cols;
-      const row = Math.floor(i / cols);
-      const x = col * cellW;
-      const y = row * cellH;
+    if (fullRedraw) {
+      ctx.clearRect(0, 0, width, height);
+      for (let i = 0; i < K; i++) {
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        const x = col * cellW;
+        const y = row * cellH;
 
-      const state = this.rxBlockMap[i];
-      if (state === 1) {
-        ctx.fillStyle = '#39ff14';
-      } else if (state === 2) {
-        ctx.fillStyle = fountainColor;
-      } else {
-        ctx.fillStyle = '#1c2128';
+        const state = this.rxBlockMap[i];
+        if (state === 1) {
+          ctx.fillStyle = '#39ff14';
+        } else if (state === 2) {
+          ctx.fillStyle = fountainColor;
+        } else {
+          ctx.fillStyle = '#1c2128';
+        }
+
+        ctx.fillRect(x + 1, y + 1, drawW, drawH);
       }
+      this.rxCanvasDirty = false;
+      this.rxLastDrawnCount = Math.min(this.rxLastMarkedCount, K);
+    } else {
+      const targetCount = Math.min(this.rxLastMarkedCount, K);
+      if (targetCount > this.rxLastDrawnCount) {
+        for (let i = this.rxLastDrawnCount; i < targetCount; i++) {
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          const x = col * cellW;
+          const y = row * cellH;
 
-      ctx.fillRect(x + 1, y + 1, Math.max(1, cellW - 2), Math.max(1, cellH - 2));
+          const state = this.rxBlockMap[i];
+          if (state === 1) {
+            ctx.fillStyle = '#39ff14';
+          } else if (state === 2) {
+            ctx.fillStyle = fountainColor;
+          } else {
+            ctx.fillStyle = '#1c2128';
+          }
+
+          ctx.fillRect(x + 1, y + 1, drawW, drawH);
+        }
+        this.rxLastDrawnCount = targetCount;
+      }
     }
   }
 
@@ -1433,7 +1586,7 @@ class AirgapApp {
         }
         this._savePreference(this.storageKeys.theme, nextTheme);
         if (this.rxBlockMap) {
-          this._renderConstellation();
+          this._renderConstellation(true);
         }
       });
     }

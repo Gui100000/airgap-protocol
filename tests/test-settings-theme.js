@@ -255,7 +255,7 @@ function testConstellationCanvasAccentColor() {
       }
     });
     app.theme = theme;
-    app._renderConstellation();
+    app._renderConstellation(true);
     assert.strictEqual(
       recordedFills[2],
       expectedHex,
