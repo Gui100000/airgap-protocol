@@ -23,7 +23,7 @@ class AirgapLogger {
   _addEntry(level, tag, message, data = null) {
     const now = Date.now();
     const entry = {
-      id: now + '-' + Math.random().toString(36).substr(2, 6),
+      id: now + '-' + Math.random().toString(36).slice(2, 8),
       timestampMs: now,
       sessionTime: this._formatSessionTime(now),
       level: level.toUpperCase(),
