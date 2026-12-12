@@ -19,13 +19,15 @@ class AirgapApp {
     this.txChunkSize = 380;
     this.txEcc = 'M';
     this.txCompress = true;
-    this.txStopAt100 = true;
+    this.txStopAt100 = false;
+    this.txLastDataBlockCount = 0;
     this.txStartTime = 0;
     this.txBytesStreamed = 0;
 
     // Receiver State
-    this.rxState = 'STANDBY'; // STANDBY, SCANNING, RECEIVING, COMPLETED
+    this.rxState = 'STANDBY'; // STANDBY, SCANNING, RECEIVING, AWAITING_MANIFEST, COMPLETED
     this.rxMeta = null;
+    this.rxFileId = null;
     this.rxStartTime = 0;
     this.rxPacketsHistory = [];
     this.rxCompletedBlob = null;
@@ -328,9 +330,12 @@ class AirgapApp {
       if (this.txFiles.length > 0) this._reencodeTxFiles();
     });
 
-    stopAt100Toggle.addEventListener('change', (e) => {
-      this.txStopAt100 = e.target.checked;
-    });
+    if (stopAt100Toggle) {
+      stopAt100Toggle.checked = this.txStopAt100;
+      stopAt100Toggle.addEventListener('change', (e) => {
+        this.txStopAt100 = e.target.checked;
+      });
+    }
 
     // Buttons
     btnStart.addEventListener('click', () => { this._vibrate(15); this._startTxStreaming(); });
@@ -453,6 +458,7 @@ class AirgapApp {
       case 'ENCODER_READY':
         this.txMeta = payload;
         this.txPacketIndex = 0;
+        this.txLastDataBlockCount = 0;
         this.txState = 'IDLE';
         this._displayTxMetadata(payload);
         this._updateTxUIState();
@@ -539,15 +545,50 @@ class AirgapApp {
     Logger.info('TX', `Optical broadcast started at ${this.txFps} FPS.`);
   }
 
+  static getManifestInterval(totalBlocksK) {
+    return Math.max(8, Math.min(20, totalBlocksK || 1));
+  }
+
+  static getTxFrameSchedule(frameIndex, totalBlocksK) {
+    const K = Math.max(1, totalBlocksK || 1);
+    const interval = AirgapApp.getManifestInterval(K);
+    const cycleLen = interval + 1;
+    const safeFrame = Math.max(0, frameIndex);
+    const completedCycles = Math.floor(safeFrame / cycleLen);
+    const offsetInCycle = safeFrame % cycleLen;
+    const dataBlocksEmittedBefore = completedCycles * interval + Math.max(0, offsetInCycle - 1);
+
+    if (offsetInCycle === 0) {
+      return {
+        includeManifest: true,
+        packetIndex: 0xFFFFFFFF,
+        dataBlockIndex: dataBlocksEmittedBefore,
+        dataBlocksEmittedBefore,
+        manifestInterval: interval
+      };
+    }
+
+    return {
+      includeManifest: false,
+      packetIndex: dataBlocksEmittedBefore,
+      dataBlockIndex: dataBlocksEmittedBefore,
+      dataBlocksEmittedBefore,
+      manifestInterval: interval
+    };
+  }
+
   _restartTxTimer() {
     if (this.txTimer) clearInterval(this.txTimer);
     const intervalMs = Math.max(16, Math.floor(1000 / this.txFps));
     this.txTimer = setInterval(() => {
-      if (this.txStopAt100 && this.txMeta && this.txPacketIndex >= this.txMeta.totalBlocksK) {
-        this._pauseTxStreaming();
-        const statusText = document.getElementById('txStatusText');
-        if (statusText) statusText.textContent = i18n.t('txStatusComplete100');
-        return;
+      if (this.txStopAt100 && this.txMeta) {
+        const schedule = AirgapApp.getTxFrameSchedule(this.txPacketIndex, this.txMeta.totalBlocksK);
+        if (schedule.dataBlocksEmittedBefore >= this.txMeta.totalBlocksK) {
+          this._pauseTxStreaming();
+          const statusText = document.getElementById('txStatusText');
+          if (statusText) statusText.textContent = i18n.t('txStatusComplete100');
+          return;
+        }
       }
       this._requestNextTxPacket();
       this.txPacketIndex++;
@@ -572,6 +613,7 @@ class AirgapApp {
       this.txTimer = null;
     }
     this.txPacketIndex = 0;
+    this.txLastDataBlockCount = 0;
     this._releaseWakeLock();
     this._updateTxUIState();
     Logger.info('TX', 'Transmission stopped.');
@@ -595,6 +637,7 @@ class AirgapApp {
     this.txMeta = null;
     this.txState = 'IDLE';
     this.txPacketIndex = 0;
+    this.txLastDataBlockCount = 0;
     this.txBytesStreamed = 0;
 
     document.getElementById('txFileMetaCard').style.display = 'none';
@@ -617,9 +660,10 @@ class AirgapApp {
 
   _requestNextTxPacket() {
     if (!this.txWorker || !this.txMeta) return;
-    
-    // Frame 0 is the Manifest descriptor frame
-    if (this.txPacketIndex === 0) {
+
+    const schedule = AirgapApp.getTxFrameSchedule(this.txPacketIndex, this.txMeta.totalBlocksK);
+    if (schedule.includeManifest) {
+      this.txLastDataBlockCount = schedule.dataBlocksEmittedBefore;
       this.txWorker.postMessage({
         type: 'GET_PACKET',
         payload: {
@@ -628,12 +672,10 @@ class AirgapApp {
         }
       });
     } else {
-      // Frame 1..K are Systematic data blocks 0..K-1; Frame >K are Fountain repair droplets
-      const dataBlockIndex = this.txPacketIndex - 1;
       this.txWorker.postMessage({
         type: 'GET_PACKET',
         payload: {
-          packetIndex: dataBlockIndex,
+          packetIndex: schedule.dataBlockIndex,
           includeManifest: false
         }
       });
@@ -661,23 +703,27 @@ class AirgapApp {
       const isManifest = (packetPayload.flags & FLAGS.MANIFEST) !== 0 || packetPayload.packetIndex === 0xFFFFFFFF;
       const K = this.txMeta.totalBlocksK;
 
+      if (!isManifest) {
+        this.txLastDataBlockCount = packetPayload.packetIndex + 1;
+      }
+
+      const dataCount = this.txLastDataBlockCount;
       if (isManifest) {
         pktEl.textContent = 'MANIFEST';
-        progEl.textContent = `0% (0/${K})`;
+      } else if (dataCount <= K) {
+        pktEl.textContent = `#${dataCount}`;
+      } else {
+        pktEl.textContent = `FOUNTAIN`;
+      }
+
+      if (dataCount <= K) {
+        const pct = Math.min(100, Math.round((dataCount / K) * 100));
+        progEl.textContent = `${pct}% (${dataCount}/${K})`;
         fountainEl.textContent = '0';
       } else {
-        const frameNum = packetPayload.packetIndex + 1;
-        if (frameNum <= K) {
-          pktEl.textContent = `#${frameNum}`;
-          const pct = Math.min(100, Math.round((frameNum / K) * 100));
-          progEl.textContent = `${pct}% (${frameNum}/${K})`;
-          fountainEl.textContent = '0';
-        } else {
-          pktEl.textContent = `FOUNTAIN`;
-          progEl.textContent = '100% (Completed)';
-          const repairCount = frameNum - K;
-          fountainEl.textContent = `+${repairCount}`;
-        }
+        progEl.textContent = '100% (Completed)';
+        const repairCount = dataCount - K;
+        fountainEl.textContent = `+${repairCount}`;
       }
 
       const elapsedSec = Math.max(0.1, (Date.now() - this.txStartTime) / 1000);
@@ -873,15 +919,31 @@ class AirgapApp {
     const { type, payload } = msg;
 
     switch (type) {
-      case 'MANIFEST_ACQUIRED':
+      case 'MANIFEST_ACQUIRED': {
+        const isNewFile =
+          this.rxFileId !== null &&
+          payload.fileId !== undefined &&
+          this.rxFileId !== payload.fileId;
         this.rxMeta = payload;
-        this.rxBlockMap = new Uint8Array(payload.totalBlocksK);
+        if (payload.fileId !== undefined) {
+          this.rxFileId = payload.fileId;
+        }
+        if (!this.rxBlockMap || this.rxBlockMap.length !== payload.totalBlocksK || isNewFile) {
+          this.rxBlockMap = new Uint8Array(payload.totalBlocksK);
+        }
         Logger.success('RX', `Manifest received: ${payload.fileName} (${AirgapUtilities.formatBytes(payload.fileSize)}, K=${payload.totalBlocksK})`);
         this._renderConstellation();
         break;
+      }
 
       case 'DECODER_PROGRESS':
         this._updateRxTelemetry(payload);
+        break;
+
+      case 'DECODER_AWAITING_MANIFEST':
+        this.rxState = 'AWAITING_MANIFEST';
+        this._updateRxUIState();
+        Logger.warn('RX', `All ${payload.totalBlocksK} data blocks solved. Awaiting interleaved manifest frame for SHA-256 verification...`);
         break;
 
       case 'DECODING_COMPLETE':
@@ -902,8 +964,15 @@ class AirgapApp {
 
   _updateRxTelemetry(progress) {
     const { resolvedCount, totalBlocksK, rank } = progress;
+    const isNewFile =
+      this.rxFileId !== null &&
+      progress.fileId !== undefined &&
+      this.rxFileId !== progress.fileId;
+    if (progress.fileId !== undefined) {
+      this.rxFileId = progress.fileId;
+    }
     
-    if (!this.rxBlockMap || this.rxBlockMap.length !== totalBlocksK) {
+    if (!this.rxBlockMap || this.rxBlockMap.length !== totalBlocksK || isNewFile) {
       this.rxBlockMap = new Uint8Array(totalBlocksK);
     }
 
@@ -1002,6 +1071,8 @@ class AirgapApp {
 
   _updateRxUIState() {
     const statusText = document.getElementById('rxStatusText');
+    if (!statusText) return;
+    statusText.style.color = '';
     switch (this.rxState) {
       case 'STANDBY':
       case 'SCANNING':
@@ -1009,6 +1080,10 @@ class AirgapApp {
         break;
       case 'RECEIVING':
         statusText.textContent = i18n.t('rxStatusReceiving');
+        break;
+      case 'AWAITING_MANIFEST':
+        statusText.textContent = i18n.t('rxStatusAwaitingManifest');
+        statusText.style.color = 'var(--neon-amber, #ffb703)';
         break;
       case 'COMPLETED':
         statusText.textContent = i18n.t('rxStatusComplete');
@@ -1427,7 +1502,11 @@ class AirgapApp {
   }
 }
 
-window.addEventListener('DOMContentLoaded', () => {
-  window.app = new AirgapApp();
-  window.app.init();
-});
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { AirgapApp };
+} else if (typeof window !== 'undefined') {
+  window.addEventListener('DOMContentLoaded', () => {
+    window.app = new AirgapApp();
+    window.app.init();
+  });
+}
