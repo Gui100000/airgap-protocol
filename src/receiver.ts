@@ -1,3 +1,4 @@
+import { syncToggleButton } from './a11y-widgets.ts';
 import { OpticalScanner } from './scanner.ts';
 import type {
   ActiveDecoderBackend,
@@ -123,7 +124,7 @@ export class ReceiverController {
     this.btnTorch.addEventListener('click', () => {
       void this.scanner.toggleTorch().then((on) => {
         this.btnTorch.textContent = on ? 'TORCH: ON' : 'TORCH';
-        this.btnTorch.classList.toggle('active-toggle', on);
+        syncToggleButton(this.btnTorch, on, 'active-toggle');
       });
     });
 
@@ -166,7 +167,7 @@ export class ReceiverController {
     this.btnStartCam.style.display = 'block';
     this.btnStopCam.style.display = 'none';
     this.btnTorch.textContent = 'TORCH';
-    this.btnTorch.classList.remove('active-toggle');
+    syncToggleButton(this.btnTorch, false, 'active-toggle');
     this.scanline.classList.remove('active');
     this.statScanFps.textContent = '0 FPS';
   }

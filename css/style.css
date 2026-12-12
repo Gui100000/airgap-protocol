@@ -275,9 +275,21 @@ body::before {
   display: none;
 }
 
+.tab-panel[hidden] {
+  display: none;
+}
+
 .tab-panel.active {
   display: block;
   animation: slideFadeIn 0.35s var(--ease-spring);
+}
+
+.tab-btn:focus-visible,
+.tab-panel:focus-visible,
+.btn-primary:focus-visible,
+.btn-secondary:focus-visible {
+  outline: 2px solid var(--neon-cyan);
+  outline-offset: 2px;
 }
 
 @keyframes slideFadeIn {
@@ -669,6 +681,13 @@ body::before {
 .btn-secondary:disabled {
   opacity: 0.35;
   cursor: not-allowed;
+}
+
+.btn-secondary[aria-pressed="true"] {
+  border-color: var(--neon-cyan);
+  color: var(--neon-cyan);
+  background: rgba(0, 240, 255, 0.12);
+  box-shadow: var(--glow-cyan);
 }
 
 .btn-danger {

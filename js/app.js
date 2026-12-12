@@ -195,25 +195,17 @@ class AirgapApp {
   }
 
   _bindNavigation() {
-    const tabBtns = document.querySelectorAll('.tab-btn');
-    tabBtns.forEach(btn => {
-      btn.addEventListener('click', () => {
-        this._vibrate(10);
-        const targetTab = btn.getAttribute('data-tab');
-        tabBtns.forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-
-        document.querySelectorAll('.tab-panel').forEach(panel => {
-          panel.classList.remove('active');
-        });
-        const targetPanel = document.getElementById(`panel-${targetTab}`);
-        if (targetPanel) targetPanel.classList.add('active');
-
-        if (targetTab !== 'rx' && this.scanner && this.scanner.isScanning) {
-          this._stopReceiverCamera();
+    const tablist = document.querySelector('.tab-bar [role="tablist"]') || document.querySelector('.tab-bar');
+    if (typeof AriaTablist === 'function' && tablist) {
+      this.tablist = new AriaTablist(tablist, {
+        onChange: (targetTab) => {
+          this._vibrate(10);
+          if (targetTab !== 'rx' && this.scanner && this.scanner.isScanning) {
+            this._stopReceiverCamera();
+          }
         }
       });
-    });
+    }
   }
 
   _bindClipboardPaste() {
@@ -776,7 +768,7 @@ class AirgapApp {
     btnTorch.addEventListener('click', async () => {
       this._vibrate(10);
       const active = await this.scanner.toggleTorch();
-      btnTorch.classList.toggle('active', active);
+      syncToggleButton(btnTorch, active);
       if (!active && !this.scanner.currentTrack?.getCapabilities?.()?.torch) {
         Logger.warn('RX', 'Torch/Flash not supported on this camera device.');
         alert(i18n.t('torchNotAvailable'));
@@ -786,7 +778,7 @@ class AirgapApp {
     btnInvert.addEventListener('click', () => {
       this._vibrate(10);
       this.scanner.setInvertScanning(!this.scanner.isInverted);
-      btnInvert.classList.toggle('active', this.scanner.isInverted);
+      syncToggleButton(btnInvert, this.scanner.isInverted);
     });
 
     camSelect.addEventListener('change', () => {
@@ -846,6 +838,10 @@ class AirgapApp {
     this._updateRxUIState();
     document.getElementById('btnStartCam').style.display = 'inline-block';
     document.getElementById('btnStopCam').style.display = 'none';
+    const btnTorch = document.getElementById('btnTorchToggle');
+    if (btnTorch && typeof syncToggleButton === 'function') {
+      syncToggleButton(btnTorch, false);
+    }
     Logger.info('RX', 'Optical scanner stopped.');
   }
 

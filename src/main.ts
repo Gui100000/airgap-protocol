@@ -1,4 +1,5 @@
 import { registerSW } from 'virtual:pwa-register';
+import { AriaTablist } from './a11y-widgets.ts';
 import { ReceiverController } from './receiver.ts';
 import './styles.css';
 import { TransmitterController } from './transmitter.ts';
@@ -50,28 +51,12 @@ function setupOfflineBadge(): void {
 }
 
 function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
-  const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab-btn'));
-  const panels = Array.from(document.querySelectorAll<HTMLElement>('.tab-panel'));
-
-  const activate = (tab: string) => {
-    if (tab !== 'tx') tx.pause();
-    if (tab !== 'rx') rx.stopCamera();
-
-    buttons.forEach((btn) => {
-      const isActive = btn.dataset.tab === tab;
-      btn.classList.toggle('active', isActive);
-      btn.setAttribute('aria-selected', String(isActive));
-    });
-    panels.forEach((panel) => {
-      panel.classList.toggle('active', panel.id === `panel-${tab}`);
-    });
-  };
-
-  buttons.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const tab = btn.dataset.tab;
-      if (tab) activate(tab);
-    });
+  const tablist = document.querySelector<HTMLElement>('.tab-bar [role="tablist"]');
+  new AriaTablist(tablist, {
+    onChange: (tab) => {
+      if (tab !== 'tx') tx.pause();
+      if (tab !== 'rx') rx.stopCamera();
+    },
   });
 }
 

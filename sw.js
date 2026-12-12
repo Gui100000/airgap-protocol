@@ -3,7 +3,7 @@
  * 100% Offline PWA with Instant Auto-Update on Reconnect
  */
 
-const CACHE_NAME = 'airgap-cache-v2.4.0';
+const CACHE_NAME = 'airgap-cache-v2.4.1';
 
 const ASSETS_TO_CACHE = [
   './',
@@ -23,6 +23,7 @@ const ASSETS_TO_CACHE = [
   './js/utilities.js',
   './js/worker-encoder.js',
   './js/worker-decoder.js',
+  './js/a11y-widgets.js',
   './js/app.js'
 ];
 

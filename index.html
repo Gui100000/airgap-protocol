@@ -21,28 +21,48 @@
     <div class="brand">
       <img src="./assets/logo.jpg" alt="AirGap Protocol Logo" class="brand-logo" />
       <div>
-        <div class="brand-title">AirGap Protocol</div>
+        <h1 class="brand-title">AirGap Protocol</h1>
         <div class="brand-sub">Rust/WASM RaptorQ · LZ4 · SHA-256</div>
       </div>
     </div>
     <span id="pwaOfflineBadge" class="offline-badge" data-state="loading">CACHING ASSETS...</span>
   </header>
 
-  <nav class="tab-bar" role="tablist" aria-label="Transfer Mode">
-    <button class="tab-btn active" role="tab" aria-selected="true" data-tab="tx">
-      Transmitter (TX)
-    </button>
-    <button class="tab-btn" role="tab" aria-selected="false" data-tab="rx">
-      Receiver (RX)
-    </button>
+  <nav class="tab-bar" aria-label="Transfer Mode">
+    <div class="tab-list" role="tablist">
+      <button
+        id="tab-tx"
+        type="button"
+        class="tab-btn active"
+        role="tab"
+        aria-selected="true"
+        aria-controls="panel-tx"
+        tabindex="0"
+        data-tab="tx"
+      >
+        Transmitter (TX)
+      </button>
+      <button
+        id="tab-rx"
+        type="button"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-rx"
+        tabindex="-1"
+        data-tab="rx"
+      >
+        Receiver (RX)
+      </button>
+    </div>
   </nav>
 
   <main class="main-content">
     <!-- TRANSMITTER PANEL -->
-    <section id="panel-tx" class="tab-panel active" role="tabpanel">
+    <section id="panel-tx" class="tab-panel active" role="tabpanel" aria-labelledby="tab-tx" tabindex="0">
       <div class="hud-grid">
         <div class="hud-card">
-          <h1 class="card-title">Optical Transmitter (TX)</h1>
+          <h2 class="card-title">Optical Transmitter (TX)</h2>
           <p class="card-subtitle">
             Packages any file with metadata + SHA-256, compresses with LZ4, and emits an endless RaptorQ fountain QR stream.
           </p>
@@ -157,7 +177,7 @@
     </section>
 
     <!-- RECEIVER PANEL -->
-    <section id="panel-rx" class="tab-panel" role="tabpanel">
+    <section id="panel-rx" class="tab-panel" role="tabpanel" aria-labelledby="tab-rx" tabindex="0" hidden>
       <div class="hud-grid">
         <div class="hud-card">
           <h2 class="card-title">Optical Receiver (RX)</h2>
@@ -193,8 +213,8 @@
           </button>
 
           <div class="btn-row two-col">
-            <button id="rxBtnTorch" class="btn-secondary">TORCH</button>
-            <button id="rxBtnReset" class="btn-secondary">RESET SESSION</button>
+            <button id="rxBtnTorch" type="button" class="btn-secondary" aria-pressed="false">TORCH</button>
+            <button id="rxBtnReset" type="button" class="btn-secondary">RESET SESSION</button>
           </div>
 
           <label class="btn-secondary snapshot-label">
@@ -208,7 +228,7 @@
         </div>
 
         <div class="hud-card">
-          <h3 class="card-title">Reconstruction Telemetry</h3>
+          <h2 class="card-title">Reconstruction Telemetry</h2>
           <p class="card-subtitle">Real-time RaptorQ fountain decoding &amp; SHA-256 verification.</p>
 
           <div class="backend-bar">

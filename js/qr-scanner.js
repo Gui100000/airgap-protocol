@@ -107,6 +107,7 @@
 
     stopCamera() {
       this.isScanning = false;
+      this.isTorchOn = false;
       if (this.animFrameId) {
         cancelAnimationFrame(this.animFrameId);
         this.animFrameId = null;
