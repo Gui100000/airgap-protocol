@@ -1,4 +1,6 @@
+import { formatDuration } from './telemetry.ts';
 import type { EccLevel, QrFrame, TxMetadata } from './types.ts';
+import { ScreenWakeLockManager } from './wake-lock.ts';
 import { ensureWasmReady, WasmTransmitter } from './wasm-bridge.ts';
 
 function formatBytes(bytes: number): string {
@@ -36,6 +38,7 @@ export class TransmitterController {
   private statMode: HTMLElement;
   private statRate: HTMLElement;
   private statQrDim: HTMLElement;
+  private statEta: HTMLElement;
 
   private currentFile: { bytes: Uint8Array; name: string; mime: string } | null = null;
   private wasmTx: WasmTransmitter | null = null;
@@ -45,7 +48,7 @@ export class TransmitterController {
   private currentIndex = 0;
   private targetFps = 10;
   private timerId: number | null = null;
-  private wakeLock: WakeLockSentinel | null = null;
+  private wakeLock = new ScreenWakeLockManager();
 
   constructor() {
     this.fileInput = document.getElementById('txFileInput') as HTMLInputElement;
@@ -78,6 +81,7 @@ export class TransmitterController {
     this.statMode = document.getElementById('txStatMode') as HTMLElement;
     this.statRate = document.getElementById('txStatRate') as HTMLElement;
     this.statQrDim = document.getElementById('txStatQrDim') as HTMLElement;
+    this.statEta = document.getElementById('txStatEta') as HTMLElement;
 
     this.targetFps = Number(this.fpsSlider.value) || 10;
     this.bindEvents();
@@ -251,10 +255,13 @@ export class TransmitterController {
   private updateThroughputEstimate(): void {
     if (!this.metadata) {
       this.statRate.textContent = '0.0 KB/s';
+      this.statEta.textContent = '—';
       return;
     }
     const kbps = (this.metadata.symbolSize * this.targetFps) / 1024;
     this.statRate.textContent = `${kbps.toFixed(1)} KB/s`;
+    const estSeconds = Math.ceil(this.metadata.totalSourcePackets / Math.max(1, this.targetFps));
+    this.statEta.textContent = formatDuration(estSeconds);
   }
 
   start(): void {
@@ -263,7 +270,7 @@ export class TransmitterController {
     this.btnStartPause.textContent = 'PAUSE STREAM';
     this.btnStartPause.classList.add('active-stream');
     this.statusText.textContent = `Streaming RaptorQ fountain codes at ${this.targetFps} FPS. Receiver can join at any frame.`;
-    void this.requestWakeLock();
+    void this.wakeLock.acquire();
     this.restartTimer();
   }
 
@@ -273,7 +280,7 @@ export class TransmitterController {
       window.clearInterval(this.timerId);
       this.timerId = null;
     }
-    this.releaseWakeLock();
+    void this.wakeLock.release();
     if (this.wasmTx) {
       this.btnStartPause.textContent = 'RESUME STREAM';
       this.btnStartPause.classList.remove('active-stream');
@@ -301,6 +308,7 @@ export class TransmitterController {
     this.statMode.textContent = 'IDLE';
     this.statRate.textContent = '0.0 KB/s';
     this.statQrDim.textContent = '—';
+    this.statEta.textContent = '—';
     this.statusText.textContent = 'Select or drop any file to initialize the Rust/WASM RaptorQ fountain encoder.';
     this.drawIdlePlaceholder();
   }
@@ -390,22 +398,5 @@ export class TransmitterController {
 
   getMetadata(): TxMetadata | null {
     return this.metadata;
-  }
-
-  private async requestWakeLock(): Promise<void> {
-    try {
-      if ('wakeLock' in navigator && navigator.wakeLock) {
-        this.wakeLock = await navigator.wakeLock.request('screen');
-      }
-    } catch {
-      this.wakeLock = null;
-    }
-  }
-
-  private releaseWakeLock(): void {
-    if (this.wakeLock) {
-      void this.wakeLock.release().catch(() => undefined);
-      this.wakeLock = null;
-    }
   }
 }

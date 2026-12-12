@@ -1,10 +1,12 @@
 import { OpticalScanner } from './scanner.ts';
+import { CompletionCuePlayer, RxEtaEstimator } from './telemetry.ts';
 import type {
   ActiveDecoderBackend,
   DecoderPreference,
   IngestStatus,
   ReconstructedFile,
 } from './types.ts';
+import { ScreenWakeLockManager, type WakeLockStatus } from './wake-lock.ts';
 import { ensureWasmReady, WasmReceiver } from './wasm-bridge.ts';
 
 function formatBytes(bytes: number): string {
@@ -30,6 +32,8 @@ export class ReceiverController {
   private statUnique: HTMLElement;
   private statDuplicates: HTMLElement;
   private statSession: HTMLElement;
+  private statEta: HTMLElement;
+  private statWakeLock: HTMLElement;
   private progressBar: HTMLElement;
   private progressLabel: HTMLElement;
 
@@ -41,6 +45,9 @@ export class ReceiverController {
   private btnDownload: HTMLButtonElement;
 
   private scanner: OpticalScanner;
+  private wakeLock: ScreenWakeLockManager;
+  private etaEstimator = new RxEtaEstimator();
+  private completionCues = new CompletionCuePlayer();
   private wasmRx: WasmReceiver | null = null;
   private reconstructed: ReconstructedFile | null = null;
   private lastDownloadUrl: string | null = null;
@@ -63,6 +70,8 @@ export class ReceiverController {
     this.statUnique = document.getElementById('rxStatUnique') as HTMLElement;
     this.statDuplicates = document.getElementById('rxStatDuplicates') as HTMLElement;
     this.statSession = document.getElementById('rxStatSession') as HTMLElement;
+    this.statEta = document.getElementById('rxStatEta') as HTMLElement;
+    this.statWakeLock = document.getElementById('rxStatWakeLock') as HTMLElement;
     this.progressBar = document.getElementById('rxProgressBar') as HTMLElement;
     this.progressLabel = document.getElementById('rxProgressLabel') as HTMLElement;
 
@@ -88,6 +97,13 @@ export class ReceiverController {
         this.statusText.textContent = msg;
       },
     });
+
+    this.wakeLock = new ScreenWakeLockManager({
+      onStatusChange: (status) => {
+        this.updateWakeLockTelemetry(status);
+      },
+    });
+    this.updateWakeLockTelemetry(this.wakeLock.getStatus());
 
     this.bindEvents();
     void this.initWasmReceiver();
@@ -145,11 +161,15 @@ export class ReceiverController {
   }
 
   async startCamera(deviceId?: string): Promise<void> {
+    // Unlock reusable AudioContext synchronously within the user gesture
+    this.completionCues.unlockAudio();
+
     try {
       await this.initWasmReceiver();
       this.statusText.textContent = 'Requesting rear camera (720p, continuous autofocus)...';
       await this.scanner.startCamera(deviceId || this.cameraSelect.value || undefined);
       this.isCameraActive = true;
+      void this.wakeLock.acquire();
       this.btnStartCam.style.display = 'none';
       this.btnStopCam.style.display = 'block';
       this.scanline.classList.add('active');
@@ -162,6 +182,7 @@ export class ReceiverController {
 
   stopCamera(): void {
     this.scanner.stopCamera();
+    void this.wakeLock.release();
     this.isCameraActive = false;
     this.btnStartCam.style.display = 'block';
     this.btnStopCam.style.display = 'none';
@@ -169,6 +190,17 @@ export class ReceiverController {
     this.btnTorch.classList.remove('active-toggle');
     this.scanline.classList.remove('active');
     this.statScanFps.textContent = '0 FPS';
+  }
+
+  private updateWakeLockTelemetry(status: WakeLockStatus): void {
+    this.statWakeLock.dataset.state = status;
+    if (status === 'active') {
+      this.statWakeLock.textContent = 'Active';
+    } else if (status === 'unsupported') {
+      this.statWakeLock.textContent = 'Unsupported';
+    } else {
+      this.statWakeLock.textContent = 'Off';
+    }
   }
 
   private async populateCameras(): Promise<void> {
@@ -238,11 +270,25 @@ export class ReceiverController {
 
       if (status.sessionChanged) {
         this.clearReconstructed();
+        this.etaEstimator.reset();
       }
 
       const pct = Math.min(100, Math.round(status.progress * 100));
+      const eta = this.etaEstimator.update(
+        status.uniquePackets,
+        status.estimatedTotal,
+        Date.now(),
+        status.complete,
+      );
       this.progressBar.style.width = `${pct}%`;
-      this.progressLabel.textContent = `${pct}%`;
+      if (eta.state === 'ready') {
+        this.progressLabel.textContent = `${pct}% · ${eta.formatted} left`;
+      } else if (eta.state === 'calculating') {
+        this.progressLabel.textContent = `${pct}% · Calculating...`;
+      } else {
+        this.progressLabel.textContent = `${pct}%`;
+      }
+      this.statEta.textContent = eta.formatted;
       this.statUnique.textContent = `${status.uniquePackets} / ${status.estimatedTotal}`;
       this.statDuplicates.textContent = String(status.duplicatePackets);
       this.statSession.textContent = `#${status.sessionId.toString(16).toUpperCase()}`;
@@ -266,9 +312,11 @@ export class ReceiverController {
       const file = this.wasmRx.take_reconstructed_file() as ReconstructedFile;
       this.reconstructed = file;
       this.stopCamera();
+      this.completionCues.play();
 
       this.progressBar.style.width = '100%';
       this.progressLabel.textContent = '100%';
+      this.statEta.textContent = '0s';
       this.completionCard.style.display = 'block';
       this.completionFile.textContent = file.filename;
       this.completionMime.textContent = file.mimeType;
@@ -320,11 +368,13 @@ export class ReceiverController {
   resetSession(): void {
     this.wasmRx?.reset();
     this.clearReconstructed();
+    this.etaEstimator.reset();
     this.progressBar.style.width = '0%';
     this.progressLabel.textContent = '0%';
     this.statUnique.textContent = '0 / 0';
     this.statDuplicates.textContent = '0';
     this.statSession.textContent = '—';
+    this.statEta.textContent = '—';
     this.statusText.textContent = 'Session cleared. Awaiting AirGap QR frames...';
   }
 
