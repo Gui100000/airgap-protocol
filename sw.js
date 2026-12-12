@@ -59,6 +59,16 @@ self.addEventListener('message', (event) => {
   }
 });
 
+function cacheNetworkResponse(request, networkResponse) {
+  if (networkResponse && networkResponse.status === 200) {
+    const responseClone = networkResponse.clone();
+    caches.open(CACHE_NAME).then((cache) => {
+      cache.put(request, responseClone);
+    });
+  }
+  return networkResponse;
+}
+
 // Fetch Strategy: Network-First for HTML (to get fresh updates when online), Cache-First for static assets
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
@@ -69,15 +79,7 @@ self.addEventListener('fetch', (event) => {
   if (event.request.mode === 'navigate' || event.request.headers.get('accept')?.includes('text/html')) {
     event.respondWith(
       fetch(event.request)
-        .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            const responseClone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, responseClone);
-            });
-          }
-          return networkResponse;
-        })
+        .then((networkResponse) => cacheNetworkResponse(event.request, networkResponse))
         .catch(() => {
           return caches.match('./index.html') || caches.match(event.request);
         })
@@ -91,15 +93,9 @@ self.addEventListener('fetch', (event) => {
       if (cachedResponse) {
         return cachedResponse;
       }
-      return fetch(event.request).then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200) {
-          const responseClone = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(event.request, responseClone);
-          });
-        }
-        return networkResponse;
-      });
+      return fetch(event.request).then((networkResponse) =>
+        cacheNetworkResponse(event.request, networkResponse)
+      );
     })
   );
 });
