@@ -4,8 +4,8 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const HTTP_PORT = 8080;
-const HTTPS_PORT = 8443;
+const HTTP_PORT = process.env.HTTP_PORT !== undefined ? Number(process.env.HTTP_PORT) : 8080;
+const HTTPS_PORT = process.env.HTTPS_PORT !== undefined ? Number(process.env.HTTPS_PORT) : 8443;
 const DIST_DIR = path.resolve(__dirname, 'dist');
 const PUBLIC_DIR = fs.existsSync(path.join(DIST_DIR, 'index.html'))
   ? DIST_DIR
@@ -22,48 +22,125 @@ const MIME_TYPES = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon',
-  '.pfx': 'application/x-pkcs12'
+  '.ico': 'image/x-icon'
 };
 
-function requestHandler(req, res) {
-  let reqPath = req.url.split('?')[0];
-  if (reqPath === '/') reqPath = '/index.html';
+const BLOCKED_EXTENSIONS = new Set(['.pfx', '.key', '.pem', '.crt']);
 
-  // Sanitize against Path Traversal (CWE-22 / CWE-23)
-  const safeRelativePath = path.normalize(reqPath).replace(/^(\.\.[\/\\])+/, '');
-  const filePath = path.resolve(PUBLIC_DIR, '.' + safeRelativePath);
+function isPathInsideDir(targetPath, baseDir) {
+  const rel = path.relative(path.resolve(baseDir), path.resolve(targetPath));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function getConfiguredTlsPaths(env = process.env) {
+  const paths = new Set();
+  for (const key of ['TLS_PFX_PATH', 'TLS_KEY_PATH', 'TLS_CERT_PATH']) {
+    const value = env[key];
+    if (typeof value === 'string' && value.trim().length > 0) {
+      paths.add(path.resolve(value.trim()));
+    }
+  }
+  return paths;
+}
+
+function isBlockedFile(filePath, publicDir = PUBLIC_DIR, env = process.env) {
+  const resolvedPublicDir = path.resolve(publicDir);
+  const resolvedFilePath = path.resolve(filePath);
 
   // Strictly enforce that requested path is within PUBLIC_DIR boundary
-  if (!filePath.startsWith(PUBLIC_DIR)) {
-    res.writeHead(403, { 'Content-Type': 'text/plain' });
-    res.end('403 Forbidden');
-    return;
+  if (!isPathInsideDir(resolvedFilePath, resolvedPublicDir)) {
+    return true;
   }
 
-  const ext = path.extname(filePath).toLowerCase();
-  const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+  // Block dotfiles / dot-directories anywhere in the relative path
+  const relPath = path.relative(resolvedPublicDir, resolvedFilePath);
+  const segments = relPath.split(/[\\/]+/).filter(Boolean);
+  if (segments.some(segment => segment.startsWith('.'))) {
+    return true;
+  }
 
-  fs.readFile(filePath, (err, content) => {
-    if (err) {
-      if (err.code === 'ENOENT') {
-        res.writeHead(404, { 'Content-Type': 'text/plain' });
-        res.end('404 Not Found');
-      } else {
-        res.writeHead(500, { 'Content-Type': 'text/plain' });
-        res.end('500 Internal Server Error');
-      }
-    } else {
-      res.writeHead(200, {
-        'Content-Type': contentType,
-        'Cache-Control': 'no-cache',
-        'Cross-Origin-Opener-Policy': 'same-origin',
-        'Cross-Origin-Embedder-Policy': 'require-corp'
-      });
-      res.end(content);
-    }
-  });
+  // Block certificate and private key extensions
+  const ext = path.extname(resolvedFilePath).toLowerCase();
+  if (BLOCKED_EXTENSIONS.has(ext)) {
+    return true;
+  }
+
+  // Block any file explicitly configured as a runtime TLS credential
+  const configuredTlsPaths = getConfiguredTlsPaths(env);
+  if (configuredTlsPaths.has(resolvedFilePath)) {
+    return true;
+  }
+
+  return false;
 }
+
+function createRequestHandler({ publicDir = PUBLIC_DIR, env = process.env } = {}) {
+  const resolvedPublicDir = path.resolve(publicDir);
+
+  return function requestHandler(req, res) {
+    const rawUrlPath = (req.url || '/').split('?')[0];
+    let decodedPath;
+    try {
+      decodedPath = decodeURIComponent(rawUrlPath);
+    } catch (e) {
+      res.writeHead(400, { 'Content-Type': 'text/plain' });
+      res.end('400 Bad Request');
+      return;
+    }
+
+    if (decodedPath.includes('\0')) {
+      res.writeHead(403, { 'Content-Type': 'text/plain' });
+      res.end('403 Forbidden');
+      return;
+    }
+
+    let reqPath = decodedPath.replace(/\\/g, '/');
+    if (reqPath === '/') reqPath = '/index.html';
+
+    // Reject path traversal attempts or dotfile segments in the request path
+    const rawSegments = reqPath.split('/').filter(Boolean);
+    if (rawSegments.some(segment => segment === '..' || segment.startsWith('.'))) {
+      res.writeHead(403, { 'Content-Type': 'text/plain' });
+      res.end('403 Forbidden');
+      return;
+    }
+
+    // Sanitize against Path Traversal (CWE-22 / CWE-23)
+    const safeRelativePath = path.normalize(reqPath).replace(/^(\.\.[\/\\])+/, '');
+    const filePath = path.resolve(resolvedPublicDir, '.' + (safeRelativePath.startsWith('/') ? safeRelativePath : '/' + safeRelativePath));
+
+    if (isBlockedFile(filePath, resolvedPublicDir, env)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain' });
+      res.end('403 Forbidden');
+      return;
+    }
+
+    const ext = path.extname(filePath).toLowerCase();
+    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+
+    fs.readFile(filePath, (err, content) => {
+      if (err) {
+        if (err.code === 'ENOENT') {
+          res.writeHead(404, { 'Content-Type': 'text/plain' });
+          res.end('404 Not Found');
+        } else {
+          res.writeHead(500, { 'Content-Type': 'text/plain' });
+          res.end('500 Internal Server Error');
+        }
+      } else {
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Cache-Control': 'no-cache',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp'
+        });
+        res.end(content);
+      }
+    });
+  };
+}
+
+const requestHandler = createRequestHandler();
 
 // Find local Wi-Fi / Ethernet LAN IP
 function getLanIps() {
@@ -79,35 +156,135 @@ function getLanIps() {
   return ips;
 }
 
-// 1. Start HTTP Server
-const httpServer = http.createServer(requestHandler);
-httpServer.listen(HTTP_PORT, '0.0.0.0', () => {
-  console.log('\n======================================================');
-  console.log('📡 AIRGAP PROTOCOL - LOCAL HTTP SERVER ACTIVE');
-  console.log('======================================================');
-  console.log(`Local Access:    http://localhost:${HTTP_PORT}`);
-  const lanIps = getLanIps();
-  lanIps.forEach(ip => {
-    console.log(`LAN (${ip.name}): http://${ip.address}:${HTTP_PORT}`);
-  });
-});
+function loadTlsOptions({ env = process.env, publicDir = PUBLIC_DIR, logger = console } = {}) {
+  const pfxEnvPath = typeof env.TLS_PFX_PATH === 'string' ? env.TLS_PFX_PATH.trim() : '';
+  const keyEnvPath = typeof env.TLS_KEY_PATH === 'string' ? env.TLS_KEY_PATH.trim() : '';
+  const certEnvPath = typeof env.TLS_CERT_PATH === 'string' ? env.TLS_CERT_PATH.trim() : '';
 
-// 2. Start HTTPS Server (if self-signed cert is present)
-const pfxPath = path.join(PUBLIC_DIR, 'cert.pfx');
-if (fs.existsSync(pfxPath)) {
-  try {
-    const pfx = fs.readFileSync(pfxPath);
-    const httpsServer = https.createServer({ pfx, passphrase: '' }, requestHandler);
-    httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
-      console.log('\n🔒 HTTPS SERVER ACTIVE (Camera + Torch Enabled)');
-      console.log(`Local Access:    https://localhost:${HTTPS_PORT}`);
-      const lanIps = getLanIps();
-      lanIps.forEach(ip => {
-        console.log(`LAN (${ip.name}): https://${ip.address}:${HTTPS_PORT}`);
-      });
-      console.log('======================================================\n');
-    });
-  } catch (e) {
-    console.log('Note: HTTPS cert.pfx could not be loaded. Running on HTTP only.');
+  if (pfxEnvPath) {
+    const resolvedPfxPath = path.resolve(pfxEnvPath);
+    if (isPathInsideDir(resolvedPfxPath, publicDir)) {
+      logger.warn(
+        `Warning: TLS_PFX_PATH (${resolvedPfxPath}) is inside PUBLIC_DIR (${path.resolve(publicDir)}). Move TLS credentials outside the web root; HTTP serving of this file is blocked.`
+      );
+    }
+
+    if (!fs.existsSync(resolvedPfxPath)) {
+      logger.warn(`Note: TLS_PFX_PATH file not found at "${resolvedPfxPath}". Running on HTTP only.`);
+      return null;
+    }
+
+    try {
+      const pfx = fs.readFileSync(resolvedPfxPath);
+      const passphrase = typeof env.TLS_PFX_PASSPHRASE === 'string' ? env.TLS_PFX_PASSPHRASE : '';
+      return { pfx, passphrase };
+    } catch (e) {
+      logger.warn(`Note: Could not read TLS_PFX_PATH ("${resolvedPfxPath}"): ${e.message}. Running on HTTP only.`);
+      return null;
+    }
   }
+
+  if (keyEnvPath || certEnvPath) {
+    if (!keyEnvPath || !certEnvPath) {
+      logger.warn('Note: Both TLS_KEY_PATH and TLS_CERT_PATH must be set for PEM TLS. Running on HTTP only.');
+      return null;
+    }
+
+    const resolvedKeyPath = path.resolve(keyEnvPath);
+    const resolvedCertPath = path.resolve(certEnvPath);
+
+    if (isPathInsideDir(resolvedKeyPath, publicDir)) {
+      logger.warn(
+        `Warning: TLS_KEY_PATH (${resolvedKeyPath}) is inside PUBLIC_DIR (${path.resolve(publicDir)}). Move TLS credentials outside the web root; HTTP serving of this file is blocked.`
+      );
+    }
+    if (isPathInsideDir(resolvedCertPath, publicDir)) {
+      logger.warn(
+        `Warning: TLS_CERT_PATH (${resolvedCertPath}) is inside PUBLIC_DIR (${path.resolve(publicDir)}). Move TLS credentials outside the web root; HTTP serving of this file is blocked.`
+      );
+    }
+
+    if (!fs.existsSync(resolvedKeyPath) || !fs.existsSync(resolvedCertPath)) {
+      logger.warn('Note: TLS_KEY_PATH or TLS_CERT_PATH file not found. Running on HTTP only.');
+      return null;
+    }
+
+    try {
+      const key = fs.readFileSync(resolvedKeyPath);
+      const cert = fs.readFileSync(resolvedCertPath);
+      return { key, cert };
+    } catch (e) {
+      logger.warn(`Note: Could not read TLS PEM credentials: ${e.message}. Running on HTTP only.`);
+      return null;
+    }
+  }
+
+  logger.log(
+    'Note: HTTPS disabled. Set TLS_PFX_PATH (and optional TLS_PFX_PASSPHRASE) or TLS_KEY_PATH and TLS_CERT_PATH to enable HTTPS.'
+  );
+  return null;
 }
+
+function startServers({
+  httpPort = HTTP_PORT,
+  httpsPort = HTTPS_PORT,
+  publicDir = PUBLIC_DIR,
+  env = process.env,
+  logger = console
+} = {}) {
+  const handler = createRequestHandler({ publicDir, env });
+
+  // 1. Start HTTP Server
+  const httpServer = http.createServer(handler);
+  httpServer.listen(httpPort, '0.0.0.0', () => {
+    const actualPort = httpServer.address().port;
+    logger.log('\n======================================================');
+    logger.log('📡 AIRGAP PROTOCOL - LOCAL HTTP SERVER ACTIVE');
+    logger.log('======================================================');
+    logger.log(`Local Access:    http://localhost:${actualPort}`);
+    const lanIps = getLanIps();
+    lanIps.forEach(ip => {
+      logger.log(`LAN (${ip.name}): http://${ip.address}:${actualPort}`);
+    });
+  });
+
+  // 2. Start HTTPS Server (only when TLS credentials are configured via environment variables)
+  let httpsServer = null;
+  const tlsOptions = loadTlsOptions({ env, publicDir, logger });
+  if (tlsOptions) {
+    try {
+      httpsServer = https.createServer(tlsOptions, handler);
+      httpsServer.listen(httpsPort, '0.0.0.0', () => {
+        const actualHttpsPort = httpsServer.address().port;
+        logger.log('\n🔒 HTTPS SERVER ACTIVE (Camera + Torch Enabled)');
+        logger.log(`Local Access:    https://localhost:${actualHttpsPort}`);
+        const lanIps = getLanIps();
+        lanIps.forEach(ip => {
+          logger.log(`LAN (${ip.name}): https://${ip.address}:${actualHttpsPort}`);
+        });
+        logger.log('======================================================\n');
+      });
+    } catch (e) {
+      httpsServer = null;
+      logger.warn(`Note: HTTPS credentials could not be loaded (${e.message}). Running on HTTP only.`);
+    }
+  }
+
+  return { httpServer, httpsServer };
+}
+
+if (require.main === module) {
+  startServers();
+}
+
+module.exports = {
+  PUBLIC_DIR,
+  MIME_TYPES,
+  BLOCKED_EXTENSIONS,
+  isPathInsideDir,
+  isBlockedFile,
+  createRequestHandler,
+  requestHandler,
+  loadTlsOptions,
+  startServers
+};
