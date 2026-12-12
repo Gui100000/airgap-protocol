@@ -90,13 +90,33 @@ export class ReceiverController {
     });
 
     this.bindEvents();
-    void this.initWasmReceiver();
+    void this.initWasmReceiver().catch((err) => {
+      this.reportEngineError('WebAssembly engine unavailable', err);
+    });
+  }
+
+  private reportEngineError(prefix: string, err: unknown): void {
+    const message = err instanceof Error ? err.message : String(err);
+    this.statusText.textContent = `${prefix}: ${message}`;
   }
 
   private async initWasmReceiver(): Promise<void> {
     await ensureWasmReady();
     if (!this.wasmRx) {
       this.wasmRx = new WasmReceiver();
+    }
+  }
+
+  async retryEngineInit(): Promise<void> {
+    try {
+      await this.initWasmReceiver();
+      const pref = this.backendSelect.value as DecoderPreference;
+      this.scanner.retryWorkerInit(pref);
+      if (!this.isCameraActive && !this.reconstructed) {
+        this.statusText.textContent = 'Awaiting AirGap QR frames...';
+      }
+    } catch (err) {
+      this.reportEngineError('WebAssembly engine unavailable', err);
     }
   }
 
@@ -198,17 +218,21 @@ export class ReceiverController {
   }
 
   private async processSnapshotFiles(files: File[]): Promise<void> {
-    await this.initWasmReceiver();
-    let decodedCount = 0;
-    for (const file of files) {
-      const res = await this.scanner.decodeImageFile(file);
-      if (res.text) {
-        decodedCount += 1;
-        await this.ingestQrText(res.text, res.backend, res.durationMs);
+    try {
+      await this.initWasmReceiver();
+      let decodedCount = 0;
+      for (const file of files) {
+        const res = await this.scanner.decodeImageFile(file);
+        if (res.text) {
+          decodedCount += 1;
+          await this.ingestQrText(res.text, res.backend, res.durationMs);
+        }
       }
-    }
-    if (decodedCount === 0) {
-      this.statusText.textContent = 'No valid AirGap QR code detected in uploaded image(s).';
+      if (decodedCount === 0) {
+        this.statusText.textContent = 'No valid AirGap QR code detected in uploaded image(s).';
+      }
+    } catch (err) {
+      this.reportEngineError('Snapshot decode error', err);
     }
   }
 
@@ -217,11 +241,16 @@ export class ReceiverController {
    * into the RaptorQ WASM receiver. Useful for loopback self-tests and verification.
    */
   async decodeAndIngestCanvas(canvas: HTMLCanvasElement): Promise<IngestStatus | null> {
-    await this.initWasmReceiver();
-    const res = await this.scanner.decodeCanvas(canvas);
-    if (!res.text) return null;
-    this.updateBackendBadge(res.backend);
-    return this.ingestQrText(res.text, res.backend, res.durationMs);
+    try {
+      await this.initWasmReceiver();
+      const res = await this.scanner.decodeCanvas(canvas);
+      if (!res.text) return null;
+      this.updateBackendBadge(res.backend);
+      return await this.ingestQrText(res.text, res.backend, res.durationMs);
+    } catch (err) {
+      this.reportEngineError('Decoder error', err);
+      return null;
+    }
   }
 
   async ingestQrText(
@@ -229,11 +258,12 @@ export class ReceiverController {
     backend: ActiveDecoderBackend,
     durationMs = 0,
   ): Promise<IngestStatus | null> {
-    await this.initWasmReceiver();
-    if (!this.wasmRx) return null;
     if (!text.startsWith('AG1:')) return null;
 
     try {
+      await this.initWasmReceiver();
+      if (!this.wasmRx) return null;
+
       const status = this.wasmRx.ingest_qr_text(text) as IngestStatus;
 
       if (status.sessionChanged) {
@@ -255,7 +285,8 @@ export class ReceiverController {
       }
 
       return status;
-    } catch {
+    } catch (err) {
+      this.reportEngineError('Decoder error', err);
       return null;
     }
   }
