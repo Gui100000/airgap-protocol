@@ -15,6 +15,34 @@
   --text-muted: #8b949e;
   --font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace;
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+
+  /* Accessible dual-ring focus tokens (WCAG 2.2 2.4.7, 1.4.11, 2.4.13, C40, G195) */
+  --focus-ring-color: #00f0ff;
+  --focus-ring-inner: #07090e;
+  --focus-ring-glow: rgba(0, 240, 255, 0.45);
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+}
+
+body[data-theme="matrix"] {
+  --border-glow: rgba(57, 255, 20, 0.32);
+  --neon-cyan: #39ff14;
+  --focus-ring-color: #39ff14;
+  --focus-ring-glow: rgba(57, 255, 20, 0.45);
+}
+
+body[data-theme="amber"] {
+  --border-glow: rgba(255, 183, 3, 0.32);
+  --neon-cyan: #ffb703;
+  --focus-ring-color: #ffb703;
+  --focus-ring-glow: rgba(255, 183, 3, 0.45);
+}
+
+body[data-theme="crimson"] {
+  --border-glow: rgba(255, 0, 127, 0.32);
+  --neon-cyan: #ff007f;
+  --focus-ring-color: #ff4da6;
+  --focus-ring-glow: rgba(255, 77, 166, 0.45);
 }
 
 * {
@@ -129,6 +157,12 @@ body {
   box-shadow: 0 0 18px rgba(0, 240, 255, 0.35);
 }
 
+.tab-btn:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: -3px;
+  box-shadow: inset 0 0 0 5px var(--focus-ring-inner), inset 0 0 12px var(--focus-ring-glow);
+}
+
 /* Main Content */
 .main-content {
   width: 100%;
@@ -196,6 +230,15 @@ body {
 .dropzone.dragover {
   border-color: var(--neon-cyan);
   background: rgba(0, 240, 255, 0.08);
+}
+
+.dropzone:focus-within,
+.dropzone:has(input[type='file']:focus-visible) {
+  border-color: var(--focus-ring-color);
+  background: rgba(0, 240, 255, 0.08);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: 0 0 0 2px var(--focus-ring-inner), 0 0 14px var(--focus-ring-glow);
 }
 
 .dropzone input[type='file'] {
@@ -281,6 +324,13 @@ body {
   width: 100%;
   accent-color: var(--neon-cyan);
   cursor: pointer;
+  border-radius: 4px;
+}
+
+.range-slider:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 4px;
+  box-shadow: 0 0 0 2px var(--focus-ring-inner), 0 0 14px var(--focus-ring-glow);
 }
 
 .select-input {
@@ -292,6 +342,17 @@ body {
   padding: 9px 10px;
   font-family: var(--font-mono);
   font-size: 0.8rem;
+}
+
+.select-input:focus {
+  border-color: var(--focus-ring-color);
+}
+
+.select-input:focus-visible {
+  border-color: var(--focus-ring-color);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: 0 0 0 2px var(--focus-ring-inner), 0 0 14px var(--focus-ring-glow);
 }
 
 .btn-primary,
@@ -356,6 +417,31 @@ body {
 .btn-secondary.active-toggle {
   border-color: var(--neon-amber);
   color: var(--neon-amber);
+}
+
+.btn-primary:focus-visible,
+.btn-secondary:focus-visible,
+.btn-primary.btn-danger:focus-visible,
+.snapshot-label:focus-within,
+.snapshot-label:has(input[type='file']:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: 0 0 0 2px var(--focus-ring-inner), 0 0 14px var(--focus-ring-glow);
+}
+
+@media (forced-colors: active) {
+  .tab-btn:focus-visible,
+  .dropzone:focus-within,
+  .dropzone:has(input[type='file']:focus-visible),
+  .range-slider:focus-visible,
+  .select-input:focus-visible,
+  .btn-primary:focus-visible,
+  .btn-secondary:focus-visible,
+  .btn-primary.btn-danger:focus-visible,
+  .snapshot-label:focus-within,
+  .snapshot-label:has(input[type='file']:focus-visible) {
+    outline: 2px solid Highlight;
+  }
 }
 
 .btn-row {

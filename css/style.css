@@ -27,6 +27,13 @@
   --glow-cyan: 0 0 16px rgba(0, 240, 255, 0.4);
   --glow-green: 0 0 16px rgba(57, 255, 20, 0.4);
   --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Accessible dual-ring focus tokens (WCAG 2.2 2.4.7, 1.4.11, 2.4.13, C40, G195) */
+  --focus-ring-color: #00f0ff;
+  --focus-ring-inner: #07090e;
+  --focus-ring-glow: rgba(0, 240, 255, 0.45);
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
 }
 
 /* Theme variations */
@@ -34,16 +41,22 @@ body[data-theme="matrix"] {
   --border-active: #39ff14;
   --border-glow: rgba(57, 255, 20, 0.25);
   --neon-cyan: #39ff14;
+  --focus-ring-color: #39ff14;
+  --focus-ring-glow: rgba(57, 255, 20, 0.45);
 }
 body[data-theme="amber"] {
   --border-active: #ffb703;
   --border-glow: rgba(255, 183, 3, 0.25);
   --neon-cyan: #ffb703;
+  --focus-ring-color: #ffb703;
+  --focus-ring-glow: rgba(255, 183, 3, 0.45);
 }
 body[data-theme="crimson"] {
   --border-active: #ff007f;
   --border-glow: rgba(255, 0, 127, 0.25);
   --neon-cyan: #ff007f;
+  --focus-ring-color: #ff4da6;
+  --focus-ring-glow: rgba(255, 77, 166, 0.45);
 }
 
 * {
@@ -186,6 +199,13 @@ body::before {
   transform: scale(1.05);
 }
 
+.lang-toggle:focus-visible {
+  border-color: var(--focus-ring-color);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: 0 0 0 2px var(--focus-ring-inner), 0 0 14px var(--focus-ring-glow);
+}
+
 /* Tab Navigation */
 .tab-bar {
   display: flex;
@@ -260,6 +280,13 @@ body::before {
   .tab-btn.active {
     border-top: 2px solid var(--neon-cyan);
   }
+}
+
+.tab-btn:focus-visible {
+  color: var(--text-main);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: -3px;
+  box-shadow: inset 0 0 0 5px var(--focus-ring-inner), inset 0 0 12px var(--focus-ring-glow);
 }
 
 /* Main Container & Grid */
@@ -361,6 +388,15 @@ body::before {
   transform: scale(1.01);
 }
 
+.dropzone:focus-within,
+.dropzone:has(input[type="file"]:focus-visible) {
+  border-color: var(--focus-ring-color);
+  background: rgba(0, 240, 255, 0.06);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: 0 0 0 2px var(--focus-ring-inner), inset 0 0 20px rgba(0, 240, 255, 0.15), 0 0 14px var(--focus-ring-glow);
+}
+
 .dropzone input[type="file"] {
   position: absolute;
   top: 0; left: 0; width: 100%; height: 100%;
@@ -398,6 +434,14 @@ body::before {
   padding: 8px 12px;
   margin-bottom: 12px;
   position: relative;
+}
+
+.custom-file-selector:focus-within,
+.custom-file-selector:has(input[type="file"]:focus-visible) {
+  border-color: var(--focus-ring-color);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: 0 0 0 2px var(--focus-ring-inner), 0 0 14px var(--focus-ring-glow);
 }
 
 .custom-file-selector input[type="file"] {
@@ -476,6 +520,13 @@ body::before {
   transform: scale(1.1);
 }
 
+.btn-remove-file:focus-visible,
+.btn-icon:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: 0 0 0 2px var(--focus-ring-inner), 0 0 14px var(--focus-ring-glow);
+}
+
 .file-meta-row {
   display: flex;
   justify-content: space-between;
@@ -521,7 +572,12 @@ body::before {
   height: 6px;
   background: var(--bg-tertiary);
   border-radius: 3px;
-  outline: none;
+}
+
+.range-slider:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 6px;
+  box-shadow: 0 0 0 2px var(--focus-ring-inner), 0 0 14px var(--focus-ring-glow);
 }
 
 .range-slider::-webkit-slider-thumb {
@@ -533,11 +589,36 @@ body::before {
   background: var(--neon-cyan);
   cursor: pointer;
   box-shadow: 0 0 12px var(--neon-cyan);
-  transition: transform 0.15s ease;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 
 .range-slider::-webkit-slider-thumb:hover {
   transform: scale(1.15);
+}
+
+.range-slider::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 50%;
+  background: var(--neon-cyan);
+  cursor: pointer;
+  box-shadow: 0 0 12px var(--neon-cyan);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.range-slider::-moz-range-thumb:hover {
+  transform: scale(1.15);
+}
+
+.range-slider:focus-visible::-webkit-slider-thumb {
+  transform: scale(1.15);
+  box-shadow: 0 0 0 2px var(--focus-ring-inner), 0 0 0 4px var(--focus-ring-color), 0 0 18px var(--focus-ring-glow);
+}
+
+.range-slider:focus-visible::-moz-range-thumb {
+  transform: scale(1.15);
+  box-shadow: 0 0 0 2px var(--focus-ring-inner), 0 0 0 4px var(--focus-ring-color), 0 0 18px var(--focus-ring-glow);
 }
 
 .select-input, .text-input {
@@ -549,13 +630,18 @@ body::before {
   border-radius: 6px;
   font-family: var(--font-mono);
   font-size: 0.88rem;
-  outline: none;
   transition: border-color 0.2s, box-shadow 0.2s;
 }
 
 .select-input:focus, .text-input:focus {
-  border-color: var(--neon-cyan);
-  box-shadow: var(--glow-cyan);
+  border-color: var(--focus-ring-color);
+}
+
+.select-input:focus-visible, .text-input:focus-visible {
+  border-color: var(--focus-ring-color);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: 0 0 0 2px var(--focus-ring-inner), 0 0 14px var(--focus-ring-glow);
 }
 
 .toggle-switch {
@@ -678,6 +764,33 @@ body::before {
 .btn-danger:hover:not(:disabled) {
   border-color: var(--neon-crimson);
   box-shadow: 0 0 12px rgba(255, 23, 68, 0.4);
+}
+
+.btn-primary:focus-visible,
+.btn-secondary:focus-visible,
+.btn-danger:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: 0 0 0 2px var(--focus-ring-inner), 0 0 14px var(--focus-ring-glow);
+}
+
+@media (forced-colors: active) {
+  .lang-toggle:focus-visible,
+  .tab-btn:focus-visible,
+  .dropzone:focus-within,
+  .dropzone:has(input[type="file"]:focus-visible),
+  .custom-file-selector:focus-within,
+  .custom-file-selector:has(input[type="file"]:focus-visible),
+  .btn-remove-file:focus-visible,
+  .btn-icon:focus-visible,
+  .range-slider:focus-visible,
+  .select-input:focus-visible,
+  .text-input:focus-visible,
+  .btn-primary:focus-visible,
+  .btn-secondary:focus-visible,
+  .btn-danger:focus-visible {
+    outline: 2px solid Highlight;
+  }
 }
 
 /* QR Code Display Card */
