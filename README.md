@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/logo.jpg" alt="AirGap Protocol Logo" width="160" style="border-radius: 16px;">
+  <img src="./public/assets/logo.jpg" alt="AirGap Protocol Logo" width="160" style="border-radius: 16px;">
 </p>
 
 # 📡 AirGap Protocol — Offline Air-Gapped QR File Transfer PWA

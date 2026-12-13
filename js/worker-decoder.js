@@ -13,6 +13,12 @@ const TELEMETRY_THROTTLE_MS = 50;
 let session = null;
 
 function initSession(fileId, totalBlocksK, chunkSize) {
+  if (!ProtocolEngine.isValidTransferBounds(totalBlocksK, chunkSize)) {
+    throw new Error(
+      `Invalid decoder session bounds: totalBlocksK=${totalBlocksK}, chunkSize=${chunkSize}`
+    );
+  }
+
   session = {
     fileId,
     totalBlocksK,
@@ -43,12 +49,23 @@ async function finalizeDecoding() {
   // Reconstruct raw buffer
   let reconstructed = session.solver.reconstructBuffer();
 
-  // Decompress if flag set, then truncate any trailing block padding
-  if (session.manifest.isCompressed) {
-    reconstructed = await ProtocolEngine.decompress(reconstructed);
-  }
-  if (typeof session.manifest.fileSize === 'number' && reconstructed.byteLength > session.manifest.fileSize) {
+  // Slice to declared fileSize when valid (trims trailing fountain block padding)
+  if (
+    typeof session.manifest.fileSize === 'number' &&
+    Number.isInteger(session.manifest.fileSize) &&
+    session.manifest.fileSize > 0 &&
+    session.manifest.fileSize < reconstructed.byteLength
+  ) {
     reconstructed = reconstructed.subarray(0, session.manifest.fileSize);
+  }
+
+  // Decompress if flag set (with bounded output size enforcement)
+  if (session.manifest.isCompressed) {
+    const maxDecompressedBytes = Math.min(
+      session.manifest.origSize || MAX_DECOMPRESSED_BYTES,
+      MAX_DECOMPRESSED_BYTES
+    );
+    reconstructed = await ProtocolEngine.decompress(reconstructed, maxDecompressedBytes);
   }
 
   // Ensure a tight standalone ArrayBuffer for transfer
@@ -101,33 +118,56 @@ self.onmessage = async function(e) {
         // Handle Manifest Packet
         if (packet.flags & FLAGS.MANIFEST) {
           const manifest = ProtocolEngine.deserializeManifest(packet.payload);
-          if (manifest) {
-            if (!session || session.fileId !== packet.fileId) {
-              initSession(packet.fileId, manifest.totalBlocksK, manifest.chunkSize);
-            }
-            session.manifest = manifest;
-            self.postMessage({
-              type: 'MANIFEST_ACQUIRED',
-              payload: {
-                fileId: packet.fileId,
-                fileName: manifest.fileName,
-                fileSize: manifest.fileSize,
-                mimeType: manifest.mimeType,
-                sha256: manifest.sha256,
-                chunkSize: manifest.chunkSize,
-                totalBlocksK: manifest.totalBlocksK,
-                isCompressed: manifest.isCompressed
-              }
-            });
+          if (!manifest || !ProtocolEngine.isValidTransferBounds(manifest.totalBlocksK, manifest.chunkSize)) {
+            self.postMessage({ type: 'PACKET_CORRUPTED' });
+            return;
+          }
 
-            if (session.solver.isComplete() && !session.isComplete) {
-              await finalizeDecoding();
+          if (manifest.origSize !== undefined && manifest.origSize !== null && manifest.origSize !== 0) {
+            if (
+              typeof manifest.origSize !== 'number' ||
+              !Number.isInteger(manifest.origSize) ||
+              manifest.origSize < 0 ||
+              manifest.origSize > MAX_DECOMPRESSED_BYTES
+            ) {
+              self.postMessage({
+                type: 'DECODER_ERROR',
+                payload: { error: `Invalid manifest origSize: ${manifest.origSize}` }
+              });
+              return;
             }
+          }
+
+          if (!session || session.fileId !== packet.fileId) {
+            initSession(packet.fileId, manifest.totalBlocksK, manifest.chunkSize);
+          }
+          session.manifest = manifest;
+          self.postMessage({
+            type: 'MANIFEST_ACQUIRED',
+            payload: {
+              fileId: packet.fileId,
+              fileName: manifest.fileName,
+              fileSize: manifest.fileSize,
+              mimeType: manifest.mimeType,
+              sha256: manifest.sha256,
+              chunkSize: manifest.chunkSize,
+              totalBlocksK: manifest.totalBlocksK,
+              isCompressed: manifest.isCompressed
+            }
+          });
+
+          if (session.solver.isComplete() && !session.isComplete) {
+            await finalizeDecoding();
           }
           return;
         }
 
         // Data Packet (Systematic or Fountain)
+        if (!ProtocolEngine.isValidTransferBounds(packet.totalBlocksK, packet.payloadLen)) {
+          self.postMessage({ type: 'PACKET_CORRUPTED' });
+          return;
+        }
+
         if (!session || session.fileId !== packet.fileId) {
           // Initialize solver on the fly with packet metadata
           initSession(packet.fileId, packet.totalBlocksK, packet.payloadLen);
@@ -173,7 +213,8 @@ self.onmessage = async function(e) {
               rank: solverStatus.rank,
               progressRatio: solverStatus.progressRatio,
               packetsReceived: session.packetsReceived,
-              isComplete: solverStatus.isComplete
+              isComplete: solverStatus.isComplete,
+              blockStates: session.solver.blockStates.slice()
             }
           });
         }

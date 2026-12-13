@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const { ProtocolEngine, FLAGS } = require('../js/protocol.js');
+const { ProtocolEngine, FLAGS, MAX_DECOMPRESSED_BYTES } = require('../js/protocol.js');
 const { FountainCodec, GF2Solver, RobustSolitonDistribution, SplitMix32 } = require('../js/fountain.js');
 const { I18N_DICTIONARY, i18n } = require('../js/i18n.js');
 const { AirgapApp } = require('../js/app.js');
@@ -46,6 +46,7 @@ function createWorkerHarness(workerRelPath) {
     self: selfObj,
     ProtocolEngine,
     FLAGS,
+    MAX_DECOMPRESSED_BYTES,
     FountainCodec,
     GF2Solver,
     RobustSolitonDistribution,
