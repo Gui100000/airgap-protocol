@@ -8,6 +8,8 @@ if (typeof importScripts === 'function') {
   importScripts('./protocol.js', './fountain.js');
 }
 
+const TELEMETRY_THROTTLE_MS = 50;
+
 let session = null;
 
 function initSession(fileId, totalBlocksK, chunkSize) {
@@ -20,6 +22,10 @@ function initSession(fileId, totalBlocksK, chunkSize) {
     packetsReceived: 0,
     startTime: Date.now(),
     lastFrameTime: Date.now(),
+    lastProgressPostTime: -Infinity,
+    lastPostedResolvedCount: 0,
+    lastPostedRank: 0,
+    hasEmittedFirstResolved: false,
     isComplete: false
   };
 }
@@ -72,28 +78,50 @@ self.onmessage = async function(e) {
           initSession(packet.fileId, packet.totalBlocksK, packet.payloadLen);
         }
 
+        const now = Date.now();
         session.packetsReceived++;
-        session.lastFrameTime = Date.now();
+        session.lastFrameTime = now;
 
         if (session.isComplete) {
           return;
         }
 
+        const prevResolvedCount = session.solver.resolvedCount;
+        const prevRank = session.solver.rank;
         const solverStatus = session.solver.addPacket(packet.packetIndex, packet.payload, packet.fileId);
 
-        // Emit telemetry update
-        self.postMessage({
-          type: 'DECODER_PROGRESS',
-          payload: {
-            fileId: session.fileId,
-            resolvedCount: solverStatus.resolvedCount,
-            totalBlocksK: solverStatus.totalBlocksK,
-            rank: solverStatus.rank,
-            progressRatio: solverStatus.progressRatio,
-            packetsReceived: session.packetsReceived,
-            isComplete: solverStatus.isComplete
+        // Emit throttled telemetry update (50 ms cadence, skip no-op/redundant packets, immediate flush on first resolved or completion)
+        const packetAdvanced =
+          solverStatus.resolvedCount !== prevResolvedCount ||
+          solverStatus.rank !== prevRank;
+        const progressChanged =
+          solverStatus.resolvedCount !== session.lastPostedResolvedCount ||
+          solverStatus.rank !== session.lastPostedRank;
+        const isFirstResolved = !session.hasEmittedFirstResolved && solverStatus.resolvedCount > 0;
+        const shouldForceEmit = solverStatus.isComplete || isFirstResolved;
+        const throttleElapsed = (now - session.lastProgressPostTime) >= TELEMETRY_THROTTLE_MS;
+
+        if (((packetAdvanced && progressChanged) || solverStatus.isComplete) && (shouldForceEmit || throttleElapsed)) {
+          session.lastProgressPostTime = now;
+          session.lastPostedResolvedCount = solverStatus.resolvedCount;
+          session.lastPostedRank = solverStatus.rank;
+          if (solverStatus.resolvedCount > 0) {
+            session.hasEmittedFirstResolved = true;
           }
-        });
+
+          self.postMessage({
+            type: 'DECODER_PROGRESS',
+            payload: {
+              fileId: session.fileId,
+              resolvedCount: solverStatus.resolvedCount,
+              totalBlocksK: solverStatus.totalBlocksK,
+              rank: solverStatus.rank,
+              progressRatio: solverStatus.progressRatio,
+              packetsReceived: session.packetsReceived,
+              isComplete: solverStatus.isComplete
+            }
+          });
+        }
 
         // Check completion
         if (solverStatus.isComplete && !session.isComplete) {

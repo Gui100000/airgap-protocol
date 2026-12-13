@@ -60,7 +60,7 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
       tx.closeFocusModal();
       tx.pause();
     }
-    if (tab !== 'rx') rx.stopCamera();
+    if (tab !== 'rx') rx.stopCamera('tab-hidden');
 
     buttons.forEach((btn) => {
       const isActive = btn.dataset.tab === tab;
@@ -95,7 +95,7 @@ async function bootstrap(): Promise<void> {
   setupOfflineBadge();
   await ensureWasmReady();
 
-  const tx = new TransmitterController(i18n);
+  const tx = new TransmitterController({ i18n });
   const rx = new ReceiverController();
   setupTabs(tx, rx);
 
