@@ -1,6 +1,18 @@
 import { announceAssertive, announcePolite, updateCanvasDescription } from './a11y.ts';
 import { appI18n } from './i18n.ts';
 import { showToast } from './toast.ts';
+import {
+  createInitialTransmitterState,
+  formatFrameLabel,
+  getTransmitterViewModel,
+  transitionLoad,
+  transitionPause,
+  transitionReset,
+  transitionStart,
+  transitionStep,
+  transitionTick,
+  type TransmitterState,
+} from './transmitter-state.ts';
 import type {
   EccLevel,
   EncodeWorkerRequest,
@@ -9,6 +21,7 @@ import type {
   TransferableQrFrame,
   TxMetadata,
 } from './types.ts';
+import { WakeLockManager } from './wake-lock.ts';
 import { createZipBundle } from './zip.ts';
 
 const LOOKAHEAD_CAPACITY = 16;
@@ -23,6 +36,14 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
+  const total = Math.ceil(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
 function fromTransferableFrame(frame: TransferableQrFrame): QrFrame {
@@ -48,6 +69,7 @@ export class TransmitterController {
   private dropzone: HTMLElement;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+  private standardQrStage: HTMLElement | null;
 
   private metaCard: HTMLElement;
   private fileListSection: HTMLElement | null;
@@ -61,6 +83,8 @@ export class TransmitterController {
 
   private fpsSlider: HTMLInputElement;
   private fpsValue: HTMLElement;
+  private lockedSettingsArea: HTMLElement | null;
+  private lockedNotice: HTMLElement | null;
   private fpsWarning: HTMLElement | null;
   private sizeErrorBanner: HTMLElement | null;
   private sizeErrorDismiss: HTMLButtonElement | null;
@@ -72,12 +96,25 @@ export class TransmitterController {
   private btnStepPrev: HTMLButtonElement;
   private btnStepNext: HTMLButtonElement;
   private btnReset: HTMLButtonElement;
+  private btnMaximizeQr: HTMLButtonElement | null;
 
   private statusText: HTMLElement;
   private statFrame: HTMLElement;
   private statMode: HTMLElement;
+  private statEta: HTMLElement | null;
   private statRate: HTMLElement;
   private statQrDim: HTMLElement;
+
+  // Focus Modal elements
+  private focusModal: HTMLElement | null;
+  private focusQrStage: HTMLElement | null;
+  private focusCloseBtn: HTMLButtonElement | null;
+  private focusStartPauseBtn: HTMLButtonElement | null;
+  private focusFpsSlider: HTMLInputElement | null;
+  private focusFpsValue: HTMLElement | null;
+  private focusStatusPill: HTMLElement | null;
+  private focusStatusText: HTMLElement | null;
+  private focusEta: HTMLElement | null;
 
   private selectedFiles: File[] = [];
   private worker: Worker;
@@ -86,6 +123,10 @@ export class TransmitterController {
   private resumeAfterInit = false;
   private currentFile: { bytes: Uint8Array; name: string; mime: string } | null = null;
   private metadata: TxMetadata | null = null;
+  private lastFrame: QrFrame | null = null;
+
+  private state: TransmitterState = createInitialTransmitterState();
+  private lastFrameIsRepair: boolean | null = null;
 
   private lookaheadSlots: Array<QrFrame | null> = new Array<QrFrame | null>(
     LOOKAHEAD_CAPACITY,
@@ -103,19 +144,23 @@ export class TransmitterController {
     number,
     { generation: number; resolve: (frame: QrFrame | null) => void }
   >();
-
-  private isPlaying = false;
-  private currentIndex = 0;
+  private isFocusOpen = false;
   private targetFps = 10;
   private highFpsWarned = false;
   private lastCanvasPhase: string | null = null;
   private timerId: number | null = null;
-  private wakeLock: WakeLockSentinel | null = null;
+  private lockedNoticeTimerId: number | null = null;
+  private resizeRafId: number | null = null;
+  private wakeLockManager = new WakeLockManager();
+  private handleLangChange = () => {
+    this.onLanguageChanged();
+  };
 
   constructor(options?: TransmitterControllerOptions) {
     this.fileInput = document.getElementById('txFileInput') as HTMLInputElement;
     this.dropzone = document.getElementById('txDropzone') as HTMLElement;
     this.canvas = document.getElementById('txQrCanvas') as HTMLCanvasElement;
+    this.standardQrStage = document.getElementById('txStandardQrStage');
     const ctx = this.canvas.getContext('2d');
     if (!ctx) throw new Error('Transmitter canvas 2D context unavailable');
     this.ctx = ctx;
@@ -132,6 +177,8 @@ export class TransmitterController {
 
     this.fpsSlider = document.getElementById('txFpsSlider') as HTMLInputElement;
     this.fpsValue = document.getElementById('txFpsValue') as HTMLElement;
+    this.lockedSettingsArea = document.getElementById('txLockedSettingsArea');
+    this.lockedNotice = document.getElementById('txLockedNotice');
     this.fpsWarning = document.getElementById('txFpsWarning');
     this.sizeErrorBanner = document.getElementById('txSizeErrorBanner');
     this.sizeErrorDismiss = document.getElementById('txSizeErrorDismiss') as HTMLButtonElement | null;
@@ -143,12 +190,26 @@ export class TransmitterController {
     this.btnStepPrev = document.getElementById('txBtnStepPrev') as HTMLButtonElement;
     this.btnStepNext = document.getElementById('txBtnStepNext') as HTMLButtonElement;
     this.btnReset = document.getElementById('txBtnReset') as HTMLButtonElement;
+    this.btnMaximizeQr = document.getElementById('txBtnMaximizeQr') as HTMLButtonElement | null;
 
     this.statusText = document.getElementById('txStatusText') as HTMLElement;
     this.statFrame = document.getElementById('txStatFrame') as HTMLElement;
     this.statMode = document.getElementById('txStatMode') as HTMLElement;
+    this.statEta = document.getElementById('txTelemetryEta');
     this.statRate = document.getElementById('txStatRate') as HTMLElement;
     this.statQrDim = document.getElementById('txStatQrDim') as HTMLElement;
+
+    this.focusModal = document.getElementById('qrFocusModal');
+    this.focusQrStage = document.getElementById('txFocusQrStage');
+    this.focusCloseBtn = document.getElementById('txFocusCloseBtn') as HTMLButtonElement | null;
+    this.focusStartPauseBtn = document.getElementById(
+      'txFocusStartPauseBtn',
+    ) as HTMLButtonElement | null;
+    this.focusFpsSlider = document.getElementById('txFocusFpsSlider') as HTMLInputElement | null;
+    this.focusFpsValue = document.getElementById('txFocusFpsValue');
+    this.focusStatusPill = document.getElementById('txFocusStatusPill');
+    this.focusStatusText = document.getElementById('txFocusStatusText');
+    this.focusEta = document.getElementById('txFocusEta');
 
     this.worker = options?.createWorker
       ? options.createWorker()
@@ -166,9 +227,13 @@ export class TransmitterController {
     };
 
     this.targetFps = Number(this.fpsSlider.value) || 10;
+    this.syncFpsDisplays();
     this.updateFpsWarning();
     this.bindEvents();
+    this.syncView();
     this.drawIdlePlaceholder();
+
+    window.addEventListener('airgap:langchange', this.handleLangChange);
   }
 
   private postToWorker(msg: EncodeWorkerRequest, transfer: Transferable[] = []): void {
@@ -207,7 +272,7 @@ export class TransmitterController {
     window.addEventListener('paste', (e) => {
       const txPanel = document.getElementById('panel-tx');
       if (!txPanel || !txPanel.classList.contains('active')) return;
-      if (this.isPlaying) {
+      if (this.state.phase === 'playing') {
         this.statusText.textContent =
           'Stream is active — pause the QR stream before pasting new content.';
         return;
@@ -228,9 +293,10 @@ export class TransmitterController {
         'Clipboard does not contain a supported file or plain text.';
     });
 
-    this.fpsSlider.addEventListener('input', () => {
-      this.targetFps = Number(this.fpsSlider.value) || 10;
-      this.fpsValue.textContent = `${this.targetFps} FPS`;
+    const handleFpsChange = (rawValue: string) => {
+      const parsed = Math.max(1, Math.min(30, Number(rawValue) || 10));
+      this.targetFps = parsed;
+      this.syncFpsDisplays();
       this.updateFpsWarning();
       if (this.targetFps > 25) {
         if (!this.highFpsWarned) {
@@ -244,10 +310,27 @@ export class TransmitterController {
       } else {
         this.highFpsWarned = false;
       }
-      if (this.isPlaying) {
+      if (this.state.phase === 'playing') {
         this.restartTimer();
+        this.syncView();
       }
-      this.updateThroughputEstimate();
+      this.updateThroughputAndEta();
+    };
+
+    this.fpsSlider.addEventListener('input', () => {
+      handleFpsChange(this.fpsSlider.value);
+    });
+
+    this.focusFpsSlider?.addEventListener('input', () => {
+      if (this.focusFpsSlider) {
+        handleFpsChange(this.focusFpsSlider.value);
+      }
+    });
+
+    this.lockedSettingsArea?.addEventListener('click', () => {
+      if (this.hasActiveSession()) {
+        this.showLockedNotice();
+      }
     });
 
     if (this.sizeErrorDismiss && this.sizeErrorBanner) {
@@ -259,8 +342,12 @@ export class TransmitterController {
     }
 
     const rebuildEncoder = () => {
+      if (this.hasActiveSession()) {
+        this.showLockedNotice();
+        return;
+      }
       if (this.currentFile) {
-        const shouldResume = this.isPlaying || this.resumeAfterInit;
+        const shouldResume = this.state.phase === 'playing' || this.resumeAfterInit;
         this.pause();
         this.resumeAfterInit = shouldResume;
         const expectedGen = this.generation + 1;
@@ -275,31 +362,183 @@ export class TransmitterController {
     this.chunkSelect.addEventListener('change', rebuildEncoder);
     this.eccSelect.addEventListener('change', rebuildEncoder);
 
-    this.btnStartPause.addEventListener('click', () => {
-      if (this.isPlaying) {
+    const togglePlayPause = () => {
+      if (this.state.phase === 'playing') {
         this.pause();
       } else {
         this.start();
       }
-    });
+    };
+
+    this.btnStartPause.addEventListener('click', togglePlayPause);
+    this.focusStartPauseBtn?.addEventListener('click', togglePlayPause);
 
     this.btnStepPrev.addEventListener('click', () => {
-      if (!this.encoderReady) return;
-      this.pause();
-      this.currentIndex = Math.max(0, this.currentIndex - 1);
-      void this.renderFrameAt(this.currentIndex);
+      this.step(-1);
     });
 
     this.btnStepNext.addEventListener('click', () => {
-      if (!this.encoderReady) return;
-      this.pause();
-      this.currentIndex += 1;
-      void this.renderFrameAt(this.currentIndex);
+      this.step(1);
     });
 
     this.btnReset.addEventListener('click', () => {
       this.reset();
     });
+
+    this.btnMaximizeQr?.addEventListener('click', () => {
+      this.openFocusModal();
+    });
+
+    this.focusCloseBtn?.addEventListener('click', () => {
+      this.closeFocusModal();
+    });
+
+    this.focusModal?.addEventListener('click', (e) => {
+      if (e.target === this.focusModal) {
+        this.closeFocusModal();
+      }
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.isFocusOpen) {
+        e.preventDefault();
+        this.closeFocusModal();
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      if (typeof window.requestAnimationFrame !== 'function') return;
+      if (this.resizeRafId !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(this.resizeRafId);
+      }
+      this.resizeRafId = window.requestAnimationFrame(() => {
+        this.resizeRafId = null;
+        this.redrawCurrentOrPlaceholder();
+      });
+    });
+  }
+
+  private hasActiveSession(): boolean {
+    return this.state.phase === 'playing' || this.state.phase === 'paused';
+  }
+
+  private onLanguageChanged(): void {
+    this.syncView();
+    if (this.lockedNotice && !this.lockedNotice.hidden) {
+      this.lockedNotice.textContent = appI18n.t('settingsLockedToast');
+    }
+    if (!this.encoderReady) {
+      this.drawIdlePlaceholder();
+    }
+  }
+
+  private syncFpsDisplays(): void {
+    const valStr = String(this.targetFps);
+    const label = `${this.targetFps} FPS`;
+    this.fpsSlider.value = valStr;
+    if (this.focusFpsSlider) this.focusFpsSlider.value = valStr;
+    this.fpsValue.textContent = label;
+    if (this.focusFpsValue) this.focusFpsValue.textContent = label;
+  }
+
+  private updateEncodingLockState(): void {
+    const locked = this.hasActiveSession();
+    this.chunkSelect.disabled = locked;
+    this.eccSelect.disabled = locked;
+    if (this.lockedSettingsArea) {
+      this.lockedSettingsArea.classList.toggle('is-locked', locked);
+      this.lockedSettingsArea.setAttribute?.('aria-disabled', String(locked));
+    }
+    if (!locked) {
+      this.hideLockedNotice();
+    }
+  }
+
+  private showLockedNotice(): void {
+    if (!this.lockedNotice) return;
+    this.lockedNotice.textContent = appI18n.t('settingsLockedToast');
+    this.lockedNotice.hidden = false;
+    if (this.lockedNoticeTimerId !== null && typeof window.clearTimeout === 'function') {
+      window.clearTimeout(this.lockedNoticeTimerId);
+    }
+    if (typeof window.setTimeout === 'function') {
+      this.lockedNoticeTimerId = window.setTimeout(() => {
+        this.hideLockedNotice();
+      }, 5000);
+    }
+  }
+
+  private hideLockedNotice(): void {
+    if (this.lockedNotice) {
+      this.lockedNotice.hidden = true;
+    }
+    if (this.lockedNoticeTimerId !== null && typeof window.clearTimeout === 'function') {
+      window.clearTimeout(this.lockedNoticeTimerId);
+      this.lockedNoticeTimerId = null;
+    }
+  }
+
+  private syncFocusStatusBadge(): void {
+    if (!this.focusStatusPill || !this.focusStatusText) return;
+    let state: 'streaming' | 'paused' | 'ready' | 'idle' = 'idle';
+    let prefix = appI18n.t('badgeIdle');
+
+    if (this.state.phase === 'playing') {
+      state = 'streaming';
+      prefix = appI18n.t('badgeStreaming');
+    } else if (this.state.phase === 'paused' && this.encoderReady) {
+      state = 'paused';
+      prefix = appI18n.t('badgePaused');
+    } else if (this.encoderReady) {
+      state = 'ready';
+      prefix = appI18n.t('badgeReady');
+    }
+
+    this.focusStatusPill.dataset.state = state;
+
+    if (this.lastFrame && this.metadata) {
+      const k = Math.max(1, this.metadata.totalSourcePackets);
+      const frameNum = this.lastFrame.packetIndex + 1;
+      const pct = this.lastFrame.isRepair
+        ? 100
+        : Math.min(100, Math.round((frameNum / k) * 100));
+      this.focusStatusText.textContent = `${prefix} · #${frameNum} (${pct}%)`;
+    } else {
+      this.focusStatusText.textContent = prefix;
+    }
+  }
+
+  openFocusModal(): void {
+    if (this.isFocusOpen || !this.focusModal || !this.focusQrStage) return;
+    this.isFocusOpen = true;
+    this.focusModal.hidden = false;
+    document.body?.classList.add('qr-focus-open');
+    this.focusQrStage.appendChild(this.canvas);
+    this.syncFpsDisplays();
+    this.syncView();
+    this.updateThroughputAndEta();
+    this.redrawCurrentOrPlaceholder();
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => {
+        if (this.isFocusOpen) {
+          this.redrawCurrentOrPlaceholder();
+        }
+      });
+    }
+  }
+
+  closeFocusModal(): void {
+    if (!this.isFocusOpen || !this.focusModal || !this.standardQrStage) return;
+    this.isFocusOpen = false;
+    this.standardQrStage.appendChild(this.canvas);
+    this.focusModal.hidden = true;
+    document.body?.classList.remove('qr-focus-open');
+    this.redrawCurrentOrPlaceholder();
+    this.btnMaximizeQr?.focus();
+  }
+
+  isFocusModalOpen(): boolean {
+    return this.isFocusOpen;
   }
 
   private updateFpsWarning(): void {
@@ -446,8 +685,8 @@ export class TransmitterController {
       description = `Actively streaming QR fountain packets for ${filename ?? 'file'} at ${this.targetFps} FPS.${detail ? ` ${detail}` : ''}`;
       fallbackText = `Streaming RaptorQ QR frames for ${filename ?? 'selected file'}.`;
     } else {
-      description = `Transmission paused for ${filename ?? 'file'} at frame #${this.currentIndex + 1}.${detail ? ` ${detail}` : ''}`;
-      fallbackText = `Paused QR code frame #${this.currentIndex + 1} for ${filename ?? 'selected file'}.`;
+      description = `Transmission paused for ${filename ?? 'file'} at frame #${this.state.currentIndex + 1}.${detail ? ` ${detail}` : ''}`;
+      fallbackText = `Paused QR code frame #${this.state.currentIndex + 1} for ${filename ?? 'selected file'}.`;
     }
 
     updateCanvasDescription(this.canvas, {
@@ -479,7 +718,7 @@ export class TransmitterController {
     this.resumeAfterInit = false;
     this.pause();
     this.currentFile = { bytes, name, mime };
-    this.setStatus('Packaging file & initializing RaptorQ WASM encoder...', 'polite', 'tx-status');
+    this.setStatus(appI18n.t('statusPackaging'), 'polite', 'tx-status');
     await this.initializeEncoder();
   }
 
@@ -496,17 +735,17 @@ export class TransmitterController {
     this.clearLookaheadBuffer();
     this.encoderReady = false;
     this.metadata = null;
-    this.currentIndex = 0;
+    this.lastFrame = null;
+    this.lastFrameIsRepair = null;
+    this.state = transitionReset();
+    this.syncView();
 
     const generation = ++this.generation;
     const chunkSize = Number(this.chunkSelect.value) || 650;
     const eccLevel = (this.eccSelect.value || 'L') as EccLevel;
 
-    this.btnStartPause.disabled = true;
-    this.btnStepPrev.disabled = true;
-    this.btnStepNext.disabled = true;
     this.btnReset.disabled = false;
-    this.statusText.textContent = 'Packaging file & initializing RaptorQ WASM encoder...';
+    this.statusText.textContent = appI18n.t('statusPackaging');
 
     // Copy into a dedicated ArrayBuffer so currentFile.bytes remains intact for
     // subsequent chunk/ECC changes while transferring ownership to the worker.
@@ -551,31 +790,22 @@ export class TransmitterController {
     if (msg.type === 'ready') {
       this.metadata = msg.metadata;
       this.encoderReady = true;
-      this.currentIndex = 0;
+      this.state = transitionLoad(this.metadata.totalSourcePackets);
+      this.lastFrameIsRepair = null;
       this.lastCanvasPhase = null;
       this.clearLookaheadBuffer();
 
       const frame0 = fromTransferableFrame(msg.initialFrame);
-      this.enqueueFrame(frame0);
       this.nextPrefetchIndex = 1;
 
       this.renderMetadata(this.metadata);
-      this.btnStartPause.disabled = false;
-      this.btnStepPrev.disabled = false;
-      this.btnStepNext.disabled = false;
-      this.btnReset.disabled = false;
-      this.btnStartPause.textContent = 'START QR STREAM';
 
       // Render frame 0 immediately so the user can align the receiver camera.
       this.renderFrame(frame0);
+      this.syncView('polite');
       this.updateCanvasA11y(
         'ready',
         `Showing frame #1 of ${this.metadata.totalSourcePackets} source blocks.`,
-      );
-      this.setStatus(
-        `Ready to stream ${this.metadata.totalSourcePackets} source blocks + unlimited RaptorQ repair packets.`,
-        'polite',
-        'tx-status',
       );
 
       const resolveInit = this.pendingInitResolver;
@@ -588,10 +818,10 @@ export class TransmitterController {
       this.batchInFlight = false;
       for (const wireFrame of msg.frames) {
         const frame = fromTransferableFrame(wireFrame);
-        if (frame.packetIndex < this.currentIndex) continue;
+        if (frame.packetIndex <= this.state.currentIndex) continue;
         if (!this.enqueueFrame(frame)) break;
       }
-      if (this.isPlaying) {
+      if (this.state.phase === 'playing') {
         this.maybeRefillBuffer();
       }
       return;
@@ -674,12 +904,12 @@ export class TransmitterController {
     this.lookaheadHead = 0;
     this.lookaheadTail = 0;
     this.lookaheadSize = 0;
-    this.nextPrefetchIndex = this.currentIndex;
+    this.nextPrefetchIndex = this.state.currentIndex + 1;
     this.batchInFlight = false;
   }
 
   private maybeRefillBuffer(): void {
-    if (!this.encoderReady || !this.isPlaying || this.batchInFlight) {
+    if (!this.encoderReady || this.state.phase !== 'playing' || this.batchInFlight) {
       return;
     }
     if (this.lookaheadSize > LOOKAHEAD_LOW_WATER) {
@@ -723,36 +953,39 @@ export class TransmitterController {
 
     this.metaPackets.textContent = `${meta.totalSourcePackets} source blocks (Session #${meta.sessionId.toString(16).toUpperCase()})`;
     this.metaSha.textContent = meta.sha256;
-    this.updateThroughputEstimate();
+    this.updateThroughputAndEta();
   }
 
-  private updateThroughputEstimate(): void {
+  private updateThroughputAndEta(): void {
     if (!this.metadata) {
       this.statRate.textContent = '0.0 KB/s';
+      if (this.statEta) this.statEta.textContent = '0:00';
+      if (this.focusEta) this.focusEta.textContent = '0:00';
       return;
     }
     const kbps = (this.metadata.symbolSize * this.targetFps) / 1024;
     this.statRate.textContent = `${kbps.toFixed(1)} KB/s`;
+
+    const etaStr = formatDuration(this.metadata.totalSourcePackets / this.targetFps);
+    if (this.statEta) this.statEta.textContent = etaStr;
+    if (this.focusEta) this.focusEta.textContent = etaStr;
   }
 
   start(): void {
-    if (!this.encoderReady || this.isPlaying) return;
+    if (!this.encoderReady) return;
+    const next = transitionStart(this.state);
+    if (next === this.state) return;
     this.resumeAfterInit = false;
-    this.isPlaying = true;
-    this.btnStartPause.textContent = 'PAUSE STREAM';
-    this.btnStartPause.classList.add('active-stream');
-    this.setStatus(
-      `Streaming RaptorQ fountain codes at ${this.targetFps} FPS. Receiver can join at any frame.`,
-      'polite',
-      'tx-status',
-    );
+    this.state = next;
+    this.syncView('polite');
     this.updateCanvasA11y('streaming');
-    void this.requestWakeLock();
+    void this.wakeLockManager.acquire();
 
-    // Align lookahead buffer with currentIndex before starting ticks.
+    // Align lookahead buffer with the next frame to display before starting ticks.
+    const targetNextIndex = this.state.currentIndex + 1;
     while (this.lookaheadSize > 0) {
       const head = this.peekFrame();
-      if (head && head.packetIndex < this.currentIndex) {
+      if (head && head.packetIndex < targetNextIndex) {
         this.dequeueFrame();
       } else {
         break;
@@ -760,10 +993,10 @@ export class TransmitterController {
     }
     const head = this.peekFrame();
     if (!head) {
-      this.nextPrefetchIndex = this.currentIndex;
-    } else if (head.packetIndex !== this.currentIndex) {
+      this.nextPrefetchIndex = targetNextIndex;
+    } else if (head.packetIndex !== targetNextIndex) {
       this.clearLookaheadBuffer();
-      this.nextPrefetchIndex = this.currentIndex;
+      this.nextPrefetchIndex = targetNextIndex;
     }
 
     this.maybeRefillBuffer();
@@ -771,32 +1004,38 @@ export class TransmitterController {
   }
 
   pause(): void {
-    const wasPlaying = this.isPlaying;
-    this.isPlaying = false;
     this.resumeAfterInit = false;
-    if (this.timerId !== null) {
-      window.clearInterval(this.timerId);
-      this.timerId = null;
-    }
-    this.releaseWakeLock();
-    if (this.encoderReady) {
-      this.btnStartPause.textContent = 'RESUME STREAM';
-      this.btnStartPause.classList.remove('active-stream');
-      if (wasPlaying) {
-        this.setStatus(`Paused at frame #${this.currentIndex}.`, 'polite', 'tx-status');
-        this.updateCanvasA11y('paused');
-      } else {
-        this.statusText.textContent = `Paused at frame #${this.currentIndex}.`;
-      }
-    }
+    const next = transitionPause(this.state);
+    if (next === this.state) return;
+    this.stopTimer();
+    this.wakeLockManager.release();
+    this.state = next;
+    this.syncView('polite');
+    this.updateCanvasA11y('paused');
+  }
+
+  private step(delta: -1 | 1): void {
+    if (!this.encoderReady) return;
+    const next = transitionStep(this.state, delta);
+    if (next === this.state) return;
+    this.resumeAfterInit = false;
+    this.stopTimer();
+    this.wakeLockManager.release();
+    this.state = next;
+    this.lastFrameIsRepair = null;
+    this.syncView('polite');
+    this.updateCanvasA11y('paused');
+    void this.renderFrameAt(this.state.currentIndex);
   }
 
   reset(): void {
     this.resumeAfterInit = false;
-    this.pause();
+    this.stopTimer();
+    this.wakeLockManager.release();
     const generation = ++this.generation;
     this.encoderReady = false;
     this.settlePendingRequests(false);
+    this.state = transitionReset();
     this.clearLookaheadBuffer();
     this.postToWorker({
       type: 'dispose',
@@ -806,7 +1045,8 @@ export class TransmitterController {
 
     this.currentFile = null;
     this.metadata = null;
-    this.currentIndex = 0;
+    this.lastFrame = null;
+    this.lastFrameIsRepair = null;
     this.lastCanvasPhase = null;
     this.fileInput.value = '';
     if (this.fileListContainer) {
@@ -817,35 +1057,35 @@ export class TransmitterController {
     }
     this.clearSizeBanners();
     this.metaCard.style.display = 'none';
-    this.btnStartPause.disabled = true;
-    this.btnStepPrev.disabled = true;
-    this.btnStepNext.disabled = true;
-    this.btnReset.disabled = true;
-    this.btnStartPause.textContent = 'START QR STREAM';
-    this.btnStartPause.classList.remove('active-stream');
     this.statFrame.textContent = '—';
-    this.statMode.textContent = 'IDLE';
+    if (this.statEta) this.statEta.textContent = '0:00';
+    if (this.focusEta) this.focusEta.textContent = '0:00';
     this.statRate.textContent = '0.0 KB/s';
     this.statQrDim.textContent = '—';
-    this.setStatus(
-      'Select or drop any file to initialize the Rust/WASM RaptorQ fountain encoder.',
-      'polite',
-      'tx-status',
-    );
+    this.syncView('polite');
     this.drawIdlePlaceholder();
   }
 
-  private restartTimer(): void {
+  private stopTimer(): void {
     if (this.timerId !== null) {
       window.clearInterval(this.timerId);
+      this.timerId = null;
     }
+  }
+
+  private restartTimer(): void {
+    this.stopTimer();
     const intervalMs = Math.max(16, Math.round(1000 / this.targetFps));
     this.timerId = window.setInterval(() => {
-      if (!this.isPlaying || !this.encoderReady || !this.metadata) return;
+      if (this.state.phase !== 'playing' || !this.encoderReady || !this.metadata) return;
+
+      const nextState = transitionTick(this.state);
+      if (nextState === this.state) return;
+      const targetIndex = nextState.currentIndex;
 
       while (this.lookaheadSize > 0) {
         const head = this.peekFrame();
-        if (head && head.packetIndex < this.currentIndex) {
+        if (head && head.packetIndex < targetIndex) {
           this.dequeueFrame();
         } else {
           break;
@@ -853,21 +1093,71 @@ export class TransmitterController {
       }
 
       const next = this.peekFrame();
-      if (!next || next.packetIndex !== this.currentIndex) {
+      if (!next || next.packetIndex !== targetIndex) {
         // Buffer empty or misaligned: skip advancing currentIndex without blocking UI thread.
-        if (next && next.packetIndex > this.currentIndex) {
+        if (next && next.packetIndex > targetIndex) {
           this.clearLookaheadBuffer();
-          this.nextPrefetchIndex = this.currentIndex;
+          this.nextPrefetchIndex = targetIndex;
         }
         this.maybeRefillBuffer();
         return;
       }
 
       const frame = this.dequeueFrame()!;
+      this.state = nextState;
       this.renderFrame(frame);
-      this.currentIndex += 1;
+      this.syncView();
       this.maybeRefillBuffer();
     }, intervalMs);
+  }
+
+  private syncView(announce: 'polite' | 'assertive' | 'silent' = 'silent'): void {
+    const vm = getTransmitterViewModel(
+      this.state,
+      this.targetFps,
+      this.lastFrameIsRepair ?? undefined,
+    );
+
+    const startPauseLabel =
+      this.state.phase === 'playing'
+        ? appI18n.t('btnPauseFreeze')
+        : this.state.phase === 'paused'
+          ? appI18n.t('btnResumeStream')
+          : appI18n.t('btnStartStream');
+
+    this.btnStartPause.disabled = vm.startPauseDisabled;
+    this.btnStartPause.textContent = startPauseLabel;
+    this.btnStartPause.classList.toggle('active-stream', vm.activeStream);
+    if (this.focusStartPauseBtn) {
+      this.focusStartPauseBtn.disabled = vm.startPauseDisabled;
+      this.focusStartPauseBtn.textContent = startPauseLabel;
+    }
+    this.btnStepPrev.disabled = vm.stepPrevDisabled;
+    this.btnStepNext.disabled = vm.stepNextDisabled;
+    this.btnReset.disabled = vm.resetDisabled;
+
+    this.statMode.textContent = vm.modeLabel;
+    if (vm.modeDataset === null) {
+      delete this.statMode.dataset.mode;
+    } else {
+      this.statMode.dataset.mode = vm.modeDataset;
+    }
+
+    this.updateEncodingLockState();
+    this.syncFocusStatusBadge();
+
+    let statusText: string;
+    if (this.state.phase === 'idle') {
+      statusText = appI18n.t('statusIdle');
+    } else if (this.state.phase === 'playing') {
+      statusText = appI18n.t('statusStreaming', { fps: this.targetFps });
+    } else if (this.state.phase === 'paused') {
+      statusText = appI18n.t('statusPaused', { index: this.state.currentIndex + 1 });
+    } else {
+      statusText = appI18n.t('statusReady', { k: this.state.totalSourcePackets });
+    }
+
+    this.setStatus(statusText, announce, 'tx-status');
   }
 
   async renderFrameAt(index: number): Promise<QrFrame | null> {
@@ -913,24 +1203,25 @@ export class TransmitterController {
 
   private renderFrame(frame: QrFrame): void {
     if (!this.metadata) return;
+    this.lastFrame = frame;
     this.drawQrMatrix(frame);
 
     const k = this.metadata.totalSourcePackets;
-    this.statFrame.textContent = frame.isRepair
-      ? `#${frame.packetIndex} (R+${frame.packetIndex - k + 1})`
-      : `#${frame.packetIndex + 1} / ${k}`;
+    this.lastFrameIsRepair = frame.isRepair;
+    this.statFrame.textContent = formatFrameLabel(frame.packetIndex, k, frame.isRepair);
     const phase = frame.isRepair ? 'repair' : 'systematic';
     this.statMode.textContent = frame.isRepair ? 'RAPTORQ REPAIR' : 'SYSTEMATIC';
     this.statMode.dataset.mode = phase;
     this.statQrDim.textContent = `${frame.width}×${frame.width} (${frame.wireBytes} B)`;
+    this.syncFocusStatusBadge();
     // Update canvas description only on phase transition (never every 60 FPS frame)
-    if (this.isPlaying && phase !== this.lastCanvasPhase) {
+    if (this.state.phase === 'playing' && phase !== this.lastCanvasPhase) {
       this.lastCanvasPhase = phase;
       const phaseDetail = frame.isRepair
         ? 'Emitting RaptorQ repair packets.'
         : `Emitting systematic source blocks (${k} total).`;
       this.updateCanvasA11y('streaming', phaseDetail);
-    } else if (!this.isPlaying) {
+    } else if (this.state.phase !== 'playing') {
       this.lastCanvasPhase = phase;
       const phaseLabel = frame.isRepair
         ? 'RaptorQ repair frame'
@@ -939,10 +1230,42 @@ export class TransmitterController {
     }
   }
 
+  private getTargetCanvasSize(): number {
+    const container = this.canvas.parentElement;
+    const fallback = this.isFocusOpen ? 560 : 420;
+    if (!container) return fallback;
+
+    const rect = container.getBoundingClientRect();
+    const styles = window.getComputedStyle(container);
+    const padX =
+      (Number.parseFloat(styles.paddingLeft) || 0) + (Number.parseFloat(styles.paddingRight) || 0);
+    const padY =
+      (Number.parseFloat(styles.paddingTop) || 0) + (Number.parseFloat(styles.paddingBottom) || 0);
+    const innerWidth = Math.floor(rect.width - padX);
+    const innerHeight = Math.floor(rect.height - padY);
+    const measured = Math.min(innerWidth, innerHeight > 0 ? innerHeight : innerWidth);
+
+    if (!Number.isFinite(measured) || measured < 120) {
+      return fallback;
+    }
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const minSize = this.isFocusOpen ? 580 : 420;
+    return Math.min(1200, Math.max(minSize, Math.round(measured * dpr)));
+  }
+
+  private redrawCurrentOrPlaceholder(): void {
+    if (this.lastFrame) {
+      this.drawQrMatrix(this.lastFrame);
+    } else {
+      this.drawIdlePlaceholder();
+    }
+  }
+
   private drawQrMatrix(frame: QrFrame): void {
     const quietZone = 4; // Spec-compliant 4-module pure white quiet zone
     const totalModules = frame.width + quietZone * 2;
-    const targetPx = 480;
+    const targetPx = this.getTargetCanvasSize();
     const scale = Math.max(2, Math.floor(targetPx / totalModules));
     const canvasDim = totalModules * scale;
 
@@ -970,25 +1293,26 @@ export class TransmitterController {
   }
 
   private drawIdlePlaceholder(): void {
-    const dim = 420;
+    const dim = this.getTargetCanvasSize();
     this.canvas.width = dim;
     this.canvas.height = dim;
     this.ctx.fillStyle = '#FFFFFF';
     this.ctx.fillRect(0, 0, dim, dim);
 
+    const inset = Math.round(dim * 0.06);
     this.ctx.strokeStyle = '#d0d7de';
     this.ctx.lineWidth = 2;
     this.ctx.setLineDash([8, 8]);
-    this.ctx.strokeRect(24, 24, dim - 48, dim - 48);
+    this.ctx.strokeRect(inset, inset, dim - inset * 2, dim - inset * 2);
     this.ctx.setLineDash([]);
 
     this.ctx.fillStyle = '#24292f';
     this.ctx.font = '600 16px ui-monospace, SFMono-Regular, Menlo, monospace';
     this.ctx.textAlign = 'center';
-    this.ctx.fillText('AIRGAP OPTICAL VIEWPORT', dim / 2, dim / 2 - 10);
+    this.ctx.fillText(appI18n.t('placeholderTitle'), dim / 2, dim / 2 - 10);
     this.ctx.fillStyle = '#57606a';
     this.ctx.font = '13px ui-monospace, SFMono-Regular, Menlo, monospace';
-    this.ctx.fillText('Select a file to emit RaptorQ QR stream', dim / 2, dim / 2 + 16);
+    this.ctx.fillText(appI18n.t('placeholderSubtitle'), dim / 2, dim / 2 + 16);
     this.updateCanvasA11y('idle');
   }
 
@@ -1000,25 +1324,20 @@ export class TransmitterController {
     return this.metadata;
   }
 
+  getCurrentIndex(): number {
+    return this.state.currentIndex;
+  }
+
+  getTargetFps(): number {
+    return this.targetFps;
+  }
+
   destroy(): void {
+    if (typeof window.removeEventListener === 'function') {
+      window.removeEventListener('airgap:langchange', this.handleLangChange);
+    }
     this.reset();
+    this.wakeLockManager.dispose();
     this.worker.terminate();
-  }
-
-  private async requestWakeLock(): Promise<void> {
-    try {
-      if ('wakeLock' in navigator && navigator.wakeLock) {
-        this.wakeLock = await navigator.wakeLock.request('screen');
-      }
-    } catch {
-      this.wakeLock = null;
-    }
-  }
-
-  private releaseWakeLock(): void {
-    if (this.wakeLock) {
-      void this.wakeLock.release().catch(() => undefined);
-      this.wakeLock = null;
-    }
   }
 }
