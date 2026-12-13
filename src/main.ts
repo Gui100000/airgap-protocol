@@ -2,6 +2,7 @@ import { registerSW } from 'virtual:pwa-register';
 import { announcePolite, setupRovingTablist } from './a11y.ts';
 import { appI18n } from './i18n.ts';
 import { ReceiverController } from './receiver.ts';
+import { setupReducedMotion, type ReducedMotionController } from './reduced-motion.ts';
 import './styles.css';
 import { TransmitterController } from './transmitter.ts';
 import { ensureWasmReady } from './wasm-bridge.ts';
@@ -11,6 +12,7 @@ declare global {
     __AIRGAP_APP__?: {
       tx: TransmitterController;
       rx: ReceiverController;
+      reducedMotion: ReducedMotionController;
     };
   }
 }
@@ -288,6 +290,7 @@ function setupEngineStatusBanner(tx: TransmitterController, rx: ReceiverControll
 }
 
 function bootstrap(): void {
+  const reducedMotion = setupReducedMotion();
   syncTopNavHeight();
   setupOfflineBadge();
   setupLanguageToggle();
@@ -296,7 +299,7 @@ function bootstrap(): void {
   const rx = new ReceiverController();
   setupTabs(tx, rx);
 
-  window.__AIRGAP_APP__ = { tx, rx };
+  window.__AIRGAP_APP__ = { tx, rx, reducedMotion };
 
   setupEngineStatusBanner(tx, rx);
 }

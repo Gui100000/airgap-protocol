@@ -121,6 +121,39 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
+}
+
+.motion-toggle {
+  appearance: none;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-glow);
+  background: var(--bg-tertiary);
+  color: var(--neon-cyan);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.motion-toggle:hover {
+  border-color: var(--neon-cyan);
+  box-shadow: 0 0 12px rgba(0, 240, 255, 0.28);
+}
+
+.motion-toggle:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: 0 0 0 2px var(--focus-ring-inner), 0 0 14px var(--focus-ring-glow);
+}
+
+.motion-toggle.is-reduced {
+  border-color: var(--neon-amber);
+  color: var(--neon-amber);
+  background: rgba(255, 183, 3, 0.1);
 }
 
 .lang-toggle-btn {
@@ -1657,4 +1690,75 @@ body {
     width: auto;
     max-width: none;
   }
+}
+
+@media (max-width: 640px) {
+  .top-nav {
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    gap: 8px;
+  }
+
+  .header-actions {
+    width: 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .motion-toggle,
+  .offline-badge,
+  .lang-toggle {
+    font-size: 0.68rem;
+    padding: 4px 8px;
+  }
+}
+
+/* Reduced Motion (WCAG 2.2 SC 2.2.2 & SC 2.3.3 / C39) */
+@media (prefers-reduced-motion: reduce) {
+  body:not([data-reduced-motion='false']) .scanline,
+  body:not([data-reduced-motion='false']) .scanline.active {
+    animation: none;
+    display: none;
+  }
+
+  body:not([data-reduced-motion='false']) .toast,
+  body:not([data-reduced-motion='false']) .engine-icon-spinner,
+  body:not([data-reduced-motion='false']) .overlay-spinner {
+    animation: none;
+  }
+
+  body:not([data-reduced-motion='false']) .tab-btn,
+  body:not([data-reduced-motion='false']) .dropzone,
+  body:not([data-reduced-motion='false']) .btn-primary,
+  body:not([data-reduced-motion='false']) .btn-secondary,
+  body:not([data-reduced-motion='false']) .progress-fill,
+  body:not([data-reduced-motion='false']) .motion-toggle,
+  body:not([data-reduced-motion='false']) .lang-toggle,
+  body:not([data-reduced-motion='false']) .offline-badge {
+    transition: none;
+  }
+}
+
+body[data-reduced-motion='true'] .scanline,
+body[data-reduced-motion='true'] .scanline.active {
+  animation: none;
+  display: none;
+}
+
+body[data-reduced-motion='true'] .toast,
+body[data-reduced-motion='true'] .engine-icon-spinner,
+body[data-reduced-motion='true'] .overlay-spinner {
+  animation: none;
+}
+
+body[data-reduced-motion='true'] .tab-btn,
+body[data-reduced-motion='true'] .dropzone,
+body[data-reduced-motion='true'] .btn-primary,
+body[data-reduced-motion='true'] .btn-secondary,
+body[data-reduced-motion='true'] .progress-fill,
+body[data-reduced-motion='true'] .motion-toggle,
+body[data-reduced-motion='true'] .lang-toggle,
+body[data-reduced-motion='true'] .offline-badge {
+  transition: none;
 }
