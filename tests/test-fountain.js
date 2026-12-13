@@ -94,6 +94,129 @@ async function runTests() {
     passedTests++;
   }
 
+  // TEST 3B: Compression / Decompression Input Types, Error Handling, and Stream Fallbacks
+  process.stdout.write('• Testing: Compression / Decompression Inputs, Error Paths & Fallbacks ... ');
+  try {
+    const origCompressionStream = globalThis.CompressionStream;
+    const origDecompressionStream = globalThis.DecompressionStream;
+    const origWarn = console.warn;
+    const origError = console.error;
+
+    const sampleText = 'OPTX-STREAM-HELPER '.repeat(200);
+    const sampleBytes = new TextEncoder().encode(sampleText);
+
+    try {
+      // 1. Both Uint8Array and ArrayBuffer inputs for compress and decompress
+      if (typeof origCompressionStream !== 'undefined' && typeof origDecompressionStream !== 'undefined') {
+        const compFromUint8 = await ProtocolEngine.compress(sampleBytes);
+        assert(compFromUint8 instanceof Uint8Array, 'compress(Uint8Array) must return Uint8Array');
+        assert(compFromUint8.byteLength < sampleBytes.byteLength, 'compress(Uint8Array) should reduce repetitive payload size');
+
+        const compArrayBuffer = compFromUint8.buffer.slice(
+          compFromUint8.byteOffset,
+          compFromUint8.byteOffset + compFromUint8.byteLength
+        );
+        const decompFromArrayBuffer = await ProtocolEngine.decompress(compArrayBuffer);
+        assert(decompFromArrayBuffer instanceof Uint8Array, 'decompress(ArrayBuffer) must return Uint8Array');
+        assert(new TextDecoder().decode(decompFromArrayBuffer) === sampleText, 'decompress(ArrayBuffer) must match original text');
+
+        const compFromArrayBuffer = await ProtocolEngine.compress(sampleBytes.buffer);
+        const decompFromUint8 = await ProtocolEngine.decompress(compFromArrayBuffer);
+        assert(new TextDecoder().decode(decompFromUint8) === sampleText, 'compress(ArrayBuffer) -> decompress(Uint8Array) must match original text');
+      }
+
+      // 2. compress error fallback: logs warning and returns uncompressed Uint8Array
+      const warnCalls = [];
+      console.warn = (...args) => warnCalls.push(args);
+      globalThis.CompressionStream = class FailingCompressionStream {
+        constructor() {
+          this.writable = {
+            getWriter: () => ({
+              write: () => {},
+              close: () => {}
+            })
+          };
+          this.readable = {
+            getReader: () => ({
+              read: async () => {
+                throw new Error('Simulated CompressionStream failure');
+              }
+            })
+          };
+        }
+      };
+
+      const fallbackFromUint8 = await ProtocolEngine.compress(sampleBytes);
+      assert(fallbackFromUint8 === sampleBytes, 'compress error fallback should return input Uint8Array');
+      assert(warnCalls.length === 1, 'compress error fallback should log via console.warn');
+
+      const fallbackFromBuf = await ProtocolEngine.compress(sampleBytes.buffer);
+      assert(fallbackFromBuf instanceof Uint8Array, 'compress(ArrayBuffer) error fallback should return Uint8Array');
+      assert(Buffer.compare(Buffer.from(fallbackFromBuf), Buffer.from(sampleBytes)) === 0, 'compress(ArrayBuffer) error fallback should preserve bytes');
+      assert(warnCalls.length === 2, 'compress(ArrayBuffer) error fallback should log via console.warn');
+
+      // 3. decompress error rethrow: logs error and rethrows
+      const errorCalls = [];
+      console.error = (...args) => errorCalls.push(args);
+      const expectedDecompErr = new Error('Simulated DecompressionStream failure');
+      globalThis.DecompressionStream = class FailingDecompressionStream {
+        constructor() {
+          this.writable = {
+            getWriter: () => ({
+              write: () => {},
+              close: () => {}
+            })
+          };
+          this.readable = {
+            getReader: () => ({
+              read: async () => {
+                throw expectedDecompErr;
+              }
+            })
+          };
+        }
+      };
+
+      let caughtDecompErr = null;
+      try {
+        await ProtocolEngine.decompress(sampleBytes);
+      } catch (err) {
+        caughtDecompErr = err;
+      }
+      assert(caughtDecompErr === expectedDecompErr, 'decompress must rethrow stream errors');
+      assert(errorCalls.length === 1, 'decompress error path must log via console.error');
+
+      // 4. Unavailable stream globals fallback
+      globalThis.CompressionStream = undefined;
+      globalThis.DecompressionStream = undefined;
+
+      const noStreamCompUint8 = await ProtocolEngine.compress(sampleBytes);
+      assert(noStreamCompUint8 === sampleBytes, 'compress without CompressionStream should return input Uint8Array');
+
+      const noStreamCompBuf = await ProtocolEngine.compress(sampleBytes.buffer);
+      assert(noStreamCompBuf instanceof Uint8Array, 'compress(ArrayBuffer) without CompressionStream should return Uint8Array');
+      assert(Buffer.compare(Buffer.from(noStreamCompBuf), Buffer.from(sampleBytes)) === 0, 'compress(ArrayBuffer) without CompressionStream should preserve bytes');
+
+      const noStreamDecompUint8 = await ProtocolEngine.decompress(sampleBytes);
+      assert(noStreamDecompUint8 instanceof Uint8Array, 'decompress(Uint8Array) without DecompressionStream should return Uint8Array');
+      assert(Buffer.compare(Buffer.from(noStreamDecompUint8), Buffer.from(sampleBytes)) === 0, 'decompress(Uint8Array) without DecompressionStream should preserve bytes');
+
+      const noStreamDecompBuf = await ProtocolEngine.decompress(sampleBytes.buffer);
+      assert(noStreamDecompBuf instanceof Uint8Array, 'decompress(ArrayBuffer) without DecompressionStream should return Uint8Array');
+      assert(Buffer.compare(Buffer.from(noStreamDecompBuf), Buffer.from(sampleBytes)) === 0, 'decompress(ArrayBuffer) without DecompressionStream should preserve bytes');
+    } finally {
+      globalThis.CompressionStream = origCompressionStream;
+      globalThis.DecompressionStream = origDecompressionStream;
+      console.warn = origWarn;
+      console.error = origError;
+    }
+
+    console.log('✅ PASSED');
+    passedTests++;
+  } catch (e) {
+    console.log('❌ FAILED:', e.message);
+  }
+
   // TEST 4: Fountain Systematic Mode (0% loss, exactly K packets)
   process.stdout.write('• Testing: Fountain Systematic Mode (0% loss, K packets) ... ');
   try {
@@ -334,6 +457,63 @@ async function runTests() {
       [0],
       'K=0 boundary'
     );
+
+    console.log('✅ PASSED');
+    passedTests++;
+  } catch (e) {
+    console.log('❌ FAILED:', e.message);
+  }
+
+  // TEST 9: True Per-Block Constellation State Tracking (Systematic=1 vs Fountain Repaired=2)
+  process.stdout.write('• Testing: Per-Block State Tracking (Systematic=1 vs Fountain Repaired=2) ... ');
+  try {
+    const sourceData = new Uint8Array(2560);
+    for (let i = 0; i < sourceData.length; i++) sourceData[i] = (i * 13 + 7) & 0xFF;
+
+    const chunkSize = 256;
+    const { blocks, K } = FountainCodec.chunkBuffer(sourceData.buffer, chunkSize);
+    assert(K === 10, `Expected K=10, got ${K}`);
+
+    const fileId = 0x55667788;
+    const soliton = new RobustSolitonDistribution(K);
+    const solver = new GF2Solver(K, chunkSize);
+    const dropped = new Set([0, 3, 7]);
+
+    // Deliver out-of-order systematic packets, skipping dropped indices
+    for (let i = K - 1; i >= 0; i--) {
+      if (dropped.has(i)) continue;
+      const neighbors = FountainCodec.getPacketNeighbors(fileId, i, K, soliton);
+      const payload = new Uint8Array(chunkSize);
+      for (const n of neighbors) FountainCodec.xorBuffers(payload, blocks[n]);
+      solver.addPacket(i, payload, fileId);
+      assert(solver.blockStates[i] === 1, `Systematic block ${i} must have state 1`);
+      for (const d of dropped) {
+        assert(solver.blockStates[d] === 0, `Missing block ${d} must remain state 0`);
+      }
+    }
+    assert(!solver.isComplete(), 'Should not be complete with 3 dropped systematic blocks');
+
+    // Deliver fountain repair packets until complete
+    let idx = K;
+    while (!solver.isComplete() && idx < K * 8) {
+      const neighbors = FountainCodec.getPacketNeighbors(fileId, idx, K, soliton);
+      const payload = new Uint8Array(chunkSize);
+      for (const n of neighbors) FountainCodec.xorBuffers(payload, blocks[n]);
+      solver.addPacket(idx, payload, fileId);
+      idx++;
+    }
+
+    assert(solver.isComplete(), 'Solver should complete with fountain repair packets');
+    for (let i = 0; i < K; i++) {
+      const expectedState = dropped.has(i) ? 2 : 1;
+      assert(
+        solver.blockStates[i] === expectedState,
+        `Block ${i} expected state ${expectedState}, got ${solver.blockStates[i]}`
+      );
+    }
+
+    const reconstructed = solver.reconstructBuffer(sourceData.byteLength);
+    assert(Buffer.compare(Buffer.from(sourceData.buffer), Buffer.from(reconstructed)) === 0, 'Reconstruction mismatch');
 
     console.log('✅ PASSED');
     passedTests++;
