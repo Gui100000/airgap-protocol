@@ -157,9 +157,15 @@
           </div>
 
           <div id="txDropzone" class="dropzone">
-            <input type="file" id="txFileInput" multiple aria-label="Select file(s) to transmit" />
-            <div class="dropzone-title">Drop file(s) here, click to browse, or paste (Ctrl+V)</div>
-            <div class="dropzone-hint">Single or multiple files (auto-packed as .zip) · up to 30 MB recommended, max 100 MB · 100% client-side in Rust/WebAssembly</div>
+            <input
+              type="file"
+              id="txFileInput"
+              multiple
+              aria-labelledby="txDropzoneTitle"
+              aria-describedby="txDropzoneHint"
+            />
+            <div id="txDropzoneTitle" class="dropzone-title">Drop file(s) here, click to browse, or paste (Ctrl+V)</div>
+            <div id="txDropzoneHint" class="dropzone-hint">Single or multiple files (auto-packed as .zip) · up to 30 MB recommended, max 100 MB · 100% client-side in Rust/WebAssembly</div>
           </div>
 
           <div id="txMetaCard" class="meta-card">
@@ -194,10 +200,10 @@
           </div>
 
           <div class="control-group">
-            <label class="control-label" for="txFpsSlider">
-              <span>Frame Rate (FPS)</span>
+            <div class="control-label">
+              <label for="txFpsSlider">Frame Rate (FPS)</label>
               <strong id="txFpsValue">10 FPS</strong>
-            </label>
+            </div>
             <input
               type="range"
               id="txFpsSlider"
@@ -353,7 +359,7 @@
 
           <div id="rxCameraSelectGroup" class="control-group" style="display: none">
             <label class="control-label" for="rxCameraSelect">Camera Source</label>
-            <select id="rxCameraSelect" class="select-input" style="display: none" aria-label="Select camera">
+            <select id="rxCameraSelect" class="select-input" style="display: none">
             </select>
           </div>
 
