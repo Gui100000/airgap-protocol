@@ -1,6 +1,9 @@
 use airgap_wasm::base45;
 use airgap_wasm::fountain::{FountainReceiver, FountainTransmitter};
-use airgap_wasm::framing::{pack_file, sha256_hex, unpack_file};
+use airgap_wasm::framing::{
+    pack_file, sha256_hex, unpack_file, FileMetadata, CONTAINER_MAGIC, FLAG_LZ4_COMPRESSED,
+    MAX_UNCOMPRESSED_SIZE,
+};
 use airgap_wasm::qr::{encode_qr_matrix, parse_ec_level, render_matrix_to_luma, QrFrameDecoder};
 
 fn pseudo_random_bytes(len: usize, seed: u64) -> Vec<u8> {
@@ -72,6 +75,141 @@ fn framing_detects_sha256_corruption() {
 
     let err = unpack_file(&packed.container).expect_err("corrupted payload must fail SHA-256");
     assert!(err.contains("SHA-256"), "unexpected error: {err}");
+}
+
+fn build_raw_container(flags: u8, metadata: &FileMetadata, payload: &[u8]) -> Vec<u8> {
+    let meta_json = serde_json::to_vec(metadata).expect("serialize metadata");
+    let mut container = Vec::with_capacity(4 + 1 + 4 + meta_json.len() + 4 + payload.len());
+    container.extend_from_slice(CONTAINER_MAGIC);
+    container.push(flags);
+    container.extend_from_slice(&(meta_json.len() as u32).to_le_bytes());
+    container.extend_from_slice(&meta_json);
+    container.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    container.extend_from_slice(payload);
+    container
+}
+
+#[test]
+fn framing_rejects_oversized_lz4_size_prefix_mismatch() {
+    let metadata = FileMetadata {
+        filename: "bomb.bin".to_string(),
+        mime_type: "application/octet-stream".to_string(),
+        original_size: 16,
+        sha256: sha256_hex(&[0u8; 16]),
+    };
+    let mut payload = Vec::with_capacity(5);
+    payload.extend_from_slice(&(256u32 * 1024 * 1024).to_le_bytes());
+    payload.push(0x00);
+
+    let container = build_raw_container(FLAG_LZ4_COMPRESSED, &metadata, &payload);
+    let err = unpack_file(&container).expect_err("mismatched 256 MiB LZ4 prefix must fail");
+    assert!(
+        err.contains("size prefix mismatch"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn framing_rejects_metadata_original_size_exceeding_max() {
+    let oversized = (MAX_UNCOMPRESSED_SIZE as u64) + 1;
+    let metadata = FileMetadata {
+        filename: "huge.bin".to_string(),
+        mime_type: "application/octet-stream".to_string(),
+        original_size: oversized,
+        sha256: "0".repeat(64),
+    };
+    let mut payload = Vec::with_capacity(5);
+    payload.extend_from_slice(&(oversized as u32).to_le_bytes());
+    payload.push(0x00);
+
+    let container = build_raw_container(FLAG_LZ4_COMPRESSED, &metadata, &payload);
+    let err = unpack_file(&container).expect_err("original_size above MAX_UNCOMPRESSED_SIZE must fail");
+    assert!(
+        err.contains("exceeds maximum allowed size"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn framing_rejects_truncated_compressed_payload() {
+    let metadata = FileMetadata {
+        filename: "short.bin".to_string(),
+        mime_type: "application/octet-stream".to_string(),
+        original_size: 4,
+        sha256: sha256_hex(&[0u8; 4]),
+    };
+    for payload in [&[][..], &[0x04][..], &[0x04, 0x00, 0x00][..]] {
+        let container = build_raw_container(FLAG_LZ4_COMPRESSED, &metadata, payload);
+        let err = unpack_file(&container).expect_err("payload < 4 bytes must fail");
+        assert!(err.contains("truncated"), "unexpected error: {err}");
+    }
+}
+
+#[test]
+fn framing_rejects_lz4_stream_overflowing_or_underflowing_declared_size() {
+    // 1. LZ4 stream trying to emit 32 bytes when declared_size & original_size are 16
+    let actual_32 = vec![b'A'; 32];
+    let compressed_32 = lz4_flex::compress(&actual_32);
+    let mut overflow_payload = Vec::with_capacity(4 + compressed_32.len());
+    overflow_payload.extend_from_slice(&16u32.to_le_bytes());
+    overflow_payload.extend_from_slice(&compressed_32);
+
+    let metadata_16 = FileMetadata {
+        filename: "overflow.bin".to_string(),
+        mime_type: "application/octet-stream".to_string(),
+        original_size: 16,
+        sha256: sha256_hex(&actual_32[..16]),
+    };
+    let container = build_raw_container(FLAG_LZ4_COMPRESSED, &metadata_16, &overflow_payload);
+    let err = unpack_file(&container).expect_err("LZ4 stream exceeding declared_size must fail");
+    assert!(
+        err.contains("LZ4 decompression failed"),
+        "unexpected error: {err}"
+    );
+
+    // 2. LZ4 stream emitting only 8 bytes when declared_size & original_size are 16
+    let actual_8 = vec![b'B'; 8];
+    let compressed_8 = lz4_flex::compress(&actual_8);
+    let mut underflow_payload = Vec::with_capacity(4 + compressed_8.len());
+    underflow_payload.extend_from_slice(&16u32.to_le_bytes());
+    underflow_payload.extend_from_slice(&compressed_8);
+
+    let container_short = build_raw_container(FLAG_LZ4_COMPRESSED, &metadata_16, &underflow_payload);
+    let err_short =
+        unpack_file(&container_short).expect_err("LZ4 stream shorter than declared_size must fail");
+    assert!(
+        err_short.contains("decompressed size mismatch"),
+        "unexpected error: {err_short}"
+    );
+}
+
+#[test]
+fn framing_handles_empty_compressed_and_uncompressed_size_mismatch() {
+    // 1. Empty compressed container (original_size == 0, declared_size == 0)
+    let metadata_empty = FileMetadata {
+        filename: "empty.bin".to_string(),
+        mime_type: "application/octet-stream".to_string(),
+        original_size: 0,
+        sha256: sha256_hex(&[]),
+    };
+    let empty_lz4_payload = 0u32.to_le_bytes();
+    let container_empty =
+        build_raw_container(FLAG_LZ4_COMPRESSED, &metadata_empty, &empty_lz4_payload);
+    let unpacked = unpack_file(&container_empty).expect("empty compressed container should unpack");
+    assert!(unpacked.verified);
+    assert!(unpacked.compressed);
+    assert!(unpacked.data.is_empty());
+
+    // 2. Uncompressed container whose payload length does not match original_size
+    let metadata_mismatch = FileMetadata {
+        filename: "raw.bin".to_string(),
+        mime_type: "application/octet-stream".to_string(),
+        original_size: 16,
+        sha256: sha256_hex(&[1u8; 4]),
+    };
+    let container_raw = build_raw_container(0, &metadata_mismatch, &[1u8; 4]);
+    let err = unpack_file(&container_raw).expect_err("uncompressed size mismatch must fail");
+    assert!(err.contains("Size mismatch"), "unexpected error: {err}");
 }
 
 #[test]
