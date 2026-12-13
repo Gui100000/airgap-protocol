@@ -10,7 +10,7 @@ use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 use crate::fountain::{FountainReceiver, FountainTransmitter, GeneratedPacket};
-use crate::framing::{pack_file, unpack_file};
+use crate::framing::{pack_file, unpack_file_allow_mismatch};
 use crate::qr::{encode_qr_matrix, parse_ec_level, QrFrameDecoder};
 
 #[derive(Serialize)]
@@ -49,6 +49,7 @@ struct ReconstructedFileJs {
     mime_type: String,
     original_size: u64,
     sha256: String,
+    computed_sha256: String,
     compressed: bool,
     verified: bool,
     #[serde(with = "serde_bytes")]
@@ -176,12 +177,14 @@ impl WasmReceiver {
             .fountain
             .take_reconstructed()
             .ok_or_else(|| JsValue::from_str("File reconstruction is not complete yet"))?;
-        let unpacked = unpack_file(&container).map_err(|e| JsValue::from_str(&e))?;
+        let unpacked =
+            unpack_file_allow_mismatch(&container).map_err(|e| JsValue::from_str(&e))?;
         let js_file = ReconstructedFileJs {
             filename: unpacked.metadata.filename,
             mime_type: unpacked.metadata.mime_type,
             original_size: unpacked.metadata.original_size,
             sha256: unpacked.metadata.sha256,
+            computed_sha256: unpacked.computed_sha256,
             compressed: unpacked.compressed,
             verified: unpacked.verified,
             data: unpacked.data,
@@ -605,6 +608,7 @@ mod tests {
             mime_type: "application/octet-stream".to_string(),
             original_size: 4,
             sha256: "00".repeat(32),
+            computed_sha256: "00".repeat(32),
             compressed: false,
             verified: true,
             data: vec![1, 2, 3, 4],
