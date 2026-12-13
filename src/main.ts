@@ -55,7 +55,7 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
 
   const activate = (tab: string) => {
     if (tab !== 'tx') tx.pause();
-    if (tab !== 'rx') rx.stopCamera();
+    if (tab !== 'rx') rx.stopCamera('tab-hidden');
 
     buttons.forEach((btn) => {
       const isActive = btn.dataset.tab === tab;

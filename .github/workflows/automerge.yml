@@ -1,0 +1,222 @@
+name: Auto-Merge Trusted Pull Requests
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+      - ready_for_review
+      - synchronize
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/automerge.yml
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  enable-automerge:
+    name: Enable Squash Auto-Merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: automerge-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (
+        github.event.pull_request.user.login == 'google-labs-stitch[bot]' ||
+        github.event.pull_request.user.login == 'app/google-labs-stitch' ||
+        github.event.pull_request.user.login == 'Gui100000'
+      )
+
+    steps:
+      - name: Enable native GitHub auto-merge (squash)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          if output=$(gh pr merge --auto --squash "$PR_URL" 2>&1); then
+            echo "$output"
+            echo "Auto-merge (squash) enabled for $PR_URL."
+          elif grep -qiE "clean status" <<< "$output"; then
+            echo "PR is already in clean status; falling back to immediate squash merge for $PR_URL."
+            if merge_output=$(gh pr merge --squash "$PR_URL" 2>&1); then
+              echo "$merge_output"
+              echo "Squash-merged $PR_URL immediately."
+            else
+              echo "::error::Failed to squash-merge clean PR $PR_URL: $merge_output"
+              exit 1
+            fi
+          elif grep -qiE "auto-merge is not allowed|auto merge is not allowed" <<< "$output"; then
+            echo "::notice::Auto-merge is not yet enabled in repository settings. Enable 'Allow auto-merge' under Settings -> General -> Pull Requests to allow automatic merging."
+            echo "$output"
+            exit 0
+          elif grep -qiE "is not in the correct state|protected branch" <<< "$output"; then
+            echo "::notice::Auto-merge could not be queued (branch protection rules or required status checks may not be configured yet): $output"
+            exit 0
+          else
+            echo "::error::Failed to enable auto-merge: $output"
+            exit 1
+          fi
+
+  batch-automerge:
+    name: Batch Auto-Merge Open Trusted PRs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: automerge-batch
+      cancel-in-progress: false
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+
+    steps:
+      - name: Enable squash auto-merge on all eligible open PRs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          prs_json=$(gh pr list \
+            --repo "$GITHUB_REPOSITORY" \
+            --state open \
+            --limit 500 \
+            --json number,isDraft,isCrossRepository,author,headRepository,headRepositoryOwner,autoMergeRequest)
+
+          total_count=0
+          enabled_prs=()
+          merged_prs=()
+          skipped_prs=()
+          failed_prs=()
+
+          while IFS=$'\t' read -r pr_number status; do
+            [[ -z "$pr_number" ]] && continue
+            total_count=$((total_count + 1))
+
+            case "$status" in
+              draft)
+                echo "Skipping PR #$pr_number: draft pull request."
+                skipped_prs+=("#${pr_number} (draft)")
+                continue
+                ;;
+              fork)
+                echo "Skipping PR #$pr_number: head repository does not match base repository."
+                skipped_prs+=("#${pr_number} (fork)")
+                continue
+                ;;
+              untrusted)
+                echo "Skipping PR #$pr_number: author is not in trusted allowlist."
+                skipped_prs+=("#${pr_number} (untrusted author)")
+                continue
+                ;;
+              already_enabled)
+                echo "Skipping PR #$pr_number: auto-merge is already enabled."
+                skipped_prs+=("#${pr_number} (already enabled)")
+                continue
+                ;;
+              eligible)
+                ;;
+              *)
+                echo "Skipping PR #$pr_number: unknown classification ($status)."
+                skipped_prs+=("#${pr_number} (unknown)")
+                continue
+                ;;
+            esac
+
+            echo "Processing PR #$pr_number..."
+            if output=$(gh pr merge --repo "$GITHUB_REPOSITORY" "$pr_number" --auto --squash 2>&1); then
+              echo "  Auto-merge (squash) enabled for PR #$pr_number."
+              enabled_prs+=("#${pr_number}")
+            elif grep -qiE "clean status" <<< "$output"; then
+              echo "  PR #$pr_number is already in clean status; attempting immediate squash merge..."
+              if merge_output=$(gh pr merge --repo "$GITHUB_REPOSITORY" "$pr_number" --squash 2>&1); then
+                echo "  Squash-merged PR #$pr_number immediately."
+                merged_prs+=("#${pr_number}")
+              else
+                echo "::warning::PR #$pr_number: fallback squash merge failed: $merge_output"
+                failed_prs+=("#${pr_number} (fallback merge failed)")
+              fi
+            elif grep -qiE "auto-merge is not allowed|auto merge is not allowed" <<< "$output"; then
+              echo "::notice::PR #$pr_number: Auto-merge is not allowed in repository settings."
+              skipped_prs+=("#${pr_number} (auto-merge disabled)")
+            elif grep -qiE "protected branch" <<< "$output"; then
+              echo "::notice::PR #$pr_number: Branch protection rules not configured."
+              skipped_prs+=("#${pr_number} (no branch protection)")
+            else
+              echo "::warning::PR #$pr_number: failed to enable auto-merge: $output"
+              failed_prs+=("#${pr_number} (auto-merge failed)")
+            fi
+          done < <(jq -r --arg repo "$GITHUB_REPOSITORY" '
+            .[]
+            | select(.number | type == "number")
+            | (.author.login // "") as $author
+            | (((.headRepositoryOwner.login // "") + "/" + (.headRepository.name // "")) | ascii_downcase) as $head_repo
+            | ($repo | ascii_downcase) as $base_repo
+            | (
+                if .isDraft == true then "draft"
+                elif (.isCrossRepository == true or $head_repo != $base_repo) then "fork"
+                elif ($author != "google-labs-stitch[bot]" and $author != "app/google-labs-stitch" and $author != "Gui100000") then "untrusted"
+                elif .autoMergeRequest != null then "already_enabled"
+                else "eligible"
+                end
+              ) as $status
+            | "\(.number)\t\($status)"
+          ' <<< "$prs_json")
+
+          echo ""
+          echo "=== Batch Auto-Merge Summary ==="
+          echo "Total open PRs inspected : $total_count"
+          echo "Auto-merge enabled       : ${#enabled_prs[@]}"
+          echo "Merged immediately       : ${#merged_prs[@]}"
+          echo "Skipped                  : ${#skipped_prs[@]}"
+          echo "Failed                   : ${#failed_prs[@]}"
+
+          if (( ${#enabled_prs[@]} > 0 )); then
+            echo "  Enabled : ${enabled_prs[*]}"
+          fi
+          if (( ${#merged_prs[@]} > 0 )); then
+            echo "  Merged  : ${merged_prs[*]}"
+          fi
+          if (( ${#skipped_prs[@]} > 0 )); then
+            echo "  Skipped : ${skipped_prs[*]}"
+          fi
+          if (( ${#failed_prs[@]} > 0 )); then
+            echo "  Failed  : ${failed_prs[*]}"
+          fi
+
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            {
+              echo "## Batch Auto-Merge Summary"
+              echo ""
+              echo "| Metric | Count |"
+              echo "| --- | ---: |"
+              echo "| Total open PRs inspected | $total_count |"
+              echo "| Auto-merge enabled | ${#enabled_prs[@]} |"
+              echo "| Merged immediately | ${#merged_prs[@]} |"
+              echo "| Skipped | ${#skipped_prs[@]} |"
+              echo "| Failed | ${#failed_prs[@]} |"
+              echo ""
+              if (( ${#enabled_prs[@]} > 0 )); then
+                echo "- **Auto-merge enabled:** ${enabled_prs[*]}"
+              fi
+              if (( ${#merged_prs[@]} > 0 )); then
+                echo "- **Merged immediately:** ${merged_prs[*]}"
+              fi
+              if (( ${#skipped_prs[@]} > 0 )); then
+                echo "- **Skipped:** ${skipped_prs[*]}"
+              fi
+              if (( ${#failed_prs[@]} > 0 )); then
+                echo "- **Failed:** ${failed_prs[*]}"
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
