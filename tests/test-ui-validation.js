@@ -244,6 +244,7 @@ function loadAirgapApp(dom, { onCameraStart } = {}) {
         if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
         return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
       },
+      createZipBundle: require('../js/utilities.js').AirgapUtilities.createZipBundle,
     },
     QRScanner: class MockQRScanner {
       constructor() {
