@@ -21,11 +21,20 @@
     <div class="brand">
       <img src="./assets/logo.jpg" alt="AirGap Protocol Logo" class="brand-logo" />
       <div>
-        <div class="brand-title">AirGap Protocol</div>
+        <h1 class="brand-title">AirGap Protocol</h1>
         <div class="brand-sub">Rust/WASM RaptorQ · LZ4 · SHA-256</div>
       </div>
     </div>
     <div class="header-actions">
+      <button
+        type="button"
+        id="motionToggleBtn"
+        class="motion-toggle"
+        aria-pressed="false"
+        title="Pause decorative animations"
+      >
+        MOTION: ON
+      </button>
       <div class="badge-container">
         <button
           type="button"
@@ -40,39 +49,41 @@
         </button>
         <div id="pwaOfflineTooltip" class="offline-tooltip" role="tooltip" hidden></div>
       </div>
-      <button id="langToggleBtn" class="lang-toggle" type="button" aria-label="Toggle language">EN</button>
+      <button id="langToggleBtn" class="lang-toggle" type="button" aria-label="Switch language to Italian">EN</button>
     </div>
   </header>
 
   <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="false"></div>
 
-  <nav class="tab-bar" role="tablist" aria-label="Transfer Mode">
-    <button
-      type="button"
-      id="tab-tx"
-      class="tab-btn active"
-      role="tab"
-      aria-selected="true"
-      aria-controls="panel-tx"
-      tabindex="0"
-      data-tab="tx"
-      data-i18n="tabTx"
-    >
-      Transmitter (TX)
-    </button>
-    <button
-      type="button"
-      id="tab-rx"
-      class="tab-btn"
-      role="tab"
-      aria-selected="false"
-      aria-controls="panel-rx"
-      tabindex="-1"
-      data-tab="rx"
-      data-i18n="tabRx"
-    >
-      Receiver (RX)
-    </button>
+  <nav class="tab-bar" aria-label="Transfer Mode">
+    <div class="tab-list" role="tablist">
+      <button
+        id="tab-tx"
+        type="button"
+        class="tab-btn active"
+        role="tab"
+        aria-selected="true"
+        aria-controls="panel-tx"
+        tabindex="0"
+        data-tab="tx"
+        data-i18n="tabTx"
+      >
+        Transmitter (TX)
+      </button>
+      <button
+        id="tab-rx"
+        type="button"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-rx"
+        tabindex="-1"
+        data-tab="rx"
+        data-i18n="tabRx"
+      >
+        Receiver (RX)
+      </button>
+    </div>
   </nav>
 
   <main class="main-content">
@@ -130,11 +141,11 @@
     </section>
 
     <!-- TRANSMITTER PANEL -->
-    <section id="panel-tx" class="tab-panel active" role="tabpanel" aria-labelledby="tab-tx">
+    <section id="panel-tx" class="tab-panel active" role="tabpanel" aria-labelledby="tab-tx" tabindex="0">
       <div class="hud-grid">
-        <div class="hud-card">
-          <h1 class="card-title">Optical Transmitter (TX)</h1>
-          <p class="card-subtitle">
+        <div class="hud-card tx-controls-card">
+          <h2 class="card-title" data-i18n="txTitle">Optical Transmitter (TX)</h2>
+          <p class="card-subtitle" data-i18n="txSubtitle">
             Packages any file with metadata + SHA-256, compresses with LZ4, and emits an endless RaptorQ fountain QR stream.
           </p>
 
@@ -148,9 +159,15 @@
           </div>
 
           <div id="txDropzone" class="dropzone">
-            <input type="file" id="txFileInput" multiple aria-label="Select file(s) to transmit" />
-            <div class="dropzone-title">Drop file(s) here, click to browse, or paste (Ctrl+V)</div>
-            <div class="dropzone-hint">Single or multiple files (auto-packed as .zip) · up to 30 MB recommended, max 100 MB · 100% client-side in Rust/WebAssembly</div>
+            <input
+              type="file"
+              id="txFileInput"
+              multiple
+              aria-labelledby="txDropzoneTitle"
+              aria-describedby="txDropzoneHint"
+            />
+            <div id="txDropzoneTitle" class="dropzone-title" data-i18n="txDropzoneTitle">Drop file(s) here, click to browse, or paste (Ctrl+V)</div>
+            <div id="txDropzoneHint" class="dropzone-hint" data-i18n="txDropzoneHint">Single or multiple files (auto-packed as .zip) · up to 30 MB recommended, max 100 MB · 100% client-side in Rust/WebAssembly</div>
           </div>
 
           <div id="txMetaCard" class="meta-card">
@@ -185,14 +202,14 @@
           </div>
 
           <div class="control-group">
-            <label class="control-label" for="txFpsSlider">
-              <span>Frame Rate (FPS)</span>
+            <div class="control-label">
+              <label for="txFpsSlider" data-i18n="txFpsLabel">Frame Rate (FPS)</label>
               <strong id="txFpsValue">10 FPS</strong>
-            </label>
+            </div>
             <input
               type="range"
               id="txFpsSlider"
-              class="range-slider"
+              class="range-slider cyber-slider"
               min="1"
               max="30"
               value="10"
@@ -202,9 +219,9 @@
             </p>
           </div>
 
-          <div class="controls-two-col">
+          <div id="txLockedSettingsArea" class="controls-two-col">
             <div class="control-group">
-              <label class="control-label" for="txChunkSelect">Payload Density</label>
+              <label class="control-label" for="txChunkSelect" data-i18n="txChunkLabel">Block Density</label>
               <select id="txChunkSelect" class="select-input">
                 <option value="500">500 B / frame (Easy scan)</option>
                 <option value="650" selected>650 B / frame (Balanced)</option>
@@ -214,7 +231,7 @@
             </div>
 
             <div class="control-group">
-              <label class="control-label" for="txEccSelect">QR Error Correction</label>
+              <label class="control-label" for="txEccSelect" data-i18n="txEccLabel">Error Correction (ECC)</label>
               <select id="txEccSelect" class="select-input">
                 <option value="L" selected>Level L (~7% · Fastest)</option>
                 <option value="M">Level M (~15% · Balanced)</option>
@@ -223,21 +240,33 @@
             </div>
           </div>
 
+          <div id="txLockedNotice" class="locked-notice" role="status" aria-live="polite" hidden></div>
+
           <button id="txBtnStartPause" class="btn-primary" disabled>START QR STREAM</button>
 
           <div class="btn-row">
-            <button id="txBtnStepPrev" class="btn-secondary" disabled>STEP -1</button>
-            <button id="txBtnStepNext" class="btn-secondary" disabled>STEP +1</button>
-            <button id="txBtnReset" class="btn-secondary" disabled>RESET</button>
+            <button id="txBtnStepPrev" class="btn-secondary" disabled data-i18n="btnStepPrev">STEP -1</button>
+            <button id="txBtnStepNext" class="btn-secondary" disabled data-i18n="btnStepNext">STEP +1</button>
+            <button id="txBtnReset" class="btn-secondary" disabled data-i18n="btnReset">RESET</button>
           </div>
 
-          <p id="txStatusText" class="status-line">
+          <p id="txStatusText" class="status-line" role="status" aria-live="polite">
             Select or drop any file to initialize the Rust/WASM RaptorQ fountain encoder.
           </p>
         </div>
 
-        <div class="hud-card">
-          <div class="qr-stage">
+        <div class="hud-card tx-qr-card">
+          <div class="qr-card-toolbar">
+            <span class="qr-card-label" data-i18n="qrFocusTitle">Optical QR Focus Mode</span>
+            <button id="txBtnMaximizeQr" class="btn-maximize-qr" type="button">
+              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span data-i18n="btnMaximizeQr">Maximize QR</span>
+            </button>
+          </div>
+
+          <div id="txStandardQrStage" class="qr-stage">
             <canvas
               id="txQrCanvas"
               width="420"
@@ -255,19 +284,23 @@
 
           <div class="telemetry-grid">
             <div class="telemetry-box">
-              <div class="telemetry-label">Current Frame</div>
+              <div class="telemetry-label" data-i18n="statFrameLabel">Current Frame</div>
               <div id="txStatFrame" class="telemetry-val">—</div>
             </div>
             <div class="telemetry-box">
-              <div class="telemetry-label">Stream Phase</div>
+              <div class="telemetry-label" data-i18n="statPhaseLabel">Stream Phase</div>
               <div id="txStatMode" class="telemetry-val">IDLE</div>
             </div>
             <div class="telemetry-box">
-              <div class="telemetry-label">Est. Throughput</div>
-              <div id="txStatRate" class="telemetry-val">0.0 KB/s</div>
+              <div class="telemetry-label" data-i18n="statEtaLabel">Estimated Duration</div>
+              <div id="txTelemetryEta" class="telemetry-val">0:00</div>
             </div>
             <div class="telemetry-box">
-              <div class="telemetry-label">QR Matrix / Wire</div>
+              <div class="telemetry-label" data-i18n="statRateLabel">Est. Throughput</div>
+              <div id="txStatRate" class="telemetry-val">0.0 KB/s</div>
+            </div>
+            <div class="telemetry-box telemetry-box-wide">
+              <div class="telemetry-label" data-i18n="statQrDimLabel">QR Matrix / Wire</div>
               <div id="txStatQrDim" class="telemetry-val">—</div>
             </div>
           </div>
@@ -276,7 +309,7 @@
     </section>
 
     <!-- RECEIVER PANEL -->
-    <section id="panel-rx" class="tab-panel" role="tabpanel" aria-labelledby="tab-rx">
+    <section id="panel-rx" class="tab-panel" role="tabpanel" aria-labelledby="tab-rx" tabindex="0" hidden>
       <div class="hud-grid">
         <div class="hud-card">
           <h2 class="card-title" data-i18n="rxTitle">Optical Receiver (RX)</h2>
@@ -344,7 +377,7 @@
 
           <div id="rxCameraSelectGroup" class="control-group" style="display: none">
             <label class="control-label" for="rxCameraSelect">Camera Source</label>
-            <select id="rxCameraSelect" class="select-input" style="display: none" aria-label="Select camera">
+            <select id="rxCameraSelect" class="select-input" style="display: none">
             </select>
           </div>
 
@@ -375,13 +408,16 @@
           </button>
 
           <div class="btn-row two-col">
-            <button type="button" id="rxBtnTorch" class="btn-secondary" disabled aria-pressed="false" data-i18n="rxTorch">TORCH / FLASH</button>
-            <button type="button" id="rxBtnReset" class="btn-secondary" data-i18n="rxResetBtn">RESET / NEW TRANSFER</button>
+            <button type="button" id="rxBtnTorch" class="btn-secondary" disabled aria-disabled="true" aria-pressed="false" data-i18n="rxTorch">TORCH / FLASH</button>
+            <button type="button" id="rxBtnInvert" class="btn-secondary" disabled aria-disabled="true" aria-pressed="false">INVERT COLORS (DARK MODE)</button>
           </div>
 
-          <button type="button" id="rxBtnSnapshot" class="btn-secondary snapshot-btn" data-i18n="rxUploadSnapshot">
-            Upload QR Snapshot / Image
-          </button>
+          <div class="btn-row two-col">
+            <button type="button" id="rxBtnSnapshot" class="btn-secondary snapshot-btn" data-i18n="rxUploadSnapshot">
+              Upload QR Snapshot / Image
+            </button>
+            <button type="button" id="rxBtnReset" class="btn-secondary" data-i18n="rxResetBtn">RESET / NEW TRANSFER</button>
+          </div>
           <input
             type="file"
             id="rxSnapshotInput"
@@ -395,13 +431,15 @@
             Select one or more QR photos to decode without a camera
           </p>
 
+          <div id="rxSnapshotFeedback" class="snapshot-feedback" role="status" aria-live="polite"></div>
+
           <p id="rxStatusText" class="status-line" data-i18n="rxStatusWaiting">
             Camera ready. Start the camera scanner or decode QR snapshot images.
           </p>
         </div>
 
         <div class="hud-card">
-          <h3 class="card-title" data-i18n="rxTelemetryTitle">Reconstruction Telemetry</h3>
+          <h2 class="card-title" data-i18n="rxTelemetryTitle">Reconstruction Telemetry</h2>
           <p class="card-subtitle" data-i18n="rxTelemetrySubtitle">Real-time RaptorQ fountain decoding &amp; SHA-256 verification.</p>
 
           <div class="backend-bar">
@@ -468,7 +506,7 @@
           </div>
 
           <div id="rxCompletionCard" class="completion-card">
-            <div class="completion-header" data-i18n="rxCompletionHeader">100% RECONSTRUCTION COMPLETE! SHA-256 VERIFIED</div>
+            <div id="rxCompletionHeader" class="completion-header" data-i18n="rxCompletionHeader">100% RECONSTRUCTION COMPLETE! SHA-256 VERIFIED</div>
             <div id="rxCompletionMeta" class="meta-card" style="display: block; margin-bottom: 12px;">
               <div class="meta-row">
                 <span class="meta-label">Filename</span>
@@ -483,8 +521,12 @@
                 <span id="rxCompletionSize" class="meta-val">—</span>
               </div>
               <div class="meta-row">
-                <span class="meta-label">SHA-256</span>
+                <span class="meta-label">Expected SHA-256</span>
                 <span id="rxCompletionSha" class="meta-val">—</span>
+              </div>
+              <div id="rxCompletionComputedRow" class="meta-row" style="display: none;">
+                <span class="meta-label">Computed SHA-256</span>
+                <span id="rxCompletionComputedSha" class="meta-val">—</span>
               </div>
             </div>
             <div id="rxExtractedSection" class="rx-extracted-section" style="display: none;">
@@ -533,6 +575,64 @@
       </div>
     </section>
   </main>
+
+  <!-- OPTICAL QR FOCUS MODE MODAL (Pure CSS, Zero Fullscreen API) -->
+  <div
+    id="qrFocusModal"
+    class="qr-focus-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="qrFocusTitle"
+    hidden
+  >
+    <div class="qr-focus-card">
+      <div class="qr-focus-header">
+        <div class="qr-focus-header-left">
+          <h2 id="qrFocusTitle" class="qr-focus-title" data-i18n="qrFocusTitle">
+            Optical QR Focus Mode
+          </h2>
+          <span id="txFocusStatusPill" class="qr-focus-pill" data-state="idle">
+            <span class="qr-focus-dot" aria-hidden="true"></span>
+            <span id="txFocusStatusText">IDLE</span>
+          </span>
+        </div>
+        <button id="txFocusCloseBtn" class="qr-focus-close" type="button">
+          <span aria-hidden="true">✕</span>
+          <span data-i18n="btnCloseModal">Close</span>
+        </button>
+      </div>
+
+      <div class="qr-focus-stage-wrap">
+        <div id="txFocusQrStage" class="qr-focus-quiet-zone"></div>
+      </div>
+
+      <div class="qr-focus-controls">
+        <button id="txFocusStartPauseBtn" class="qr-focus-action-btn" type="button" disabled>
+          START QR STREAM
+        </button>
+
+        <div class="qr-focus-slider-group">
+          <label class="qr-focus-slider-label" for="txFocusFpsSlider" data-i18n="txFpsLabel">
+            Frame Rate (QR / sec)
+          </label>
+          <input
+            type="range"
+            id="txFocusFpsSlider"
+            class="cyber-slider"
+            min="1"
+            max="30"
+            value="10"
+          />
+          <span id="txFocusFpsValue" class="qr-focus-fps-val">10 FPS</span>
+        </div>
+
+        <div class="qr-focus-eta">
+          <span data-i18n="etaLabel">Estimated Duration:</span>
+          <strong id="txFocusEta">0:00</strong>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <footer class="footer-bar">
     AirGap Protocol · Zero External Network Requests · 100% Client-Side Rust/WASM PWA
