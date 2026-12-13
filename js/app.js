@@ -223,7 +223,7 @@ class AirgapApp {
     if (!this.audioEnabled || this.audioVolume <= 0) return;
     try {
       if (!this.audioCtx) {
-        this.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        this.audioCtx = new window.AudioContext();
       }
       if (this.audioCtx.state === 'suspended') {
         this.audioCtx.resume();
@@ -574,19 +574,31 @@ class AirgapApp {
     const metaCard = document.getElementById('txFileMetaCard');
     const fileListEl = document.getElementById('txFileListContainer');
     
-    fileListEl.innerHTML = '';
+    fileListEl.replaceChildren();
     this.txFiles.forEach((f, idx) => {
       const row = document.createElement('div');
       row.className = 'file-list-item';
-      row.innerHTML = `
-        <span class="file-list-name" title="${f.name}">📄 ${f.name}</span>
-        <span class="file-list-size">${AirgapUtilities.formatBytes(f.size)}</span>
-        <button class="btn-remove-file" data-idx="${idx}" title="Remove file">✖</button>
-      `;
-      row.querySelector('.btn-remove-file').addEventListener('click', (e) => {
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'file-list-name';
+      nameSpan.title = f.name;
+      nameSpan.textContent = `📄 ${f.name}`;
+
+      const sizeSpan = document.createElement('span');
+      sizeSpan.className = 'file-list-size';
+      sizeSpan.textContent = AirgapUtilities.formatBytes(f.size);
+
+      const removeBtn = document.createElement('button');
+      removeBtn.className = 'btn-remove-file';
+      removeBtn.dataset.idx = String(idx);
+      removeBtn.title = 'Remove file';
+      removeBtn.textContent = '✖';
+      removeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this._removeFileAtIndex(idx);
       });
+
+      row.append(nameSpan, sizeSpan, removeBtn);
       fileListEl.appendChild(row);
     });
 
@@ -985,6 +997,12 @@ class AirgapApp {
     }, [rawUint8Array.buffer]);
   }
 
+  _isValidTotalBlocksK(totalBlocksK) {
+    const minK = typeof MIN_BLOCKS_K !== 'undefined' ? MIN_BLOCKS_K : 1;
+    const maxK = typeof MAX_BLOCKS_K !== 'undefined' ? MAX_BLOCKS_K : 65536;
+    return Number.isInteger(totalBlocksK) && totalBlocksK >= minK && totalBlocksK <= maxK;
+  }
+
   _initConstellationResizeObserver() {
     const constellationCanvas = document.getElementById('rxConstellationCanvas');
     if (!constellationCanvas) return;
@@ -1030,7 +1048,7 @@ class AirgapApp {
   }
 
   _cancelPendingRxTelemetry() {
-    if (this.rxRafId !== null) {
+    if (this.rxRafId !== null && this.rxRafId !== undefined) {
       if (typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(this.rxRafId);
       } else {
@@ -1043,7 +1061,7 @@ class AirgapApp {
 
   _scheduleRxTelemetryUpdate(progress) {
     this.rxPendingProgress = progress;
-    if (this.rxRafId !== null) return;
+    if (this.rxRafId !== null && this.rxRafId !== undefined) return;
 
     const schedule = typeof requestAnimationFrame === 'function'
       ? requestAnimationFrame
@@ -1064,6 +1082,10 @@ class AirgapApp {
 
     switch (type) {
       case 'MANIFEST_ACQUIRED':
+        if (!payload || !this._isValidTotalBlocksK(payload.totalBlocksK)) {
+          Logger.warn('RX', `Rejected manifest with invalid totalBlocksK: ${payload ? payload.totalBlocksK : payload}`);
+          break;
+        }
         this._cancelPendingRxTelemetry();
         this.rxMeta = payload;
         this.rxBlockMap = new Uint8Array(payload.totalBlocksK);
@@ -1101,7 +1123,16 @@ class AirgapApp {
   }
 
   _updateRxTelemetry(progress) {
-    const { resolvedCount, totalBlocksK, rank } = progress;
+    if (!progress || !this._isValidTotalBlocksK(progress.totalBlocksK)) {
+      Logger.warn('RX', `Ignored telemetry with invalid totalBlocksK: ${progress ? progress.totalBlocksK : progress}`);
+      return;
+    }
+
+    const { totalBlocksK, rank } = progress;
+    const resolvedCount = Math.max(
+      0,
+      Math.min(totalBlocksK, Number.isFinite(progress.resolvedCount) ? Math.floor(progress.resolvedCount) : 0)
+    );
 
     if (!this.rxBlockMap || this.rxBlockMap.length !== totalBlocksK) {
       this.rxBlockMap = new Uint8Array(totalBlocksK);
@@ -1160,9 +1191,9 @@ class AirgapApp {
     const canvas = document.getElementById('rxConstellationCanvas');
     if (!canvas || !this.rxBlockMap) return;
 
-    if (this.rxCanvasWidth <= 0 || this.rxCanvasHeight <= 0) {
-      this.rxCanvasWidth = canvas.clientWidth;
-      this.rxCanvasHeight = canvas.clientHeight;
+    if (!this.rxCanvasWidth || !this.rxCanvasHeight) {
+      this.rxCanvasWidth = canvas.clientWidth || canvas.width || 0;
+      this.rxCanvasHeight = canvas.clientHeight || canvas.height || 0;
     }
 
     const width = this.rxCanvasWidth;
@@ -1181,53 +1212,66 @@ class AirgapApp {
     const K = this.rxBlockMap.length;
     if (K === 0) return;
 
-    const cols = Math.ceil(Math.sqrt(K * (width / height)));
-    const rows = Math.ceil(K / cols);
+    const MAX_CONSTELLATION_CELLS = 4096;
+    const cellCount = Math.min(K, MAX_CONSTELLATION_CELLS);
+    const cols = Math.max(1, Math.ceil(Math.sqrt(cellCount * (width / height))));
+    const rows = Math.ceil(cellCount / cols);
     const cellW = width / cols;
     const cellH = height / rows;
     const drawW = Math.max(1, cellW - 2);
     const drawH = Math.max(1, cellH - 2);
 
+    const drawCell = (b) => {
+      const col = b % cols;
+      const row = Math.floor(b / cols);
+      const x = col * cellW;
+      const y = row * cellH;
+
+      let state = 0;
+      if (K === cellCount) {
+        state = this.rxBlockMap[b];
+      } else {
+        const start = Math.floor((b * K) / cellCount);
+        const end = Math.max(start + 1, Math.floor(((b + 1) * K) / cellCount));
+        let allResolved = true;
+        let anyActive = false;
+        for (let i = start; i < end; i++) {
+          const s = this.rxBlockMap[i];
+          if (s !== 1) allResolved = false;
+          if (s === 1 || s === 2) anyActive = true;
+        }
+        state = allResolved ? 1 : (anyActive ? 2 : 0);
+      }
+
+      if (state === 1) {
+        ctx.fillStyle = '#39ff14';
+      } else if (state === 2) {
+        ctx.fillStyle = '#00f0ff';
+      } else {
+        ctx.fillStyle = '#1c2128';
+      }
+
+      ctx.fillRect(x + 1, y + 1, drawW, drawH);
+    };
+
     if (fullRedraw) {
       ctx.clearRect(0, 0, width, height);
-      for (let i = 0; i < K; i++) {
-        const col = i % cols;
-        const row = Math.floor(i / cols);
-        const x = col * cellW;
-        const y = row * cellH;
-
-        const state = this.rxBlockMap[i];
-        if (state === 1) {
-          ctx.fillStyle = '#39ff14';
-        } else if (state === 2) {
-          ctx.fillStyle = '#00f0ff';
-        } else {
-          ctx.fillStyle = '#1c2128';
-        }
-
-        ctx.fillRect(x + 1, y + 1, drawW, drawH);
+      for (let b = 0; b < cellCount; b++) {
+        drawCell(b);
       }
       this.rxCanvasDirty = false;
       this.rxLastDrawnCount = Math.min(this.rxLastMarkedCount, K);
     } else {
       const targetCount = Math.min(this.rxLastMarkedCount, K);
       if (targetCount > this.rxLastDrawnCount) {
-        for (let i = this.rxLastDrawnCount; i < targetCount; i++) {
-          const col = i % cols;
-          const row = Math.floor(i / cols);
-          const x = col * cellW;
-          const y = row * cellH;
-
-          const state = this.rxBlockMap[i];
-          if (state === 1) {
-            ctx.fillStyle = '#39ff14';
-          } else if (state === 2) {
-            ctx.fillStyle = '#00f0ff';
-          } else {
-            ctx.fillStyle = '#1c2128';
-          }
-
-          ctx.fillRect(x + 1, y + 1, drawW, drawH);
+        const startCell = K === cellCount
+          ? this.rxLastDrawnCount
+          : Math.floor((this.rxLastDrawnCount * cellCount) / K);
+        const endCell = K === cellCount
+          ? targetCount - 1
+          : Math.min(cellCount - 1, Math.floor(((targetCount - 1) * cellCount) / K));
+        for (let b = startCell; b <= endCell; b++) {
+          drawCell(b);
         }
         this.rxLastDrawnCount = targetCount;
       }
@@ -1273,6 +1317,37 @@ class AirgapApp {
   // ==========================================
   // UTILITY SUITE
   // ==========================================
+  _bindUtilityFilePicker({ inputEl, browseBtn, nameDisplayEl, clearBtn, resultsEl, formatLabel, onClear }) {
+    if (browseBtn) {
+      browseBtn.addEventListener('click', () => {
+        this._vibrate(10);
+        inputEl.click();
+      });
+    }
+
+    inputEl.addEventListener('change', () => {
+      if (inputEl.files && inputEl.files.length > 0) {
+        nameDisplayEl.textContent = formatLabel(inputEl.files);
+        nameDisplayEl.style.display = 'block';
+        if (clearBtn) clearBtn.style.display = 'inline-flex';
+      }
+    });
+
+    if (clearBtn) {
+      clearBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this._vibrate(10);
+        inputEl.value = '';
+        nameDisplayEl.textContent = '';
+        nameDisplayEl.style.display = 'none';
+        clearBtn.style.display = 'none';
+        resultsEl.replaceChildren();
+        if (onClear) onClear();
+      });
+    }
+  }
+
   _bindUtilitiesUI() {
     // 1. File Splitter
     const splitInput = document.getElementById('splitFileInput');
@@ -1290,12 +1365,15 @@ class AirgapApp {
 
     let currentSplitParts = [];
 
-    if (btnBrowseSplit) {
-      btnBrowseSplit.addEventListener('click', () => {
-        this._vibrate(10);
-        splitInput.click();
-      });
-    }
+    this._bindUtilityFilePicker({
+      inputEl: splitInput,
+      browseBtn: btnBrowseSplit,
+      nameDisplayEl: splitFileNameDisplay,
+      clearBtn: btnClearSplit,
+      resultsEl: splitResults,
+      formatLabel: (files) => `📄 ${files[0].name} (${AirgapUtilities.formatBytes(files[0].size)})`,
+      onClear: () => { currentSplitParts = []; }
+    });
 
     if (splitModeSelect) {
       splitModeSelect.addEventListener('change', () => {
@@ -1306,28 +1384,6 @@ class AirgapApp {
           splitSizeArea.style.display = 'grid';
           splitCountArea.style.display = 'none';
         }
-      });
-    }
-
-    splitInput.addEventListener('change', () => {
-      if (splitInput.files && splitInput.files.length > 0) {
-        splitFileNameDisplay.textContent = `📄 ${splitInput.files[0].name} (${AirgapUtilities.formatBytes(splitInput.files[0].size)})`;
-        splitFileNameDisplay.style.display = 'block';
-        if (btnClearSplit) btnClearSplit.style.display = 'inline-flex';
-      }
-    });
-
-    if (btnClearSplit) {
-      btnClearSplit.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this._vibrate(10);
-        splitInput.value = '';
-        splitFileNameDisplay.textContent = '';
-        splitFileNameDisplay.style.display = 'none';
-        btnClearSplit.style.display = 'none';
-        splitResults.innerHTML = '';
-        currentSplitParts = [];
       });
     }
 
@@ -1427,33 +1483,14 @@ class AirgapApp {
     const btnClearMerge = document.getElementById('btnClearMergeFiles');
     const mergeFileNamesDisplay = document.getElementById('mergeFileNamesDisplay');
 
-    if (btnBrowseMerge) {
-      btnBrowseMerge.addEventListener('click', () => {
-        this._vibrate(10);
-        mergeInput.click();
-      });
-    }
-
-    mergeInput.addEventListener('change', () => {
-      if (mergeInput.files && mergeInput.files.length > 0) {
-        mergeFileNamesDisplay.textContent = `📁 ${mergeInput.files.length} part files selected`;
-        mergeFileNamesDisplay.style.display = 'block';
-        if (btnClearMerge) btnClearMerge.style.display = 'inline-flex';
-      }
+    this._bindUtilityFilePicker({
+      inputEl: mergeInput,
+      browseBtn: btnBrowseMerge,
+      nameDisplayEl: mergeFileNamesDisplay,
+      clearBtn: btnClearMerge,
+      resultsEl: mergeResults,
+      formatLabel: (files) => `📁 ${files.length} part files selected`
     });
-
-    if (btnClearMerge) {
-      btnClearMerge.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this._vibrate(10);
-        mergeInput.value = '';
-        mergeFileNamesDisplay.textContent = '';
-        mergeFileNamesDisplay.style.display = 'none';
-        btnClearMerge.style.display = 'none';
-        mergeResults.replaceChildren();
-      });
-    }
 
     btnMerge.addEventListener('click', async () => {
       this._vibrate(15);
@@ -1505,33 +1542,14 @@ class AirgapApp {
     const btnClearOpt = document.getElementById('btnClearOptImage');
     const optImageNameDisplay = document.getElementById('optImageNameDisplay');
 
-    if (btnBrowseOpt) {
-      btnBrowseOpt.addEventListener('click', () => {
-        this._vibrate(10);
-        imgInput.click();
-      });
-    }
-
-    imgInput.addEventListener('change', () => {
-      if (imgInput.files && imgInput.files.length > 0) {
-        optImageNameDisplay.textContent = `🖼️ ${imgInput.files[0].name} (${AirgapUtilities.formatBytes(imgInput.files[0].size)})`;
-        optImageNameDisplay.style.display = 'block';
-        if (btnClearOpt) btnClearOpt.style.display = 'inline-flex';
-      }
+    this._bindUtilityFilePicker({
+      inputEl: imgInput,
+      browseBtn: btnBrowseOpt,
+      nameDisplayEl: optImageNameDisplay,
+      clearBtn: btnClearOpt,
+      resultsEl: optResults,
+      formatLabel: (files) => `🖼️ ${files[0].name} (${AirgapUtilities.formatBytes(files[0].size)})`
     });
-
-    if (btnClearOpt) {
-      btnClearOpt.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this._vibrate(10);
-        imgInput.value = '';
-        optImageNameDisplay.textContent = '';
-        optImageNameDisplay.style.display = 'none';
-        btnClearOpt.style.display = 'none';
-        optResults.replaceChildren();
-      });
-    }
 
     btnOpt.addEventListener('click', async () => {
       this._vibrate(15);
