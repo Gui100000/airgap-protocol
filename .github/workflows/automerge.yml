@@ -1,0 +1,52 @@
+name: Auto-Merge Trusted Pull Requests
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+      - ready_for_review
+
+permissions: {}
+
+concurrency:
+  group: automerge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  enable-automerge:
+    name: Enable Squash Auto-Merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (
+        github.event.pull_request.user.login == 'google-labs-stitch[bot]' ||
+        github.event.pull_request.user.login == 'Gui100000'
+      )
+
+    steps:
+      - name: Enable native GitHub auto-merge (squash)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          if output=$(gh pr merge --auto --squash "$PR_URL" 2>&1); then
+            echo "$output"
+            echo "Auto-merge (squash) enabled for $PR_URL."
+          elif echo "$output" | grep -qiE "auto-merge is not allowed|Pull request Auto merge is not allowed|enablePullRequestAutoMerge"; then
+            echo "::notice::Auto-merge is not yet enabled in repository settings. Enable 'Allow auto-merge' under Settings -> General -> Pull Requests to allow automatic merging."
+            echo "$output"
+            exit 0
+          elif echo "$output" | grep -qiE "clean status|is not in the correct state|protected branch"; then
+            echo "::notice::Auto-merge could not be queued (branch protection rules or required status checks may not be configured yet): $output"
+            exit 0
+          else
+            echo "::error::Failed to enable auto-merge: $output"
+            exit 1
+          fi
