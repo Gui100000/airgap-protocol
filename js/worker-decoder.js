@@ -13,6 +13,12 @@ const TELEMETRY_THROTTLE_MS = 50;
 let session = null;
 
 function initSession(fileId, totalBlocksK, chunkSize) {
+  if (!ProtocolEngine.isValidTransferBounds(totalBlocksK, chunkSize)) {
+    throw new Error(
+      `Invalid decoder session bounds: totalBlocksK=${totalBlocksK}, chunkSize=${chunkSize}`
+    );
+  }
+
   session = {
     fileId,
     totalBlocksK,
@@ -99,32 +105,40 @@ self.onmessage = async function(e) {
         // Handle Manifest Packet
         if (packet.flags & FLAGS.MANIFEST) {
           const manifest = ProtocolEngine.deserializeManifest(packet.payload);
-          if (manifest) {
-            if (!session || session.fileId !== packet.fileId) {
-              initSession(packet.fileId, manifest.totalBlocksK, manifest.chunkSize);
-            }
-            session.manifest = manifest;
-            self.postMessage({
-              type: 'MANIFEST_ACQUIRED',
-              payload: {
-                fileName: manifest.fileName,
-                fileSize: manifest.fileSize,
-                mimeType: manifest.mimeType,
-                sha256: manifest.sha256,
-                totalBlocksK: manifest.totalBlocksK,
-                chunkSize: manifest.chunkSize,
-                isCompressed: manifest.isCompressed
-              }
-            });
+          if (!manifest || !ProtocolEngine.isValidTransferBounds(manifest.totalBlocksK, manifest.chunkSize)) {
+            self.postMessage({ type: 'PACKET_CORRUPTED' });
+            return;
+          }
 
-            if (session.awaitingManifest && !session.isComplete) {
-              await finalizeDecodedSession();
+          if (!session || session.fileId !== packet.fileId) {
+            initSession(packet.fileId, manifest.totalBlocksK, manifest.chunkSize);
+          }
+          session.manifest = manifest;
+          self.postMessage({
+            type: 'MANIFEST_ACQUIRED',
+            payload: {
+              fileName: manifest.fileName,
+              fileSize: manifest.fileSize,
+              mimeType: manifest.mimeType,
+              sha256: manifest.sha256,
+              totalBlocksK: manifest.totalBlocksK,
+              chunkSize: manifest.chunkSize,
+              isCompressed: manifest.isCompressed
             }
+          });
+
+          if (session.awaitingManifest && !session.isComplete) {
+            await finalizeDecodedSession();
           }
           return;
         }
 
         // Data Packet (Systematic or Fountain)
+        if (!ProtocolEngine.isValidTransferBounds(packet.totalBlocksK, packet.payloadLen)) {
+          self.postMessage({ type: 'PACKET_CORRUPTED' });
+          return;
+        }
+
         if (!session || session.fileId !== packet.fileId) {
           // Initialize solver on the fly with packet metadata
           initSession(packet.fileId, packet.totalBlocksK, packet.payloadLen);
@@ -170,7 +184,8 @@ self.onmessage = async function(e) {
               rank: solverStatus.rank,
               progressRatio: solverStatus.progressRatio,
               packetsReceived: session.packetsReceived,
-              isComplete: solverStatus.isComplete
+              isComplete: solverStatus.isComplete,
+              blockStates: session.solver.blockStates.slice()
             }
           });
         }
