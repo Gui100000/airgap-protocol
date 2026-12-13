@@ -365,7 +365,7 @@ export class OpticalScanner {
     height: number,
   ): Promise<DecodeResult> {
     return new Promise((resolve) => {
-      this.postDecodeFrame(rgbaBuffer, width, height, resolve);
+      this.postDecodeFrame(rgbaBuffer, width, height, resolve, true);
     });
   }
 
@@ -374,6 +374,7 @@ export class OpticalScanner {
     width: number,
     height: number,
     resolver?: (res: DecodeResult) => void,
+    tryInverted?: boolean,
   ): void {
     const id = ++this.frameId;
     if (resolver) {
@@ -386,6 +387,7 @@ export class OpticalScanner {
         width,
         height,
         rgbaBuffer,
+        ...(tryInverted ? { tryInverted: true } : {}),
       },
       [rgbaBuffer],
     );
