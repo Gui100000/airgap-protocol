@@ -82,6 +82,9 @@ function setupScannerTestEnv() {
     videoWidth: 1280,
     videoHeight: 720,
     srcObject: null,
+    classList: {
+      toggle() {},
+    },
   };
 
   const scanner = new OpticalScanner(mockVideo, {
