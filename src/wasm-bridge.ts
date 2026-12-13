@@ -1,5 +1,4 @@
 import initWasm, {
-  WasmQrDecoder,
   WasmReceiver,
   WasmTransmitter,
 } from '../wasm/pkg/airgap_wasm.js';
@@ -16,4 +15,4 @@ export function ensureWasmReady(): Promise<void> {
   return initPromise;
 }
 
-export { WasmQrDecoder, WasmReceiver, WasmTransmitter };
+export { WasmReceiver, WasmTransmitter };

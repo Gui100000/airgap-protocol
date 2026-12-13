@@ -307,26 +307,31 @@ async function runTests() {
     );
   });
 
-  await runTest('worker-decoder rejects invalid manifest.origSize values with DECODER_ERROR', async () => {
+  await runTest('worker-decoder rejects invalid manifest.origSize values', async () => {
     const invalidOrigSizes = [
       MAX_DECOMPRESSED_BYTES + 1,
       -100,
       12.5,
-      '1024'
+      '1024',
+      0,
+      undefined
     ];
 
     for (const badOrigSize of invalidOrigSizes) {
       const worker = createDecoderWorkerHarness();
-      const manifestBytes = ProtocolEngine.serializeManifest({
-        fileName: 'bad.bin',
-        fileSize: 100,
-        mimeType: 'application/octet-stream',
-        sha256: '0'.repeat(64),
-        chunkSize: 100,
-        totalBlocksK: 1,
-        isCompressed: true,
-        origSize: badOrigSize
-      });
+      const rawManifestObj = {
+        n: 'bad.bin',
+        s: 100,
+        m: 'application/octet-stream',
+        h: '0'.repeat(64),
+        c: 100,
+        k: 1,
+        z: 1
+      };
+      if (badOrigSize !== undefined) {
+        rawManifestObj.o = badOrigSize;
+      }
+      const manifestBytes = new TextEncoder().encode(JSON.stringify(rawManifestObj));
 
       const manifestPacket = ProtocolEngine.serializePacket({
         fileId: 0x22223333,
@@ -339,66 +344,25 @@ async function runTests() {
       await worker.send({ type: 'PROCESS_PACKET', payload: { rawBuffer: manifestPacket.buffer } });
 
       const acquiredMsg = worker.messages.find(m => m.type === 'MANIFEST_ACQUIRED');
-      const errorMsg = worker.messages.find(m => m.type === 'DECODER_ERROR');
+      const rejectedMsg = worker.messages.find(
+        m => m.type === 'DECODER_ERROR' || m.type === 'PACKET_CORRUPTED'
+      );
       assert(!acquiredMsg, `Should not emit MANIFEST_ACQUIRED for invalid origSize=${String(badOrigSize)}`);
-      assert(errorMsg, `Should emit DECODER_ERROR for invalid origSize=${String(badOrigSize)}`);
+      assert(rejectedMsg, `Should emit DECODER_ERROR or PACKET_CORRUPTED for invalid origSize=${String(badOrigSize)}`);
     }
   });
 
-  await runTest('worker-decoder accepts legacy manifests with missing or zero origSize', async () => {
-    for (const legacyOrigSize of [undefined, 0]) {
-      const worker = createDecoderWorkerHarness();
-      const originalText = 'LEGACY COMPRESSED STREAM '.repeat(200);
-      const origBytes = new TextEncoder().encode(originalText);
-      const sha256 = await ProtocolEngine.computeSHA256(origBytes);
-      const compressed = await ProtocolEngine.compress(origBytes);
+  await runTest('ProtocolEngine.decompress defaults to MAX_DECOMPRESSED_BYTES when maxBytes is omitted', async () => {
+    const originalText = 'DEFAULT CEILING COMPRESSED STREAM '.repeat(200);
+    const origBytes = new TextEncoder().encode(originalText);
+    const compressed = await ProtocolEngine.compress(origBytes);
 
-      const chunkSize = 256;
-      const { blocks, K } = FountainCodec.chunkBuffer(compressed, chunkSize);
-      const fileId = 0x55556666;
+    const restoredDefault = await ProtocolEngine.decompress(compressed);
+    assert(restoredDefault.byteLength === origBytes.byteLength, 'Default maxBytes length mismatch');
+    assert(new TextDecoder().decode(restoredDefault) === originalText, 'Default maxBytes content mismatch');
 
-      // Construct raw manifest JSON manually to test missing or zero `o` field
-      const rawManifestObj = {
-        n: 'legacy.txt',
-        s: compressed.byteLength,
-        m: 'text/plain',
-        h: sha256,
-        c: chunkSize,
-        k: K,
-        z: 1
-      };
-      if (legacyOrigSize !== undefined) {
-        rawManifestObj.o = legacyOrigSize;
-      }
-      const manifestBytes = new TextEncoder().encode(JSON.stringify(rawManifestObj));
-
-      const manifestPacket = ProtocolEngine.serializePacket({
-        fileId,
-        packetIndex: 0xFFFFFFFF,
-        totalBlocksK: K,
-        flags: FLAGS.MANIFEST,
-        payload: manifestBytes
-      });
-
-      await worker.send({ type: 'PROCESS_PACKET', payload: { rawBuffer: manifestPacket.buffer } });
-      assert(worker.messages.some(m => m.type === 'MANIFEST_ACQUIRED'), `Expected MANIFEST_ACQUIRED for origSize=${legacyOrigSize}`);
-
-      for (let i = 0; i < K; i++) {
-        const pkt = ProtocolEngine.serializePacket({
-          fileId,
-          packetIndex: i,
-          totalBlocksK: K,
-          flags: FLAGS.SYSTEMATIC | FLAGS.COMPRESSED,
-          payload: blocks[i]
-        });
-        await worker.send({ type: 'PROCESS_PACKET', payload: { rawBuffer: pkt.buffer } });
-      }
-
-      const completeMsg = worker.messages.find(m => m.type === 'DECODING_COMPLETE');
-      const errorMsg = worker.messages.find(m => m.type === 'DECODER_ERROR');
-      assert(!errorMsg, `Unexpected DECODER_ERROR for legacy origSize=${legacyOrigSize}: ${errorMsg && errorMsg.payload.error}`);
-      assert(completeMsg && completeMsg.payload.hashMatched, `Expected successful decode for legacy origSize=${legacyOrigSize}`);
-    }
+    const restoredClamped = await ProtocolEngine.decompress(compressed, MAX_DECOMPRESSED_BYTES * 10);
+    assert(restoredClamped.byteLength === origBytes.byteLength, 'Clamped maxBytes length mismatch');
   });
 
   // Give microtasks a tick to surface any stray unhandled rejections
