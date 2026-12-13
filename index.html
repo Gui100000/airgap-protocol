@@ -6,7 +6,7 @@
   <title>AirGap Protocol — Offline QR File Transfer PWA</title>
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self';"
+    content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self'; base-uri 'self'; object-src 'none';"
   />
   <meta
     name="description"
@@ -14,46 +14,167 @@
   />
   <meta name="theme-color" content="#00f0ff" />
   <link rel="icon" type="image/jpeg" href="./assets/logo.jpg" />
-  <link rel="apple-touch-icon" href="./assets/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png" />
 </head>
 <body>
   <header class="top-nav">
     <div class="brand">
       <img src="./assets/logo.jpg" alt="AirGap Protocol Logo" class="brand-logo" />
       <div>
-        <div class="brand-title">AirGap Protocol</div>
+        <h1 class="brand-title">AirGap Protocol</h1>
         <div class="brand-sub">Rust/WASM RaptorQ · LZ4 · SHA-256</div>
       </div>
     </div>
-    <span id="pwaOfflineBadge" class="offline-badge" data-state="loading">CACHING ASSETS...</span>
+    <div class="header-actions">
+      <button
+        type="button"
+        id="motionToggleBtn"
+        class="motion-toggle"
+        aria-pressed="false"
+        title="Pause decorative animations"
+      >
+        MOTION: ON
+      </button>
+      <div class="badge-container">
+        <button
+          type="button"
+          id="pwaOfflineBadge"
+          class="offline-badge"
+          data-state="loading"
+          aria-describedby="pwaOfflineTooltip"
+          aria-expanded="false"
+        >
+          <span class="offline-badge-icon" aria-hidden="true"></span>
+          <span class="offline-badge-label">CACHING ASSETS...</span>
+        </button>
+        <div id="pwaOfflineTooltip" class="offline-tooltip" role="tooltip" hidden></div>
+      </div>
+      <button id="langToggleBtn" class="lang-toggle" type="button" aria-label="Toggle language">EN</button>
+    </div>
   </header>
 
-  <nav class="tab-bar" role="tablist" aria-label="Transfer Mode">
-    <button class="tab-btn active" role="tab" aria-selected="true" data-tab="tx">
-      Transmitter (TX)
-    </button>
-    <button class="tab-btn" role="tab" aria-selected="false" data-tab="rx">
-      Receiver (RX)
-    </button>
+  <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="false"></div>
+
+  <nav class="tab-bar" aria-label="Transfer Mode">
+    <div class="tab-list" role="tablist">
+      <button
+        id="tab-tx"
+        type="button"
+        class="tab-btn active"
+        role="tab"
+        aria-selected="true"
+        aria-controls="panel-tx"
+        tabindex="0"
+        data-tab="tx"
+        data-i18n="tabTx"
+      >
+        Transmitter (TX)
+      </button>
+      <button
+        id="tab-rx"
+        type="button"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-rx"
+        tabindex="-1"
+        data-tab="rx"
+        data-i18n="tabRx"
+      >
+        Receiver (RX)
+      </button>
+    </div>
   </nav>
 
   <main class="main-content">
+    <section
+      id="wasmStatusBanner"
+      class="engine-banner"
+      data-state="loading"
+      role="status"
+      aria-live="polite"
+    >
+      <div class="engine-banner-body">
+        <span class="engine-banner-icon" aria-hidden="true">
+          <svg
+            class="engine-icon-spinner"
+            viewBox="0 0 24 24"
+            width="20"
+            height="20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <circle cx="12" cy="12" r="9" stroke-opacity="0.25"></circle>
+            <path d="M21 12a9 9 0 0 0-9-9"></path>
+          </svg>
+          <svg
+            class="engine-icon-error"
+            viewBox="0 0 24 24"
+            width="20"
+            height="20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <circle cx="12" cy="12" r="9"></circle>
+            <line x1="12" y1="8" x2="12" y2="12"></line>
+            <line x1="12" y1="16" x2="12.01" y2="16"></line>
+          </svg>
+        </span>
+        <div class="engine-banner-copy">
+          <h2 id="wasmStatusTitle" class="engine-banner-title">
+            Initializing Rust/WebAssembly engine...
+          </h2>
+          <p id="wasmStatusDetail" class="engine-banner-detail">
+            Tabs and controls are ready. File encoding and QR decoding will unlock once startup completes.
+          </p>
+        </div>
+      </div>
+      <button id="wasmRetryBtn" class="engine-retry-btn" type="button" hidden>
+        RETRY ENGINE
+      </button>
+    </section>
+
     <!-- TRANSMITTER PANEL -->
-    <section id="panel-tx" class="tab-panel active" role="tabpanel">
+    <section id="panel-tx" class="tab-panel active" role="tabpanel" aria-labelledby="tab-tx" tabindex="0">
       <div class="hud-grid">
         <div class="hud-card">
-          <h1 class="card-title">Optical Transmitter (TX)</h1>
+          <h2 class="card-title">Optical Transmitter (TX)</h2>
           <p class="card-subtitle">
             Packages any file with metadata + SHA-256, compresses with LZ4, and emits an endless RaptorQ fountain QR stream.
           </p>
 
+          <div id="txSizeErrorBanner" class="inline-banner inline-banner-error" role="alert" style="display: none">
+            <span class="banner-text" data-banner-message></span>
+            <button id="txSizeErrorDismiss" class="banner-dismiss" type="button" aria-label="Dismiss error">×</button>
+          </div>
+
+          <div id="txSizeWarningBanner" class="inline-banner inline-banner-warn" role="status" style="display: none">
+            <span class="banner-text" data-banner-message></span>
+          </div>
+
           <div id="txDropzone" class="dropzone">
-            <input type="file" id="txFileInput" aria-label="Select file to transmit" />
-            <div class="dropzone-title">Drop any file here, click to browse, or paste (Ctrl+V)</div>
-            <div class="dropzone-hint">Any file type · 100% client-side in Rust/WebAssembly</div>
+            <input
+              type="file"
+              id="txFileInput"
+              multiple
+              aria-labelledby="txDropzoneTitle"
+              aria-describedby="txDropzoneHint"
+            />
+            <div id="txDropzoneTitle" class="dropzone-title">Drop file(s) here, click to browse, or paste (Ctrl+V)</div>
+            <div id="txDropzoneHint" class="dropzone-hint">Single or multiple files (auto-packed as .zip) · up to 30 MB recommended, max 100 MB · 100% client-side in Rust/WebAssembly</div>
           </div>
 
           <div id="txMetaCard" class="meta-card">
+            <div id="txFileListSection" class="tx-file-list-section" style="display: none;">
+              <div class="tx-file-list-heading">Files in Transfer Bundle</div>
+              <div id="txFileListContainer" class="file-list-container"></div>
+            </div>
             <div class="meta-row">
               <span class="meta-label">Filename</span>
               <span id="txMetaFilename" class="meta-val">—</span>
@@ -81,10 +202,10 @@
           </div>
 
           <div class="control-group">
-            <label class="control-label" for="txFpsSlider">
-              <span>Frame Rate (FPS)</span>
+            <div class="control-label">
+              <label for="txFpsSlider">Frame Rate (FPS)</label>
               <strong id="txFpsValue">10 FPS</strong>
-            </label>
+            </div>
             <input
               type="range"
               id="txFpsSlider"
@@ -93,6 +214,9 @@
               max="30"
               value="10"
             />
+            <p id="txFpsWarning" class="fps-warning" data-i18n="txHighFpsWarning" style="display: none">
+              Warning: &gt;25 FPS is not recommended on smartphones with slower cameras.
+            </p>
           </div>
 
           <div class="controls-two-col">
@@ -131,8 +255,20 @@
 
         <div class="hud-card">
           <div class="qr-stage">
-            <canvas id="txQrCanvas" width="420" height="420"></canvas>
+            <canvas
+              id="txQrCanvas"
+              width="420"
+              height="420"
+              role="img"
+              aria-label="Optical transmitter QR code display"
+              aria-describedby="txQrCanvasDesc"
+            >
+              AirGap optical transmitter QR code viewport. Select a file to generate a RaptorQ QR stream.
+            </canvas>
           </div>
+          <p id="txQrCanvasDesc" class="sr-only">
+            Idle placeholder displayed. Select or drop a file to initialize the Rust/WASM RaptorQ fountain encoder.
+          </p>
 
           <div class="telemetry-grid">
             <div class="telemetry-box">
@@ -157,18 +293,21 @@
     </section>
 
     <!-- RECEIVER PANEL -->
-    <section id="panel-rx" class="tab-panel" role="tabpanel">
+    <section id="panel-rx" class="tab-panel" role="tabpanel" aria-labelledby="tab-rx" tabindex="0" hidden>
       <div class="hud-grid">
         <div class="hud-card">
-          <h2 class="card-title">Optical Receiver (RX)</h2>
-          <p class="card-subtitle">
+          <h2 class="card-title" data-i18n="rxTitle">Optical Receiver (RX)</h2>
+          <p class="card-subtitle" data-i18n="rxSubtitle">
             Scans animated QR frames in a dedicated Web Worker. Join at any point — dropped frames never require restarting.
           </p>
 
           <div id="rxCameraStage" class="camera-stage" data-camera-state="idle">
             <video id="rxVideo" playsinline autoplay muted></video>
-            <div class="camera-reticle-overlay">
-              <div class="camera-reticle">
+            <div class="camera-reticle-overlay" aria-hidden="true">
+              <div id="rxCameraReticle" class="camera-reticle">
+                <div id="rxCameraStoppedOverlay" class="camera-stopped-overlay" data-i18n="rxCameraAutoStopped">
+                  Camera auto-stopped at 100%
+                </div>
                 <div id="rxScanline" class="scanline"></div>
               </div>
             </div>
@@ -222,85 +361,143 @@
 
           <div id="rxCameraSelectGroup" class="control-group" style="display: none">
             <label class="control-label" for="rxCameraSelect">Camera Source</label>
-            <select id="rxCameraSelect" class="select-input" style="display: none" aria-label="Select camera">
+            <select id="rxCameraSelect" class="select-input" style="display: none">
             </select>
           </div>
 
           <div class="control-group">
-            <label class="control-label" for="rxBackendSelect">QR Decoder Backend</label>
+            <label class="control-label" for="rxBackendSelect" data-i18n="rxBackendLabel">QR Decoder Backend</label>
             <select id="rxBackendSelect" class="select-input">
               <option value="auto" selected>Hybrid: BarcodeDetector → Rust/WASM (rqrr)</option>
               <option value="wasm">Force Rust/WASM (rqrr)</option>
             </select>
           </div>
 
-          <button id="rxBtnStartCam" class="btn-primary">START CAMERA SCANNER</button>
-          <button id="rxBtnStopCam" class="btn-primary btn-danger" style="display: none">
+          <div id="rxErrorBanner" class="inline-banner inline-banner-error rx-error-banner" role="alert" style="display: none">
+            <div class="rx-error-body">
+              <span class="banner-text" data-banner-message data-i18n="errorCameraHttpsGuidance">
+                Camera unavailable or permission denied. Ensure this page is served over HTTPS (or localhost) and camera access is allowed, or upload a QR snapshot image instead.
+              </span>
+            </div>
+            <div class="rx-error-actions">
+              <button id="rxBtnErrorSnapshot" type="button" class="btn-secondary btn-inline-action" data-i18n="btnUseSnapshotFallback">
+                Upload QR Snapshot Instead
+              </button>
+            </div>
+          </div>
+
+          <button type="button" id="rxBtnStartCam" class="btn-primary" data-i18n="rxStartCam">START CAMERA SCANNER</button>
+          <button type="button" id="rxBtnStopCam" class="btn-primary btn-danger" style="display: none" data-i18n="rxStopCam">
             STOP CAMERA
           </button>
 
           <div class="btn-row two-col">
-            <button id="rxBtnTorch" class="btn-secondary" disabled>TORCH</button>
-            <button id="rxBtnReset" class="btn-secondary">RESET SESSION</button>
+            <button type="button" id="rxBtnTorch" class="btn-secondary" disabled aria-disabled="true" aria-pressed="false" data-i18n="rxTorch">TORCH / FLASH</button>
+            <button type="button" id="rxBtnInvert" class="btn-secondary" disabled aria-disabled="true" aria-pressed="false">INVERT COLORS (DARK MODE)</button>
           </div>
 
-          <button
-            type="button"
-            id="btnRxUploadSnapshot"
-            class="btn-secondary snapshot-label"
-            aria-describedby="rxSnapshotHint"
-          >
-            Decode QR Snapshot Image(s)
-          </button>
-          <input type="file" id="rxSnapshotInput" accept="image/*" multiple hidden />
-          <span id="rxSnapshotHint" class="sr-only">
-            Opens a file picker to decode one or more saved AirGap QR code snapshot images without a camera.
-          </span>
+          <div class="btn-row two-col">
+            <button
+              type="button"
+              id="rxBtnSnapshot"
+              class="btn-secondary snapshot-btn"
+              aria-describedby="rxSnapshotSummary"
+              data-i18n="rxUploadSnapshot"
+            >
+              Upload QR Snapshot / Image
+            </button>
+            <button type="button" id="rxBtnReset" class="btn-secondary" data-i18n="rxResetBtn">RESET / NEW TRANSFER</button>
+          </div>
+          <input
+            type="file"
+            id="rxSnapshotInput"
+            accept="image/*"
+            multiple
+            tabindex="-1"
+            aria-hidden="true"
+            hidden
+          />
+          <p id="rxSnapshotSummary" class="snapshot-summary" data-i18n="rxSnapshotHint">
+            Select one or more QR photos to decode without a camera
+          </p>
 
-          <p id="rxStatusText" class="status-line">
+          <div id="rxSnapshotFeedback" class="snapshot-feedback" role="status" aria-live="polite"></div>
+
+          <p id="rxStatusText" class="status-line" data-i18n="rxStatusWaiting">
             Camera ready. Start the camera scanner or decode QR snapshot images.
           </p>
         </div>
 
         <div class="hud-card">
-          <h3 class="card-title">Reconstruction Telemetry</h3>
-          <p class="card-subtitle">Real-time RaptorQ fountain decoding &amp; SHA-256 verification.</p>
+          <h2 class="card-title" data-i18n="rxTelemetryTitle">Reconstruction Telemetry</h2>
+          <p class="card-subtitle" data-i18n="rxTelemetrySubtitle">Real-time RaptorQ fountain decoding &amp; SHA-256 verification.</p>
 
           <div class="backend-bar">
-            <span>Active Decoder:</span>
+            <span data-i18n="rxActiveDecoder">Active Decoder:</span>
             <span id="rxBackendBadge" class="backend-pill" data-backend="wasm">Initializing...</span>
           </div>
 
           <div class="progress-header">
-            <span>Reconstruction Progress</span>
+            <span id="rxProgressTitle" data-i18n="rxProgressHeading">Reconstruction Progress</span>
             <strong id="rxProgressLabel">0%</strong>
           </div>
-          <div class="progress-track">
+          <div
+            id="rxProgressTrack"
+            class="progress-track"
+            role="progressbar"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+            aria-labelledby="rxProgressTitle"
+          >
             <div id="rxProgressBar" class="progress-fill"></div>
           </div>
 
           <div class="telemetry-grid">
             <div class="telemetry-box">
-              <div class="telemetry-label">Scan Rate</div>
+              <div class="telemetry-label" data-i18n="rxStatScanRate">Scan Rate</div>
               <div id="rxStatScanFps" class="telemetry-val">0 FPS</div>
             </div>
             <div class="telemetry-box">
-              <div class="telemetry-label">Unique Packets</div>
+              <div class="telemetry-label" data-i18n="rxStatUnique">Unique Packets</div>
               <div id="rxStatUnique" class="telemetry-val">0 / 0</div>
             </div>
             <div class="telemetry-box">
-              <div class="telemetry-label">Duplicates Ignored</div>
+              <div class="telemetry-label" data-i18n="rxStatDuplicates">Duplicates Ignored</div>
               <div id="rxStatDuplicates" class="telemetry-val">0</div>
             </div>
             <div class="telemetry-box">
-              <div class="telemetry-label">Session ID</div>
+              <div class="telemetry-label" data-i18n="rxStatSession">Session ID</div>
               <div id="rxStatSession" class="telemetry-val">—</div>
             </div>
           </div>
 
+          <div class="constellation-section">
+            <div class="constellation-title" data-i18n="rxConstellationTitle">
+              Fountain Block Constellation (GF(2) Matrix)
+            </div>
+            <div class="constellation-stage">
+              <canvas id="rxConstellationCanvas" aria-label="Fountain Block Constellation Matrix"></canvas>
+            </div>
+            <div class="constellation-legend">
+              <span class="legend-item">
+                <span class="legend-dot dot-systematic"></span>
+                <span data-i18n="legendSystematic">Systematic (Raw)</span>
+              </span>
+              <span class="legend-item">
+                <span class="legend-dot dot-fountain"></span>
+                <span data-i18n="legendFountain">Fountain (Repaired)</span>
+              </span>
+              <span class="legend-item">
+                <span class="legend-dot dot-pending"></span>
+                <span data-i18n="legendMissing">Pending / Missing</span>
+              </span>
+            </div>
+          </div>
+
           <div id="rxCompletionCard" class="completion-card">
-            <div class="completion-header">SHA-256 VERIFIED — BIT-EXACT RECONSTRUCTION</div>
-            <div class="meta-card" style="display: block; margin-bottom: 12px;">
+            <div id="rxCompletionHeader" class="completion-header" data-i18n="rxCompletionHeader">100% RECONSTRUCTION COMPLETE! SHA-256 VERIFIED</div>
+            <div id="rxCompletionMeta" class="meta-card" style="display: block; margin-bottom: 12px;">
               <div class="meta-row">
                 <span class="meta-label">Filename</span>
                 <span id="rxCompletionFile" class="meta-val">—</span>
@@ -314,9 +511,17 @@
                 <span id="rxCompletionSize" class="meta-val">—</span>
               </div>
               <div class="meta-row">
-                <span class="meta-label">SHA-256</span>
+                <span class="meta-label">Expected SHA-256</span>
                 <span id="rxCompletionSha" class="meta-val">—</span>
               </div>
+              <div id="rxCompletionComputedRow" class="meta-row" style="display: none;">
+                <span class="meta-label">Computed SHA-256</span>
+                <span id="rxCompletionComputedSha" class="meta-val">—</span>
+              </div>
+            </div>
+            <div id="rxExtractedSection" class="rx-extracted-section" style="display: none;">
+              <div id="rxExtractedHeading" class="rx-extracted-heading"></div>
+              <div id="rxExtractedFileList" class="rx-extracted-list"></div>
             </div>
             <div id="rxTextPreviewSection" class="text-preview-section" style="display: none;">
               <div class="text-preview-header">
@@ -349,7 +554,10 @@
                   <polyline points="7 10 12 15 17 10"></polyline>
                   <line x1="12" y1="15" x2="12" y2="3"></line>
                 </svg>
-                <span id="rxBtnDownloadLabel">DOWNLOAD RECONSTRUCTED FILE</span>
+                <span id="rxBtnDownloadLabel" data-i18n="rxDownloadBtn">SAVE RECONSTRUCTED FILE</span>
+              </button>
+              <button id="rxBtnNewTransfer" class="btn-secondary completion-btn" type="button" data-i18n="rxNewTransferBtn">
+                NEW TRANSFER
               </button>
             </div>
           </div>
@@ -361,6 +569,9 @@
   <footer class="footer-bar">
     AirGap Protocol · Zero External Network Requests · 100% Client-Side Rust/WASM PWA
   </footer>
+
+  <div id="a11yLivePolite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="a11yLiveAssertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
 
   <script type="module" src="/src/main.ts"></script>
 </body>
