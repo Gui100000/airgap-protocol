@@ -35,6 +35,9 @@ jobs:
     - name: Run Standalone QR Matrix Generator Test Suite
       run: node tests/test-qr.js
 
+    - name: Run Viewport Accessibility Regression Test
+      run: node tests/test-viewport.js
+
     - name: Run Bounded Decompression Regression Test Suite
       run: node tests/test-decompress-limits.js
 
