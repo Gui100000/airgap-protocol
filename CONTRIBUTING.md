@@ -24,4 +24,3 @@ node server.js
 ## Pull Request Guidelines
 - Follow existing modular architecture in `js/`.
 - Ensure new features are accompanied by corresponding tests.
-- Update `I18N_DICTIONARY` in `js/i18n.js` with both English and Italian translations.
