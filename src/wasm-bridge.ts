@@ -10,7 +10,13 @@ let initPromise: Promise<void> | null = null;
  */
 export function ensureWasmReady(): Promise<void> {
   if (!initPromise) {
-    initPromise = initWasm().then(() => undefined);
+    initPromise = Promise.resolve()
+      .then(() => initWasm())
+      .then(() => undefined)
+      .catch((err) => {
+        initPromise = null;
+        throw err;
+      });
   }
   return initPromise;
 }
