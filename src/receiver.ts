@@ -1,11 +1,23 @@
+import {
+  formatCameraSwitchFallbackMessage,
+  mapCameraError,
+} from './camera-errors.ts';
+import { appI18n } from './i18n.ts';
 import { OpticalScanner } from './scanner.ts';
+import { copyTextToClipboard, decodeInlineTextPreview } from './text-preview.ts';
+import { showToast } from './toast.ts';
 import type {
   ActiveDecoderBackend,
+  CameraIdleReason,
+  CameraState,
   DecoderPreference,
   IngestStatus,
   ReconstructedFile,
 } from './types.ts';
 import { ensureWasmReady, WasmReceiver } from './wasm-bridge.ts';
+import { extractZipBundle, type ExtractedZipEntry } from './zip.ts';
+
+export type RxState = 'STANDBY' | 'SCANNING' | 'RECEIVING' | 'COMPLETED';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -13,16 +25,44 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+const IDLE_OVERLAY_TITLE = 'Camera scanner is off';
+const IDLE_OVERLAY_DESC =
+  'Start the camera to scan live QR frames, or decode QR snapshot images directly.';
+const REQUESTING_OVERLAY_TITLE = 'Starting camera...';
+const REQUESTING_OVERLAY_DESC =
+  'Approve camera access if prompted by your browser.';
+const SWITCHING_OVERLAY_TITLE = 'Switching camera...';
+const SWITCHING_OVERLAY_DESC =
+  'Opening the selected camera while keeping the current session ready.';
+const IDLE_STATUS_TEXT =
+  'Camera ready. Start the camera scanner or decode QR snapshot images.';
+const ACTIVE_STATUS_TEXT =
+  'Scanning optical QR stream — align QR inside the reticle.';
+const REQUESTING_STATUS_TEXT = 'Requesting camera access...';
+const SWITCHING_STATUS_TEXT = 'Switching camera source...';
+
 export class ReceiverController {
+  private cameraStage: HTMLElement;
   private video: HTMLVideoElement;
+  private reticle: HTMLElement;
   private scanline: HTMLElement;
+  private overlayTitle: HTMLElement;
+  private overlayDesc: HTMLElement;
+  private btnOverlayStart: HTMLButtonElement;
+  private btnOverlayRetry: HTMLButtonElement;
+  private btnOverlaySnapshot: HTMLButtonElement;
+  private cameraSelectGroup: HTMLElement | null;
   private cameraSelect: HTMLSelectElement;
   private backendSelect: HTMLSelectElement;
   private btnStartCam: HTMLButtonElement;
   private btnStopCam: HTMLButtonElement;
   private btnTorch: HTMLButtonElement;
   private btnReset: HTMLButtonElement;
+  private btnNewTransfer: HTMLButtonElement;
   private snapshotInput: HTMLInputElement;
+  private snapshotSummary: HTMLElement;
+  private errorBanner: HTMLElement | null;
+  private btnErrorSnapshot: HTMLButtonElement | null;
 
   private statusText: HTMLElement;
   private backendBadge: HTMLElement;
@@ -32,30 +72,62 @@ export class ReceiverController {
   private statSession: HTMLElement;
   private progressBar: HTMLElement;
   private progressLabel: HTMLElement;
+  private constellationCanvas: HTMLCanvasElement;
 
   private completionCard: HTMLElement;
   private completionFile: HTMLElement;
   private completionMime: HTMLElement;
   private completionSize: HTMLElement;
   private completionSha: HTMLElement;
+  private extractedSection: HTMLElement | null;
+  private extractedHeading: HTMLElement | null;
+  private extractedFileList: HTMLElement | null;
+  private textPreviewSection: HTMLElement;
+  private textPreviewLabel: HTMLElement;
+  private textPreview: HTMLElement;
+  private textTruncationNote: HTMLElement;
+  private completionActions: HTMLElement;
+  private btnCopyText: HTMLButtonElement;
+  private btnCopyLabel: HTMLElement;
   private btnDownload: HTMLButtonElement;
+  private btnDownloadLabel: HTMLElement;
 
   private scanner: OpticalScanner;
   private wasmRx: WasmReceiver | null = null;
   private reconstructed: ReconstructedFile | null = null;
+  private extractedEntries: ExtractedZipEntry[] = [];
+  private decodedText: string | null = null;
+  private copyFeedbackTimer: number | null = null;
   private lastDownloadUrl: string | null = null;
-  private isCameraActive = false;
+  private rxState: RxState = 'STANDBY';
+  private blockStates: Uint8Array = new Uint8Array(0);
+  private lastBatchStats: { total: number; decoded: number; failed: number } | null = null;
+  private cameraState: CameraState = { status: 'idle', reason: 'initial' };
+  private cameraRequestSeq = 0;
 
   constructor() {
+    this.cameraStage = (document.getElementById('rxCameraStage') ??
+      document.querySelector('.camera-stage')) as HTMLElement;
     this.video = document.getElementById('rxVideo') as HTMLVideoElement;
+    this.reticle = document.getElementById('rxCameraReticle') as HTMLElement;
     this.scanline = document.getElementById('rxScanline') as HTMLElement;
+    this.overlayTitle = document.getElementById('rxOverlayTitle') as HTMLElement;
+    this.overlayDesc = document.getElementById('rxOverlayDesc') as HTMLElement;
+    this.btnOverlayStart = document.getElementById('rxBtnOverlayStart') as HTMLButtonElement;
+    this.btnOverlayRetry = document.getElementById('rxBtnOverlayRetry') as HTMLButtonElement;
+    this.btnOverlaySnapshot = document.getElementById('rxBtnOverlaySnapshot') as HTMLButtonElement;
+    this.cameraSelectGroup = document.getElementById('rxCameraSelectGroup');
     this.cameraSelect = document.getElementById('rxCameraSelect') as HTMLSelectElement;
     this.backendSelect = document.getElementById('rxBackendSelect') as HTMLSelectElement;
     this.btnStartCam = document.getElementById('rxBtnStartCam') as HTMLButtonElement;
     this.btnStopCam = document.getElementById('rxBtnStopCam') as HTMLButtonElement;
     this.btnTorch = document.getElementById('rxBtnTorch') as HTMLButtonElement;
     this.btnReset = document.getElementById('rxBtnReset') as HTMLButtonElement;
+    this.btnNewTransfer = document.getElementById('rxBtnNewTransfer') as HTMLButtonElement;
     this.snapshotInput = document.getElementById('rxSnapshotInput') as HTMLInputElement;
+    this.snapshotSummary = document.getElementById('rxSnapshotSummary') as HTMLElement;
+    this.errorBanner = document.getElementById('rxErrorBanner');
+    this.btnErrorSnapshot = document.getElementById('rxBtnErrorSnapshot') as HTMLButtonElement | null;
 
     this.statusText = document.getElementById('rxStatusText') as HTMLElement;
     this.backendBadge = document.getElementById('rxBackendBadge') as HTMLElement;
@@ -65,16 +137,29 @@ export class ReceiverController {
     this.statSession = document.getElementById('rxStatSession') as HTMLElement;
     this.progressBar = document.getElementById('rxProgressBar') as HTMLElement;
     this.progressLabel = document.getElementById('rxProgressLabel') as HTMLElement;
+    this.constellationCanvas = document.getElementById('rxConstellationCanvas') as HTMLCanvasElement;
 
     this.completionCard = document.getElementById('rxCompletionCard') as HTMLElement;
     this.completionFile = document.getElementById('rxCompletionFile') as HTMLElement;
     this.completionMime = document.getElementById('rxCompletionMime') as HTMLElement;
     this.completionSize = document.getElementById('rxCompletionSize') as HTMLElement;
     this.completionSha = document.getElementById('rxCompletionSha') as HTMLElement;
+    this.extractedSection = document.getElementById('rxExtractedSection');
+    this.extractedHeading = document.getElementById('rxExtractedHeading');
+    this.extractedFileList = document.getElementById('rxExtractedFileList');
+    this.textPreviewSection = document.getElementById('rxTextPreviewSection') as HTMLElement;
+    this.textPreviewLabel = document.getElementById('rxTextPreviewLabel') as HTMLElement;
+    this.textPreview = document.getElementById('rxTextPreview') as HTMLElement;
+    this.textTruncationNote = document.getElementById('rxTextTruncationNote') as HTMLElement;
+    this.completionActions = document.getElementById('rxCompletionActions') as HTMLElement;
+    this.btnCopyText = document.getElementById('rxBtnCopyText') as HTMLButtonElement;
+    this.btnCopyLabel = document.getElementById('rxBtnCopyLabel') as HTMLElement;
     this.btnDownload = document.getElementById('rxBtnDownload') as HTMLButtonElement;
+    this.btnDownloadLabel = document.getElementById('rxBtnDownloadLabel') as HTMLElement;
 
     this.scanner = new OpticalScanner(this.video, {
       onQrDecoded: (text, backend, durationMs) => {
+        if (this.rxState === 'COMPLETED') return;
         this.updateBackendBadge(backend);
         void this.ingestQrText(text, backend, durationMs);
       },
@@ -82,15 +167,25 @@ export class ReceiverController {
         this.updateBackendBadge(backend, nativeSupported);
       },
       onScanMetrics: (scanFps, lastDecodeMs) => {
+        if (this.rxState === 'COMPLETED' || this.cameraState.status !== 'active') return;
         this.statScanFps.textContent = `${scanFps} FPS (${lastDecodeMs.toFixed(1)} ms)`;
       },
-      onError: (msg) => {
-        this.statusText.textContent = msg;
+      onError: () => {
+        this.statusText.textContent =
+          'QR decoder encountered an issue. Retry scanning or upload a QR snapshot image.';
       },
     });
 
     this.bindEvents();
-    void this.initWasmReceiver();
+    this.renderCameraState();
+    void this.initWasmReceiver().catch((err) => {
+      this.reportEngineError('WebAssembly engine unavailable', err);
+    });
+  }
+
+  private reportEngineError(prefix: string, err: unknown): void {
+    const message = err instanceof Error ? err.message : String(err);
+    this.statusText.textContent = `${prefix}: ${message}`;
   }
 
   private async initWasmReceiver(): Promise<void> {
@@ -100,17 +195,136 @@ export class ReceiverController {
     }
   }
 
+  async retryEngineInit(): Promise<void> {
+    try {
+      await this.initWasmReceiver();
+      const pref = this.backendSelect.value as DecoderPreference;
+      this.scanner.retryWorkerInit(pref);
+      if (this.cameraState.status === 'idle' && !this.reconstructed) {
+        this.statusText.textContent = IDLE_STATUS_TEXT;
+      }
+    } catch (err) {
+      this.reportEngineError('WebAssembly engine unavailable', err);
+    }
+  }
+
+  private setCameraState(next: CameraState): void {
+    this.cameraState = next;
+    this.renderCameraState();
+  }
+
+  private renderCameraState(): void {
+    const state = this.cameraState;
+    this.cameraStage.dataset.cameraState = state.status;
+    this.cameraStage.dataset.cameraReason = state.status === 'idle' ? state.reason : '';
+
+    switch (state.status) {
+      case 'idle': {
+        this.overlayTitle.textContent = IDLE_OVERLAY_TITLE;
+        this.overlayDesc.textContent = IDLE_OVERLAY_DESC;
+        this.btnStartCam.style.display = 'block';
+        this.btnStartCam.disabled = false;
+        this.btnStopCam.style.display = 'none';
+        this.btnTorch.disabled = true;
+        this.btnTorch.textContent = 'TORCH';
+        this.btnTorch.title = 'Start the camera to use the torch';
+        this.btnTorch.classList.remove('active-toggle');
+        this.cameraSelect.disabled = false;
+        this.scanline.classList.remove('active');
+        this.statScanFps.textContent = '0 FPS';
+        if (!this.reconstructed) {
+          this.statusText.textContent = IDLE_STATUS_TEXT;
+        }
+        break;
+      }
+      case 'requesting': {
+        this.overlayTitle.textContent = state.switchingFromActive
+          ? SWITCHING_OVERLAY_TITLE
+          : REQUESTING_OVERLAY_TITLE;
+        this.overlayDesc.textContent = state.switchingFromActive
+          ? SWITCHING_OVERLAY_DESC
+          : REQUESTING_OVERLAY_DESC;
+        this.btnStartCam.style.display = state.switchingFromActive ? 'none' : 'block';
+        this.btnStartCam.disabled = true;
+        this.btnStopCam.style.display = state.switchingFromActive ? 'block' : 'none';
+        this.btnTorch.disabled = true;
+        this.btnTorch.textContent = 'TORCH';
+        this.btnTorch.title = 'Waiting for camera';
+        this.btnTorch.classList.remove('active-toggle');
+        this.cameraSelect.disabled = true;
+        this.scanline.classList.remove('active');
+        if (!state.switchingFromActive) {
+          this.statScanFps.textContent = '0 FPS';
+        }
+        this.statusText.textContent = state.switchingFromActive
+          ? SWITCHING_STATUS_TEXT
+          : REQUESTING_STATUS_TEXT;
+        break;
+      }
+      case 'active': {
+        this.btnStartCam.style.display = 'none';
+        this.btnStartCam.disabled = false;
+        this.btnStopCam.style.display = 'block';
+        this.cameraSelect.disabled = false;
+        this.scanline.classList.add('active');
+
+        if (state.torchSupported) {
+          this.btnTorch.disabled = false;
+          this.btnTorch.textContent = state.torchOn ? 'TORCH: ON' : 'TORCH';
+          this.btnTorch.title = state.torchOn ? 'Turn off camera torch' : 'Turn on camera torch';
+          this.btnTorch.classList.toggle('active-toggle', state.torchOn);
+        } else {
+          this.btnTorch.disabled = true;
+          this.btnTorch.textContent = 'TORCH (UNAVAILABLE)';
+          this.btnTorch.title = 'Torch is not supported by this camera';
+          this.btnTorch.classList.remove('active-toggle');
+        }
+
+        this.statusText.textContent = state.notice ?? ACTIVE_STATUS_TEXT;
+        break;
+      }
+      case 'error': {
+        this.overlayTitle.textContent = state.error.title;
+        this.overlayDesc.textContent = state.error.detail;
+        this.btnStartCam.style.display = 'block';
+        this.btnStartCam.disabled = false;
+        this.btnStopCam.style.display = 'none';
+        this.btnTorch.disabled = true;
+        this.btnTorch.textContent = 'TORCH (UNAVAILABLE)';
+        this.btnTorch.title = 'Camera is unavailable';
+        this.btnTorch.classList.remove('active-toggle');
+        this.cameraSelect.disabled = false;
+        this.scanline.classList.remove('active');
+        this.statScanFps.textContent = '0 FPS';
+        this.statusText.textContent = state.error.statusMessage;
+        break;
+      }
+    }
+  }
+
   private bindEvents(): void {
     this.btnStartCam.addEventListener('click', () => {
       void this.startCamera();
     });
 
+    this.btnOverlayStart.addEventListener('click', () => {
+      void this.startCamera();
+    });
+
+    this.btnOverlayRetry.addEventListener('click', () => {
+      void this.startCamera();
+    });
+
+    this.btnOverlaySnapshot.addEventListener('click', () => {
+      this.snapshotInput.click();
+    });
+
     this.btnStopCam.addEventListener('click', () => {
-      this.stopCamera();
+      this.stopCamera('stopped');
     });
 
     this.cameraSelect.addEventListener('change', () => {
-      if (this.isCameraActive) {
+      if (this.cameraState.status === 'active') {
         void this.startCamera(this.cameraSelect.value || undefined);
       }
     });
@@ -121,13 +335,37 @@ export class ReceiverController {
     });
 
     this.btnTorch.addEventListener('click', () => {
+      if (this.cameraState.status !== 'active') {
+        return;
+      }
+      if (!this.cameraState.torchSupported) {
+        showToast(appI18n.t('torchNotAvailable'), 'warn');
+        return;
+      }
+      const wasOn = this.cameraState.torchOn;
       void this.scanner.toggleTorch().then((on) => {
-        this.btnTorch.textContent = on ? 'TORCH: ON' : 'TORCH';
-        this.btnTorch.classList.toggle('active-toggle', on);
+        if (this.cameraState.status !== 'active') return;
+        this.setCameraState({
+          ...this.cameraState,
+          torchOn: on,
+        });
+        if (!on && !wasOn) {
+          showToast(appI18n.t('torchNotAvailable'), 'warn');
+        }
       });
     });
 
+    if (this.btnErrorSnapshot) {
+      this.btnErrorSnapshot.addEventListener('click', () => {
+        this.snapshotInput.click();
+      });
+    }
+
     this.btnReset.addEventListener('click', () => {
+      this.resetSession();
+    });
+
+    this.btnNewTransfer.addEventListener('click', () => {
       this.resetSession();
     });
 
@@ -139,42 +377,144 @@ export class ReceiverController {
       this.snapshotInput.value = '';
     });
 
+    this.btnCopyText.addEventListener('click', () => {
+      void this.copyDecodedText();
+    });
+
     this.btnDownload.addEventListener('click', () => {
       this.downloadReconstructed();
     });
+
+    window.addEventListener('resize', () => {
+      if (this.blockStates.length > 0) {
+        this.renderConstellation();
+      }
+    });
+
+    window.addEventListener('airgap:langchange', () => {
+      this.refreshLocalizedDynamicText();
+    });
   }
 
-  async startCamera(deviceId?: string): Promise<void> {
-    try {
-      await this.initWasmReceiver();
-      this.statusText.textContent = 'Requesting rear camera (720p, continuous autofocus)...';
-      await this.scanner.startCamera(deviceId || this.cameraSelect.value || undefined);
-      this.isCameraActive = true;
-      this.btnStartCam.style.display = 'none';
-      this.btnStopCam.style.display = 'block';
-      this.scanline.classList.add('active');
-      this.statusText.textContent = 'Scanning optical QR stream — align QR inside the reticle.';
-      await this.populateCameras();
-    } catch (err) {
-      this.statusText.textContent = `Camera error: ${err instanceof Error ? err.message : String(err)}`;
+  private refreshLocalizedDynamicText(): void {
+    if (this.lastBatchStats) {
+      const { total, decoded, failed } = this.lastBatchStats;
+      if (decoded === 0) {
+        this.snapshotSummary.textContent = appI18n.t('rxSnapshotBatchZero', { total });
+      } else {
+        this.snapshotSummary.textContent = appI18n.t('rxSnapshotBatchSummary', {
+          total,
+          decoded,
+          failed,
+        });
+      }
+    }
+    if (this.rxState === 'COMPLETED') {
+      this.statusText.textContent = appI18n.t('rxStatusComplete');
+      if (this.reconstructed && this.extractedEntries.length > 0) {
+        this.renderExtractedZipIfApplicable(this.reconstructed);
+      }
+    } else if (this.rxState === 'STANDBY' && !this.lastBatchStats) {
+      this.statusText.textContent = appI18n.t('rxStatusWaiting');
     }
   }
 
-  stopCamera(): void {
-    this.scanner.stopCamera();
-    this.isCameraActive = false;
-    this.btnStartCam.style.display = 'block';
-    this.btnStopCam.style.display = 'none';
-    this.btnTorch.textContent = 'TORCH';
-    this.btnTorch.classList.remove('active-toggle');
-    this.scanline.classList.remove('active');
-    this.statScanFps.textContent = '0 FPS';
+  async startCamera(deviceId?: string): Promise<void> {
+    const reqId = ++this.cameraRequestSeq;
+    const wasActive = this.scanner.hasActiveStream();
+    const prevMeta = wasActive ? this.scanner.getActiveCameraMetadata() : null;
+
+    this.setCameraState({ status: 'requesting', switchingFromActive: wasActive });
+
+    try {
+      await this.initWasmReceiver();
+      if (reqId !== this.cameraRequestSeq) return;
+
+      this.statusText.classList.remove('warn');
+      const selectedDeviceId =
+        deviceId ??
+        (this.cameraSelect.style.display !== 'none' && this.cameraSelect.value
+          ? this.cameraSelect.value
+          : undefined);
+
+      const meta = await this.scanner.startCamera(selectedDeviceId);
+      if (reqId !== this.cameraRequestSeq) return;
+
+      this.rxState = 'SCANNING';
+      this.reticle.classList.remove('completed');
+      if (this.errorBanner) {
+        this.errorBanner.style.display = 'none';
+      }
+      this.setCameraState({
+        status: 'active',
+        deviceId: meta.deviceId,
+        torchSupported: meta.torchSupported,
+        torchOn: meta.torchOn,
+      });
+
+      await this.populateCameras(meta.deviceId);
+    } catch (err) {
+      if (reqId !== this.cameraRequestSeq) return;
+
+      const errorInfo = mapCameraError(err);
+
+      if (wasActive && this.scanner.hasActiveStream()) {
+        const currentMeta = this.scanner.getActiveCameraMetadata();
+        const fallbackDeviceId = currentMeta.deviceId ?? prevMeta?.deviceId ?? null;
+        this.syncCameraSelectValue(fallbackDeviceId);
+        const notice = formatCameraSwitchFallbackMessage(errorInfo);
+        this.setCameraState({
+          status: 'active',
+          deviceId: fallbackDeviceId,
+          torchSupported: currentMeta.torchSupported,
+          torchOn: currentMeta.torchOn,
+          notice,
+        });
+        showToast(notice, 'warn');
+        return;
+      }
+
+      this.scanner.stopCamera();
+      this.setCameraState({
+        status: 'error',
+        error: errorInfo,
+      });
+      if (this.errorBanner) {
+        const msgEl = this.errorBanner.querySelector<HTMLElement>('[data-banner-message]');
+        if (msgEl) {
+          msgEl.textContent = appI18n.t('errorCameraHttpsGuidance');
+        }
+        this.errorBanner.style.display = 'flex';
+      }
+      showToast(appI18n.t('errorCameraPermission'), 'error');
+    }
   }
 
-  private async populateCameras(): Promise<void> {
+  stopCamera(reason: CameraIdleReason = 'stopped'): void {
+    this.cameraRequestSeq += 1;
+    this.scanner.stopCamera();
+    this.rxState = reason === 'completed' ? 'COMPLETED' : 'STANDBY';
+    this.reticle.classList.toggle('completed', reason === 'completed');
+    this.setCameraState({ status: 'idle', reason });
+  }
+
+  private syncCameraSelectValue(deviceId: string | null): void {
+    if (!deviceId) return;
+    const hasOption = Array.from(this.cameraSelect.options).some(
+      (opt) => opt.value === deviceId,
+    );
+    if (hasOption) {
+      this.cameraSelect.value = deviceId;
+    }
+  }
+
+  private async populateCameras(activeDeviceId?: string | null): Promise<void> {
     const cams = await this.scanner.listCameras();
     if (cams.length <= 1) {
       this.cameraSelect.style.display = 'none';
+      if (this.cameraSelectGroup) {
+        this.cameraSelectGroup.style.display = 'none';
+      }
       return;
     }
     const prev = this.cameraSelect.value;
@@ -185,8 +525,17 @@ export class ReceiverController {
       opt.textContent = cam.label || `Camera ${idx + 1}`;
       this.cameraSelect.appendChild(opt);
     });
-    if (prev) this.cameraSelect.value = prev;
+
+    if (activeDeviceId && cams.some((cam) => cam.deviceId === activeDeviceId)) {
+      this.cameraSelect.value = activeDeviceId;
+    } else if (prev && cams.some((cam) => cam.deviceId === prev)) {
+      this.cameraSelect.value = prev;
+    }
+
     this.cameraSelect.style.display = 'block';
+    if (this.cameraSelectGroup) {
+      this.cameraSelectGroup.style.display = 'block';
+    }
   }
 
   private updateBackendBadge(backend: ActiveDecoderBackend, nativeSupported?: boolean): void {
@@ -198,17 +547,53 @@ export class ReceiverController {
   }
 
   private async processSnapshotFiles(files: File[]): Promise<void> {
-    await this.initWasmReceiver();
-    let decodedCount = 0;
-    for (const file of files) {
-      const res = await this.scanner.decodeImageFile(file);
-      if (res.text) {
-        decodedCount += 1;
-        await this.ingestQrText(res.text, res.backend, res.durationMs);
+    try {
+      await this.initWasmReceiver();
+      let decodedCount = 0;
+      let failedCount = 0;
+
+      for (const file of files) {
+        try {
+          const res = await this.scanner.decodeImageFile(file);
+          if (res.text && res.text.startsWith('AG1:')) {
+            const status = await this.ingestQrText(res.text, res.backend, res.durationMs);
+            if (status) {
+              decodedCount += 1;
+            } else {
+              failedCount += 1;
+            }
+          } else {
+            failedCount += 1;
+          }
+        } catch {
+          failedCount += 1;
+        }
       }
-    }
-    if (decodedCount === 0) {
-      this.statusText.textContent = 'No valid AirGap QR code detected in uploaded image(s).';
+
+      this.lastBatchStats = { total: files.length, decoded: decodedCount, failed: failedCount };
+
+      if (decodedCount === 0) {
+        const warnMsg = appI18n.t('rxSnapshotBatchZero', { total: files.length });
+        this.snapshotSummary.textContent = appI18n.t('rxSnapshotBatchSummary', {
+          total: files.length,
+          decoded: 0,
+          failed: failedCount,
+        });
+        this.snapshotSummary.classList.add('warn');
+        this.statusText.textContent = warnMsg;
+        this.statusText.classList.add('warn');
+      } else {
+        const summary = appI18n.t('rxSnapshotBatchSummary', {
+          total: files.length,
+          decoded: decodedCount,
+          failed: failedCount,
+        });
+        this.snapshotSummary.textContent = summary;
+        this.snapshotSummary.classList.remove('warn');
+        this.statusText.classList.remove('warn');
+      }
+    } catch (err) {
+      this.reportEngineError('Snapshot decode error', err);
     }
   }
 
@@ -217,11 +602,16 @@ export class ReceiverController {
    * into the RaptorQ WASM receiver. Useful for loopback self-tests and verification.
    */
   async decodeAndIngestCanvas(canvas: HTMLCanvasElement): Promise<IngestStatus | null> {
-    await this.initWasmReceiver();
-    const res = await this.scanner.decodeCanvas(canvas);
-    if (!res.text) return null;
-    this.updateBackendBadge(res.backend);
-    return this.ingestQrText(res.text, res.backend, res.durationMs);
+    try {
+      await this.initWasmReceiver();
+      const res = await this.scanner.decodeCanvas(canvas);
+      if (!res.text) return null;
+      this.updateBackendBadge(res.backend);
+      return await this.ingestQrText(res.text, res.backend, res.durationMs);
+    } catch (err) {
+      this.reportEngineError('Decoder error', err);
+      return null;
+    }
   }
 
   async ingestQrText(
@@ -229,15 +619,28 @@ export class ReceiverController {
     backend: ActiveDecoderBackend,
     durationMs = 0,
   ): Promise<IngestStatus | null> {
-    await this.initWasmReceiver();
-    if (!this.wasmRx) return null;
     if (!text.startsWith('AG1:')) return null;
 
     try {
+      await this.initWasmReceiver();
+      if (!this.wasmRx) return null;
+
       const status = this.wasmRx.ingest_qr_text(text) as IngestStatus;
 
       if (status.sessionChanged) {
         this.clearReconstructed();
+        this.rxState = 'RECEIVING';
+        this.reticle.classList.remove('completed');
+      } else if (this.rxState === 'STANDBY' || this.rxState === 'SCANNING') {
+        this.rxState = 'RECEIVING';
+      }
+
+      if (Array.isArray(status.blockStates) && status.blockStates.length > 0) {
+        if (this.blockStates.length !== status.blockStates.length) {
+          this.blockStates = new Uint8Array(status.blockStates.length);
+        }
+        this.blockStates.set(status.blockStates);
+        this.renderConstellation();
       }
 
       const pct = Math.min(100, Math.round(status.progress * 100));
@@ -251,13 +654,67 @@ export class ReceiverController {
         this.finalizeReconstruction();
       } else if (status.accepted) {
         const kind = status.isRepair ? 'repair' : 'source';
+        this.statusText.classList.remove('warn');
         this.statusText.textContent = `Receiving ${kind} packets via ${backend} (${durationMs.toFixed(1)} ms)...`;
       }
 
       return status;
-    } catch {
+    } catch (err) {
+      this.reportEngineError('Decoder error', err);
       return null;
     }
+  }
+
+  private renderConstellation(): void {
+    const canvas = this.constellationCanvas;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const cssWidth = canvas.clientWidth || 420;
+    const cssHeight = canvas.clientHeight || 124;
+
+    canvas.width = Math.max(1, Math.round(cssWidth * dpr));
+    canvas.height = Math.max(1, Math.round(cssHeight * dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssWidth, cssHeight);
+
+    const k = this.blockStates.length;
+    if (k === 0) return;
+
+    const cols = Math.max(1, Math.ceil(Math.sqrt(k * (cssWidth / cssHeight))));
+    const rows = Math.max(1, Math.ceil(k / cols));
+    const gap = k > 256 ? 1 : 2;
+    const cellW = Math.max(2, (cssWidth - gap * (cols - 1)) / cols);
+    const cellH = Math.max(2, (cssHeight - gap * (rows - 1)) / rows);
+
+    for (let i = 0; i < k; i++) {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const x = col * (cellW + gap);
+      const y = row * (cellH + gap);
+
+      const state = this.blockStates[i];
+      if (state === 1) {
+        ctx.fillStyle = '#22c55e';
+      } else if (state === 2) {
+        ctx.fillStyle = '#00e5ff';
+      } else {
+        ctx.fillStyle = '#1e293b';
+      }
+
+      ctx.fillRect(x, y, cellW, cellH);
+    }
+  }
+
+  private clearConstellation(): void {
+    this.blockStates = new Uint8Array(0);
+    const canvas = this.constellationCanvas;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
   }
 
   private finalizeReconstruction(): void {
@@ -265,7 +722,7 @@ export class ReceiverController {
     try {
       const file = this.wasmRx.take_reconstructed_file() as ReconstructedFile;
       this.reconstructed = file;
-      this.stopCamera();
+      this.stopCamera('completed');
 
       this.progressBar.style.width = '100%';
       this.progressLabel.textContent = '100%';
@@ -274,10 +731,188 @@ export class ReceiverController {
       this.completionMime.textContent = file.mimeType;
       this.completionSize.textContent = `${formatBytes(file.originalSize)} (${file.originalSize.toLocaleString()} B)`;
       this.completionSha.textContent = file.sha256;
-      this.statusText.textContent =
-        'File reconstructed bit-for-bit and SHA-256 integrity verified!';
+
+      this.renderInlineTextPreview(file);
+      this.renderExtractedZipIfApplicable(file);
+      this.statusText.classList.remove('warn');
+      this.statusText.textContent = appI18n.t('rxStatusComplete');
     } catch (err) {
       this.statusText.textContent = `Reconstruction failed: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  private renderExtractedZipIfApplicable(file: ReconstructedFile): void {
+    this.extractedEntries = [];
+    if (this.extractedFileList) {
+      this.extractedFileList.textContent = '';
+    }
+    if (this.extractedHeading) {
+      this.extractedHeading.textContent = '';
+    }
+    if (this.extractedSection) {
+      this.extractedSection.style.display = 'none';
+    }
+
+    const isZip =
+      file.filename.toLowerCase().endsWith('.zip') || file.mimeType === 'application/zip';
+    if (!isZip || !this.extractedSection || !this.extractedHeading || !this.extractedFileList) {
+      return;
+    }
+
+    const bytes =
+      file.data instanceof Uint8Array ? file.data : new Uint8Array(file.data);
+
+    let entries: ExtractedZipEntry[];
+    try {
+      entries = extractZipBundle(bytes);
+    } catch (err) {
+      console.warn(
+        `[AirGap RX] ZIP auto-extraction skipped (${err instanceof Error ? err.message : String(err)}); falling back to single-file archive download.`,
+      );
+      return;
+    }
+
+    if (entries.length === 0) return;
+
+    this.extractedEntries = entries;
+
+    const headingPrefix = appI18n.t('rxExtractedFilesHeading', { count: entries.length });
+    const prefix = document.createTextNode(`${headingPrefix} · `);
+    const archiveSpan = document.createElement('span');
+    archiveSpan.className = 'rx-archive-meta';
+    archiveSpan.textContent = `${file.filename} (${formatBytes(file.originalSize)})`;
+    this.extractedHeading.appendChild(prefix);
+    this.extractedHeading.appendChild(archiveSpan);
+
+    const saveLabel = appI18n.t('btnSaveFile');
+    for (const entry of entries) {
+      const row = document.createElement('div');
+      row.className = 'rx-extracted-row';
+
+      const info = document.createElement('div');
+      info.className = 'rx-extracted-info';
+
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      icon.setAttribute('class', 'rx-file-icon');
+      icon.setAttribute('viewBox', '0 0 24 24');
+      icon.setAttribute('fill', 'none');
+      icon.setAttribute('stroke', 'currentColor');
+      icon.setAttribute('stroke-width', '2');
+      icon.setAttribute('stroke-linecap', 'round');
+      icon.setAttribute('stroke-linejoin', 'round');
+      icon.setAttribute('aria-hidden', 'true');
+
+      const docPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      docPath.setAttribute(
+        'd',
+        'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z',
+      );
+      const foldLine = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+      foldLine.setAttribute('points', '14 2 14 8 20 8');
+      icon.appendChild(docPath);
+      icon.appendChild(foldLine);
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'rx-extracted-name';
+      nameSpan.setAttribute('title', entry.name);
+      nameSpan.textContent = entry.name;
+
+      const sizeSpan = document.createElement('span');
+      sizeSpan.className = 'rx-extracted-size';
+      sizeSpan.textContent = formatBytes(entry.size);
+
+      info.appendChild(icon);
+      info.appendChild(nameSpan);
+      info.appendChild(sizeSpan);
+
+      const saveBtn = document.createElement('button');
+      saveBtn.className = 'btn-save-extracted';
+      saveBtn.setAttribute('type', 'button');
+      saveBtn.textContent = saveLabel;
+      saveBtn.addEventListener('click', () => {
+        this.triggerBlobDownload(entry.blob, entry.name);
+      });
+
+      row.appendChild(info);
+      row.appendChild(saveBtn);
+      this.extractedFileList.appendChild(row);
+    }
+
+    this.extractedSection.style.display = 'block';
+    this.btnDownloadLabel.textContent = appI18n.t('btnSaveAllZip');
+    this.btnDownload.className = 'btn-primary btn-save-all-zip completion-btn';
+  }
+
+  private triggerBlobDownload(blob: Blob, filename: string): void {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 250);
+  }
+
+  private renderInlineTextPreview(file: ReconstructedFile): void {
+    this.resetTextPreviewUi();
+    const preview = decodeInlineTextPreview(file);
+    if (!preview) return;
+
+    this.decodedText = preview.fullText;
+    const lineUnit = preview.lineCount === 1 ? 'line' : 'lines';
+    this.textPreviewLabel.textContent = `Text Preview (UTF-8 · ${preview.lineCount.toLocaleString()} ${lineUnit})`;
+    this.textPreview.textContent = preview.displayText;
+    this.textPreviewSection.style.display = 'block';
+
+    if (preview.truncated) {
+      this.textTruncationNote.textContent = `Preview truncated to first 64 KB — COPY TEXT copies full payload (${formatBytes(preview.byteLength)}).`;
+      this.textTruncationNote.style.display = 'block';
+    }
+
+    this.completionActions.classList.add('has-text-preview');
+    this.btnCopyText.style.display = 'inline-flex';
+    this.btnDownload.className = 'btn-secondary completion-btn';
+    this.btnDownloadLabel.textContent = 'DOWNLOAD FILE';
+  }
+
+  private resetTextPreviewUi(): void {
+    this.decodedText = null;
+    if (this.copyFeedbackTimer !== null) {
+      window.clearTimeout(this.copyFeedbackTimer);
+      this.copyFeedbackTimer = null;
+    }
+    this.textPreviewSection.style.display = 'none';
+    this.textPreviewLabel.textContent = 'Text Preview (UTF-8)';
+    this.textPreview.textContent = '';
+    this.textTruncationNote.textContent = '';
+    this.textTruncationNote.style.display = 'none';
+    this.completionActions.classList.remove('has-text-preview');
+    this.btnCopyText.style.display = 'none';
+    this.btnCopyLabel.textContent = 'COPY TEXT';
+    this.btnDownload.className = 'btn-primary btn-success completion-btn';
+    this.btnDownloadLabel.textContent = appI18n.t('rxDownloadBtn');
+  }
+
+  private async copyDecodedText(): Promise<void> {
+    if (this.decodedText === null) return;
+    const copied = await copyTextToClipboard(this.decodedText);
+    if (copied) {
+      this.btnCopyLabel.textContent = 'COPIED';
+      this.statusText.textContent = 'Copied decoded UTF-8 text to clipboard.';
+      if (this.copyFeedbackTimer !== null) {
+        window.clearTimeout(this.copyFeedbackTimer);
+      }
+      this.copyFeedbackTimer = window.setTimeout(() => {
+        this.btnCopyLabel.textContent = 'COPY TEXT';
+        this.copyFeedbackTimer = null;
+      }, 1500);
+    } else {
+      this.btnCopyLabel.textContent = 'COPY TEXT';
+      this.statusText.textContent =
+        'Clipboard access unavailable — select and copy the text manually from the preview.';
     }
   }
 
@@ -310,6 +945,17 @@ export class ReceiverController {
 
   private clearReconstructed(): void {
     this.reconstructed = null;
+    this.extractedEntries = [];
+    if (this.extractedFileList) {
+      this.extractedFileList.textContent = '';
+    }
+    if (this.extractedHeading) {
+      this.extractedHeading.textContent = '';
+    }
+    if (this.extractedSection) {
+      this.extractedSection.style.display = 'none';
+    }
+    this.resetTextPreviewUi();
     this.completionCard.style.display = 'none';
     if (this.lastDownloadUrl) {
       URL.revokeObjectURL(this.lastDownloadUrl);
@@ -318,17 +964,49 @@ export class ReceiverController {
   }
 
   resetSession(): void {
+    if (this.cameraState.status !== 'idle' || this.scanner.hasActiveStream()) {
+      this.stopCamera('stopped');
+    } else {
+      this.rxState = 'STANDBY';
+      this.reticle.classList.remove('completed');
+      this.setCameraState({ status: 'idle', reason: 'initial' });
+    }
     this.wasmRx?.reset();
     this.clearReconstructed();
+    this.clearConstellation();
+    this.lastBatchStats = null;
     this.progressBar.style.width = '0%';
     this.progressLabel.textContent = '0%';
+    this.statScanFps.textContent = '0 FPS';
     this.statUnique.textContent = '0 / 0';
     this.statDuplicates.textContent = '0';
     this.statSession.textContent = '—';
-    this.statusText.textContent = 'Session cleared. Awaiting AirGap QR frames...';
+    if (this.errorBanner) {
+      this.errorBanner.style.display = 'none';
+    }
+    this.snapshotSummary.textContent = appI18n.t('rxSnapshotHint');
+    this.snapshotSummary.classList.remove('warn');
+    this.statusText.classList.remove('warn');
+    this.statusText.textContent = appI18n.t('rxStatusReset');
   }
 
   getReconstructedFile(): ReconstructedFile | null {
     return this.reconstructed;
+  }
+
+  getExtractedEntries(): ReadonlyArray<ExtractedZipEntry> {
+    return this.extractedEntries;
+  }
+
+  getBlockStates(): Uint8Array {
+    return this.blockStates.slice();
+  }
+
+  getRxState(): RxState {
+    return this.rxState;
+  }
+
+  getCameraState(): CameraState {
+    return this.cameraState;
   }
 }
