@@ -1,4 +1,5 @@
 import { registerSW } from 'virtual:pwa-register';
+import { setupRovingTablist } from './a11y.ts';
 import { appI18n } from './i18n.ts';
 import { ReceiverController } from './receiver.ts';
 import './styles.css';
@@ -146,25 +147,9 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
   const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab-btn'));
   const panels = Array.from(document.querySelectorAll<HTMLElement>('.tab-panel'));
 
-  const activate = (tab: string) => {
+  setupRovingTablist(buttons, panels, (tab) => {
     if (tab !== 'tx') tx.pause();
     if (tab !== 'rx' && rx.getRxState() !== 'COMPLETED') rx.stopCamera('tab-hidden');
-
-    buttons.forEach((btn) => {
-      const isActive = btn.dataset.tab === tab;
-      btn.classList.toggle('active', isActive);
-      btn.setAttribute('aria-selected', String(isActive));
-    });
-    panels.forEach((panel) => {
-      panel.classList.toggle('active', panel.id === `panel-${tab}`);
-    });
-  };
-
-  buttons.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const tab = btn.dataset.tab;
-      if (tab) activate(tab);
-    });
   });
 }
 

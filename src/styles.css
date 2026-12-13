@@ -1073,8 +1073,9 @@ body {
   transition: width 0.18s ease;
 }
 
-/* Snapshot upload label */
-.snapshot-label {
+/* Snapshot upload button */
+.snapshot-label,
+.snapshot-btn {
   display: block;
   text-align: center;
   margin-top: 10px;
