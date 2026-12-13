@@ -50,16 +50,22 @@ jobs:
       with:
         targets: wasm32-unknown-unknown
 
+    - name: Cache Rust Dependencies & Build Artifacts
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: wasm
+
     - name: Run Rust Unit & Integration Tests
-      run: cargo test --manifest-path wasm/Cargo.toml
+      run: cargo test --manifest-path wasm/Cargo.toml --locked
 
     - name: Setup Node.js 22.x
       uses: actions/setup-node@v4
       with:
         node-version: 22.x
+        cache: 'npm'
 
     - name: Install Frontend Dependencies
-      run: npm install
+      run: npm ci
 
     - name: Build Rust/WASM, Typecheck & Build Offline PWA
       run: npm run build
