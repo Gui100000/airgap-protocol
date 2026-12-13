@@ -1,3 +1,6 @@
+import { announceAssertive, announcePolite, updateCanvasDescription } from './a11y.ts';
+import { appI18n } from './i18n.ts';
+import { showToast } from './toast.ts';
 import {
   createInitialTransmitterState,
   formatFrameLabel,
@@ -19,11 +22,15 @@ import type {
   TxMetadata,
 } from './types.ts';
 import { WakeLockManager } from './wake-lock.ts';
+import { createZipBundle } from './zip.ts';
 
 const LOOKAHEAD_CAPACITY = 16;
 const LOOKAHEAD_LOW_WATER = 8;
 const LOOKAHEAD_BATCH_SIZE = 4;
 const LOOKAHEAD_RAMP_BATCH_SIZE = 2;
+
+const MAX_TX_BYTES = 100 * 1024 * 1024;
+const WARN_TX_BYTES = 30 * 1024 * 1024;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -56,6 +63,8 @@ export class TransmitterController {
   private ctx: CanvasRenderingContext2D;
 
   private metaCard: HTMLElement;
+  private fileListSection: HTMLElement | null;
+  private fileListContainer: HTMLElement | null;
   private metaFilename: HTMLElement;
   private metaMime: HTMLElement;
   private metaSize: HTMLElement;
@@ -65,6 +74,10 @@ export class TransmitterController {
 
   private fpsSlider: HTMLInputElement;
   private fpsValue: HTMLElement;
+  private fpsWarning: HTMLElement | null;
+  private sizeErrorBanner: HTMLElement | null;
+  private sizeErrorDismiss: HTMLButtonElement | null;
+  private sizeWarningBanner: HTMLElement | null;
   private chunkSelect: HTMLSelectElement;
   private eccSelect: HTMLSelectElement;
 
@@ -79,11 +92,11 @@ export class TransmitterController {
   private statRate: HTMLElement;
   private statQrDim: HTMLElement;
 
+  private selectedFiles: File[] = [];
   private worker: Worker;
   private generation = 0;
   private encoderReady = false;
   private resumeAfterInit = false;
-
   private currentFile: { bytes: Uint8Array; name: string; mime: string } | null = null;
   private metadata: TxMetadata | null = null;
 
@@ -107,6 +120,8 @@ export class TransmitterController {
     { generation: number; resolve: (frame: QrFrame | null) => void }
   >();
   private targetFps = 10;
+  private highFpsWarned = false;
+  private lastCanvasPhase: string | null = null;
   private timerId: number | null = null;
   private wakeLockManager = new WakeLockManager();
 
@@ -119,6 +134,8 @@ export class TransmitterController {
     this.ctx = ctx;
 
     this.metaCard = document.getElementById('txMetaCard') as HTMLElement;
+    this.fileListSection = document.getElementById('txFileListSection');
+    this.fileListContainer = document.getElementById('txFileListContainer');
     this.metaFilename = document.getElementById('txMetaFilename') as HTMLElement;
     this.metaMime = document.getElementById('txMetaMime') as HTMLElement;
     this.metaSize = document.getElementById('txMetaSize') as HTMLElement;
@@ -128,6 +145,10 @@ export class TransmitterController {
 
     this.fpsSlider = document.getElementById('txFpsSlider') as HTMLInputElement;
     this.fpsValue = document.getElementById('txFpsValue') as HTMLElement;
+    this.fpsWarning = document.getElementById('txFpsWarning');
+    this.sizeErrorBanner = document.getElementById('txSizeErrorBanner');
+    this.sizeErrorDismiss = document.getElementById('txSizeErrorDismiss') as HTMLButtonElement | null;
+    this.sizeWarningBanner = document.getElementById('txSizeWarningBanner');
     this.chunkSelect = document.getElementById('txChunkSelect') as HTMLSelectElement;
     this.eccSelect = document.getElementById('txEccSelect') as HTMLSelectElement;
 
@@ -158,6 +179,7 @@ export class TransmitterController {
     };
 
     this.targetFps = Number(this.fpsSlider.value) || 10;
+    this.updateFpsWarning();
     this.bindEvents();
     this.syncView();
     this.drawIdlePlaceholder();
@@ -169,9 +191,10 @@ export class TransmitterController {
 
   private bindEvents(): void {
     this.fileInput.addEventListener('change', () => {
-      const file = this.fileInput.files?.[0];
-      if (file) {
-        void this.loadFile(file);
+      const files = this.fileInput.files ? Array.from(this.fileInput.files) : [];
+      this.fileInput.value = '';
+      if (files.length > 0) {
+        void this.loadFiles(files);
       }
     });
 
@@ -185,37 +208,70 @@ export class TransmitterController {
     this.dropzone.addEventListener('drop', (e) => {
       e.preventDefault();
       this.dropzone.classList.remove('dragover');
-      const file = e.dataTransfer?.files?.[0];
-      if (file) {
-        void this.loadFile(file);
+      const files = e.dataTransfer?.files;
+      if (!files || files.length === 0) {
+        this.statusText.textContent =
+          'No file detected in drop. Drop file(s), click to browse, or paste (Ctrl+V).';
+        return;
       }
+      void this.loadFiles(Array.from(files));
     });
 
     // Support Ctrl+V / Cmd+V clipboard paste when TX tab is active
     window.addEventListener('paste', (e) => {
       const txPanel = document.getElementById('panel-tx');
       if (!txPanel || !txPanel.classList.contains('active')) return;
-      const itemFile = e.clipboardData?.files?.[0];
-      if (itemFile) {
-        void this.loadFile(itemFile);
+      if (this.state.phase === 'playing') {
+        this.statusText.textContent =
+          'Stream is active — pause the QR stream before pasting new content.';
+        return;
+      }
+      const itemFiles = e.clipboardData?.files;
+      if (itemFiles && itemFiles.length > 0) {
+        void this.loadFiles(Array.from(itemFiles));
         return;
       }
       const text = e.clipboardData?.getData('text/plain');
       if (text && text.length > 0) {
+        this.selectedFiles = [];
         const bytes = new TextEncoder().encode(text);
         void this.loadBytes(bytes, 'clipboard.txt', 'text/plain');
+        return;
       }
+      this.statusText.textContent =
+        'Clipboard does not contain a supported file or plain text.';
     });
 
     this.fpsSlider.addEventListener('input', () => {
       this.targetFps = Number(this.fpsSlider.value) || 10;
       this.fpsValue.textContent = `${this.targetFps} FPS`;
+      this.updateFpsWarning();
+      if (this.targetFps > 25) {
+        if (!this.highFpsWarned) {
+          this.highFpsWarned = true;
+          announcePolite(
+            'High frame rate above 25 FPS selected. Slower smartphone cameras may drop frames.',
+            'tx-fps-warning',
+            { forceRepeat: true },
+          );
+        }
+      } else {
+        this.highFpsWarned = false;
+      }
       if (this.state.phase === 'playing') {
         this.restartTimer();
         this.syncView();
       }
       this.updateThroughputEstimate();
     });
+
+    if (this.sizeErrorDismiss && this.sizeErrorBanner) {
+      this.sizeErrorDismiss.addEventListener('click', () => {
+        if (this.sizeErrorBanner) {
+          this.sizeErrorBanner.style.display = 'none';
+        }
+      });
+    }
 
     const rebuildEncoder = () => {
       if (this.currentFile) {
@@ -255,21 +311,191 @@ export class TransmitterController {
     });
   }
 
+  private updateFpsWarning(): void {
+    if (!this.fpsWarning) return;
+    this.fpsWarning.style.display = this.targetFps > 25 ? 'block' : 'none';
+  }
+
+  private showSizeError(byteSize: number): void {
+    const formatted = formatBytes(byteSize);
+    const bannerMsg = appI18n.t('errorOver100Mb', { size: formatted });
+    const toastMsg = appI18n.t('toastUploadSkipped', { size: formatted });
+
+    if (this.sizeErrorBanner) {
+      const msgEl = this.sizeErrorBanner.querySelector<HTMLElement>('[data-banner-message]');
+      if (msgEl) {
+        msgEl.textContent = bannerMsg;
+      } else {
+        this.sizeErrorBanner.textContent = bannerMsg;
+      }
+      this.sizeErrorBanner.style.display = 'flex';
+    }
+    this.fileInput.value = '';
+    showToast(toastMsg, 'error');
+  }
+
+  private clearSizeBanners(): void {
+    if (this.sizeErrorBanner) this.sizeErrorBanner.style.display = 'none';
+    if (this.sizeWarningBanner) this.sizeWarningBanner.style.display = 'none';
+  }
+
   async loadFile(file: File): Promise<void> {
-    const buffer = await file.arrayBuffer();
-    await this.loadBytes(
-      new Uint8Array(buffer),
-      file.name,
-      file.type || 'application/octet-stream',
-    );
+    await this.loadFiles([file]);
+  }
+
+  async loadFiles(files: File[]): Promise<void> {
+    if (files.length === 0) return;
+
+    const totalSize = files.reduce((sum, f) => sum + f.size, 0);
+    if (totalSize > MAX_TX_BYTES) {
+      this.showSizeError(totalSize);
+      return;
+    }
+
+    this.selectedFiles = [...files];
+
+    if (files.length === 1) {
+      const file = files[0];
+      const buffer = await file.arrayBuffer();
+      await this.loadBytes(
+        new Uint8Array(buffer),
+        file.name,
+        file.type || 'application/octet-stream',
+      );
+      return;
+    }
+
+    this.pause();
+    this.statusText.textContent = `Packing ${files.length} files into standard Store-mode ZIP archive...`;
+    const zipBytes = await createZipBundle(files);
+    const bundleName = `bundle_${files.length}_files.zip`;
+    await this.loadBytes(zipBytes, bundleName, 'application/zip');
+  }
+
+  private removeSelectedFileAt(index: number): void {
+    const remaining = this.selectedFiles.filter((_, idx) => idx !== index);
+    if (remaining.length === 0) {
+      this.reset();
+    } else {
+      void this.loadFiles(remaining);
+    }
+  }
+
+  private renderSelectedFileList(): void {
+    if (!this.fileListContainer || !this.fileListSection) return;
+    this.fileListContainer.textContent = '';
+    if (this.selectedFiles.length <= 1) {
+      this.fileListSection.style.display = 'none';
+      return;
+    }
+
+    this.selectedFiles.forEach((file, idx) => {
+      const row = document.createElement('div');
+      row.className = 'file-list-item';
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'file-list-name';
+      nameSpan.setAttribute('title', file.name);
+      nameSpan.textContent = file.name;
+
+      const sizeSpan = document.createElement('span');
+      sizeSpan.className = 'file-list-size';
+      sizeSpan.textContent = formatBytes(file.size);
+
+      const removeBtn = document.createElement('button');
+      removeBtn.className = 'btn-remove-file';
+      removeBtn.setAttribute('type', 'button');
+      removeBtn.setAttribute('title', 'Remove file');
+      removeBtn.setAttribute('aria-label', `Remove ${file.name}`);
+      removeBtn.textContent = '✕';
+      removeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.removeSelectedFileAt(idx);
+      });
+
+      row.appendChild(nameSpan);
+      row.appendChild(sizeSpan);
+      row.appendChild(removeBtn);
+      this.fileListContainer!.appendChild(row);
+    });
+
+    this.fileListSection.style.display = 'block';
+  }
+
+  private setStatus(
+    message: string,
+    politeness: 'polite' | 'assertive' | 'silent' = 'polite',
+    key = 'tx-status',
+  ): void {
+    this.statusText.textContent = message;
+    if (politeness === 'assertive') {
+      announceAssertive(message, key);
+    } else if (politeness === 'polite') {
+      announcePolite(message, key);
+    }
+  }
+
+  private updateCanvasA11y(
+    state: 'idle' | 'ready' | 'streaming' | 'paused',
+    detail?: string,
+  ): void {
+    const filename = this.metadata?.filename;
+    let description: string;
+    let fallbackText: string;
+
+    if (state === 'idle') {
+      description =
+        'Idle placeholder displayed. Select or drop a file to initialize the Rust/WASM RaptorQ fountain encoder.';
+      fallbackText =
+        'AirGap optical transmitter QR code viewport. Select a file to generate a RaptorQ QR stream.';
+    } else if (state === 'ready') {
+      description = `Ready to transmit ${filename ?? 'file'}. ${detail ?? 'Showing initial QR frame for camera alignment.'}`;
+      fallbackText = `QR code ready for ${filename ?? 'selected file'}.`;
+    } else if (state === 'streaming') {
+      description = `Actively streaming QR fountain packets for ${filename ?? 'file'} at ${this.targetFps} FPS.${detail ? ` ${detail}` : ''}`;
+      fallbackText = `Streaming RaptorQ QR frames for ${filename ?? 'selected file'}.`;
+    } else {
+      description = `Transmission paused for ${filename ?? 'file'} at frame #${this.state.currentIndex + 1}.${detail ? ` ${detail}` : ''}`;
+      fallbackText = `Paused QR code frame #${this.state.currentIndex + 1} for ${filename ?? 'selected file'}.`;
+    }
+
+    updateCanvasDescription(this.canvas, {
+      label: 'Optical transmitter QR code display',
+      descriptionId: 'txQrCanvasDesc',
+      description,
+      fallbackText,
+    });
   }
 
   async loadBytes(bytes: Uint8Array, name: string, mime: string): Promise<void> {
+    if (bytes.byteLength > MAX_TX_BYTES) {
+      this.showSizeError(bytes.byteLength);
+      return;
+    }
+
+    this.clearSizeBanners();
+    if (bytes.byteLength > WARN_TX_BYTES && this.sizeWarningBanner) {
+      const msgEl = this.sizeWarningBanner.querySelector<HTMLElement>('[data-banner-message]');
+      const warnText = appI18n.t('warnOver30Mb');
+      if (msgEl) {
+        msgEl.textContent = warnText;
+      } else {
+        this.sizeWarningBanner.textContent = warnText;
+      }
+      this.sizeWarningBanner.style.display = 'flex';
+    }
+
     this.resumeAfterInit = false;
     this.pause();
     this.currentFile = { bytes, name, mime };
-    this.statusText.textContent = 'Packaging file & initializing RaptorQ WASM encoder...';
+    this.setStatus('Packaging file & initializing RaptorQ WASM encoder...', 'polite', 'tx-status');
     await this.initializeEncoder();
+  }
+
+  async retryPendingFile(): Promise<void> {
+    if (this.currentFile && !this.encoderReady) {
+      await this.initializeEncoder();
+    }
   }
 
   private initializeEncoder(): Promise<boolean> {
@@ -335,6 +561,7 @@ export class TransmitterController {
       this.encoderReady = true;
       this.state = transitionLoad(this.metadata.totalSourcePackets);
       this.lastFrameIsRepair = null;
+      this.lastCanvasPhase = null;
       this.clearLookaheadBuffer();
 
       const frame0 = fromTransferableFrame(msg.initialFrame);
@@ -344,7 +571,11 @@ export class TransmitterController {
 
       // Render frame 0 immediately so the user can align the receiver camera.
       this.renderFrame(frame0);
-      this.syncView();
+      this.syncView('polite');
+      this.updateCanvasA11y(
+        'ready',
+        `Showing frame #1 of ${this.metadata.totalSourcePackets} source blocks.`,
+      );
 
       const resolveInit = this.pendingInitResolver;
       this.pendingInitResolver = null;
@@ -474,6 +705,7 @@ export class TransmitterController {
 
   private renderMetadata(meta: TxMetadata): void {
     this.metaCard.style.display = 'block';
+    this.renderSelectedFileList();
     this.metaFilename.textContent = meta.filename;
     this.metaMime.textContent = meta.mimeType;
     this.metaSize.textContent = `${formatBytes(meta.originalSize)} (${meta.originalSize.toLocaleString()} B)`;
@@ -508,7 +740,8 @@ export class TransmitterController {
     if (next === this.state) return;
     this.resumeAfterInit = false;
     this.state = next;
-    this.syncView();
+    this.syncView('polite');
+    this.updateCanvasA11y('streaming');
     void this.wakeLockManager.acquire();
 
     // Align lookahead buffer with the next frame to display before starting ticks.
@@ -540,7 +773,8 @@ export class TransmitterController {
     this.stopTimer();
     this.wakeLockManager.release();
     this.state = next;
-    this.syncView();
+    this.syncView('polite');
+    this.updateCanvasA11y('paused');
   }
 
   private step(delta: -1 | 1): void {
@@ -552,7 +786,8 @@ export class TransmitterController {
     this.wakeLockManager.release();
     this.state = next;
     this.lastFrameIsRepair = null;
-    this.syncView();
+    this.syncView('polite');
+    this.updateCanvasA11y('paused');
     void this.renderFrameAt(this.state.currentIndex);
   }
 
@@ -569,16 +804,25 @@ export class TransmitterController {
       type: 'dispose',
       generation,
     });
+    this.selectedFiles = [];
 
     this.currentFile = null;
     this.metadata = null;
     this.lastFrameIsRepair = null;
+    this.lastCanvasPhase = null;
     this.fileInput.value = '';
+    if (this.fileListContainer) {
+      this.fileListContainer.textContent = '';
+    }
+    if (this.fileListSection) {
+      this.fileListSection.style.display = 'none';
+    }
+    this.clearSizeBanners();
     this.metaCard.style.display = 'none';
     this.statFrame.textContent = '—';
     this.statRate.textContent = '0.0 KB/s';
     this.statQrDim.textContent = '—';
-    this.syncView();
+    this.syncView('polite');
     this.drawIdlePlaceholder();
   }
 
@@ -627,7 +871,7 @@ export class TransmitterController {
     }, intervalMs);
   }
 
-  private syncView(): void {
+  private syncView(announce: 'polite' | 'assertive' | 'silent' = 'silent'): void {
     const vm = getTransmitterViewModel(
       this.state,
       this.targetFps,
@@ -648,7 +892,7 @@ export class TransmitterController {
       this.statMode.dataset.mode = vm.modeDataset;
     }
 
-    this.statusText.textContent = vm.statusText;
+    this.setStatus(vm.statusText, announce, 'tx-status');
   }
 
   async renderFrameAt(index: number): Promise<QrFrame | null> {
@@ -699,9 +943,24 @@ export class TransmitterController {
     const k = this.metadata.totalSourcePackets;
     this.lastFrameIsRepair = frame.isRepair;
     this.statFrame.textContent = formatFrameLabel(frame.packetIndex, k, frame.isRepair);
+    const phase = frame.isRepair ? 'repair' : 'systematic';
     this.statMode.textContent = frame.isRepair ? 'RAPTORQ REPAIR' : 'SYSTEMATIC';
-    this.statMode.dataset.mode = frame.isRepair ? 'repair' : 'systematic';
+    this.statMode.dataset.mode = phase;
     this.statQrDim.textContent = `${frame.width}×${frame.width} (${frame.wireBytes} B)`;
+    // Update canvas description only on phase transition (never every 60 FPS frame)
+    if (this.state.phase === 'playing' && phase !== this.lastCanvasPhase) {
+      this.lastCanvasPhase = phase;
+      const phaseDetail = frame.isRepair
+        ? 'Emitting RaptorQ repair packets.'
+        : `Emitting systematic source blocks (${k} total).`;
+      this.updateCanvasA11y('streaming', phaseDetail);
+    } else if (this.state.phase !== 'playing') {
+      this.lastCanvasPhase = phase;
+      const phaseLabel = frame.isRepair
+        ? 'RaptorQ repair frame'
+        : `source block #${frame.packetIndex + 1} of ${k}`;
+      this.updateCanvasA11y('paused', `Displaying ${phaseLabel}.`);
+    }
   }
 
   private drawQrMatrix(frame: QrFrame): void {
@@ -754,6 +1013,7 @@ export class TransmitterController {
     this.ctx.fillStyle = '#57606a';
     this.ctx.font = '13px ui-monospace, SFMono-Regular, Menlo, monospace';
     this.ctx.fillText('Select a file to emit RaptorQ QR stream', dim / 2, dim / 2 + 16);
+    this.updateCanvasA11y('idle');
   }
 
   getCanvas(): HTMLCanvasElement {
