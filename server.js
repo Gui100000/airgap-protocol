@@ -4,8 +4,13 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const HTTP_PORT = process.env.HTTP_PORT !== undefined ? Number(process.env.HTTP_PORT) : 8080;
-const HTTPS_PORT = process.env.HTTPS_PORT !== undefined ? Number(process.env.HTTPS_PORT) : 8443;
+const HTTP_PORT = process.env.PORT !== undefined
+  ? Number(process.env.PORT)
+  : (process.env.HTTP_PORT !== undefined ? Number(process.env.HTTP_PORT) : 8080);
+const HTTPS_PORT = process.env.HTTPS_PORT !== undefined
+  ? Number(process.env.HTTPS_PORT)
+  : 8443;
+const HOST = process.env.HOST || (process.env.ALLOW_LAN === '1' ? '0.0.0.0' : '127.0.0.1');
 const DIST_DIR = path.resolve(__dirname, 'dist');
 const PUBLIC_DIR = fs.existsSync(path.join(DIST_DIR, 'index.html'))
   ? DIST_DIR
@@ -21,8 +26,11 @@ const MIME_TYPES = {
   '.wasm': 'application/wasm',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
   '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon'
+  '.ico': 'image/x-icon',
+  '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8'
 };
 
 const CONTENT_SECURITY_POLICY = [
@@ -45,9 +53,32 @@ const SECURITY_HEADERS = {
 
 const BLOCKED_EXTENSIONS = new Set(['.pfx', '.key', '.pem', '.crt']);
 
+const ALLOWED_ROOT_FILES = new Set([
+  'index.html',
+  'manifest.json',
+  'manifest.webmanifest',
+  'sw.js',
+  'robots.txt',
+  'sitemap.xml',
+  'registerSW.js'
+]);
+
+const ALLOWED_PUBLIC_DIRS = new Set([
+  'assets',
+  'css',
+  'js'
+]);
+
+const WORKBOX_BUNDLE_RE = /^workbox-[a-zA-Z0-9_-]+\.js$/;
+
 function isPathInsideDir(targetPath, baseDir) {
   const rel = path.relative(path.resolve(baseDir), path.resolve(targetPath));
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isWithinDir(targetPath, baseDir) {
+  const rel = path.relative(baseDir, targetPath);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
 function getConfiguredTlsPaths(env = process.env) {
@@ -62,7 +93,13 @@ function getConfiguredTlsPaths(env = process.env) {
   ]) {
     const value = env[key];
     if (typeof value === 'string' && value.trim().length > 0) {
-      paths.add(path.resolve(value.trim()));
+      const resolved = path.resolve(value.trim());
+      paths.add(resolved);
+      try {
+        paths.add(fs.realpathSync(resolved));
+      } catch {
+        // Ignore non-existent paths; resolved path is still tracked
+      }
     }
   }
   return paths;
@@ -99,60 +136,153 @@ function isBlockedFile(filePath, publicDir = PUBLIC_DIR, env = process.env) {
   return false;
 }
 
-function createRequestHandler({ publicDir = PUBLIC_DIR, env = process.env } = {}) {
+function hasUnsafeSegment(segments) {
+  if (!Array.isArray(segments) || segments.length === 0) {
+    return true;
+  }
+
+  for (const segment of segments) {
+    if (!segment || segment.startsWith('.')) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isAllowedPublicSegments(segments, isDistDir = false) {
+  if (hasUnsafeSegment(segments)) {
+    return false;
+  }
+
+  if (segments.length === 1) {
+    const fileName = segments[0];
+    if (ALLOWED_ROOT_FILES.has(fileName)) {
+      return true;
+    }
+    if (isDistDir && WORKBOX_BUNDLE_RE.test(fileName)) {
+      return true;
+    }
+    return false;
+  }
+
+  return ALLOWED_PUBLIC_DIRS.has(segments[0]);
+}
+
+function sendError(res, statusCode, message) {
+  res.writeHead(statusCode, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
+  res.end(message);
+}
+
+function createRequestHandler(optionsOrPublicDir = PUBLIC_DIR) {
+  const options = typeof optionsOrPublicDir === 'string'
+    ? { publicDir: optionsOrPublicDir }
+    : (optionsOrPublicDir || {});
+  const publicDir = options.publicDir || PUBLIC_DIR;
+  const env = options.env || process.env;
+
   const resolvedPublicDir = path.resolve(publicDir);
+  const realPublicDir = fs.realpathSync(resolvedPublicDir);
+  const isDistDir = resolvedPublicDir === DIST_DIR;
 
   return function requestHandler(req, res) {
-    const rawUrlPath = (req.url || '/').split('?')[0];
+    const rawUrl = typeof req.url === 'string' ? req.url : '/';
+    const rawPath = rawUrl.split('?')[0].split('#')[0];
+
     let decodedPath;
     try {
-      decodedPath = decodeURIComponent(rawUrlPath);
-    } catch (e) {
-      res.writeHead(400, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
-      res.end('400 Bad Request');
+      decodedPath = decodeURIComponent(rawPath);
+    } catch {
+      sendError(res, 400, '400 Bad Request');
       return;
     }
 
-    if (decodedPath.includes('\0')) {
-      res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
-      res.end('403 Forbidden');
+    if (decodedPath.includes('\0') || !decodedPath.startsWith('/')) {
+      sendError(res, 400, '400 Bad Request');
       return;
     }
 
-    let reqPath = decodedPath.replace(/\\/g, '/');
-    if (reqPath === '/') reqPath = '/index.html';
-
-    // Reject path traversal attempts or dotfile segments in the request path
-    const rawSegments = reqPath.split('/').filter(Boolean);
-    if (rawSegments.some(segment => segment === '..' || segment.startsWith('.'))) {
-      res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
-      res.end('403 Forbidden');
+    if (decodedPath.includes('\\')) {
+      sendError(res, 403, '403 Forbidden');
       return;
     }
 
-    // Sanitize against Path Traversal (CWE-22 / CWE-23)
-    const safeRelativePath = path.normalize(reqPath).replace(/^(\.\.[\/\\])+/, '');
-    const filePath = path.resolve(resolvedPublicDir, '.' + (safeRelativePath.startsWith('/') ? safeRelativePath : '/' + safeRelativePath));
+    if (decodedPath === '/') {
+      decodedPath = '/index.html';
+    }
 
-    if (isBlockedFile(filePath, resolvedPublicDir, env)) {
-      res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
-      res.end('403 Forbidden');
+    const segments = decodedPath.slice(1).split('/');
+    if (hasUnsafeSegment(segments)) {
+      sendError(res, 403, '403 Forbidden');
       return;
     }
 
-    const ext = path.extname(filePath).toLowerCase();
-    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+    const ext = path.extname(segments[segments.length - 1]).toLowerCase();
+    if (BLOCKED_EXTENSIONS.has(ext)) {
+      sendError(res, 403, '403 Forbidden');
+      return;
+    }
 
-    fs.readFile(filePath, (err, content) => {
-      if (err) {
-        if (err.code === 'ENOENT') {
-          res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
-          res.end('404 Not Found');
+    const filePath = path.resolve(resolvedPublicDir, ...segments);
+    if (!isWithinDir(filePath, resolvedPublicDir)) {
+      sendError(res, 403, '403 Forbidden');
+      return;
+    }
+
+    const configuredTlsPaths = getConfiguredTlsPaths(env);
+    if (configuredTlsPaths.has(filePath)) {
+      sendError(res, 403, '403 Forbidden');
+      return;
+    }
+
+    if (!isAllowedPublicSegments(segments, isDistDir)) {
+      sendError(res, 404, '404 Not Found');
+      return;
+    }
+
+    if (!Object.prototype.hasOwnProperty.call(MIME_TYPES, ext)) {
+      sendError(res, 403, '403 Forbidden');
+      return;
+    }
+    const contentType = MIME_TYPES[ext];
+
+    fs.realpath(filePath, (realErr, realPath) => {
+      if (realErr) {
+        if (realErr.code === 'ENOENT' || realErr.code === 'ENOTDIR') {
+          sendError(res, 404, '404 Not Found');
         } else {
-          res.writeHead(500, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
-          res.end('500 Internal Server Error');
+          sendError(res, 500, '500 Internal Server Error');
         }
-      } else {
+        return;
+      }
+
+      if (!isWithinDir(realPath, realPublicDir) || configuredTlsPaths.has(realPath)) {
+        sendError(res, 403, '403 Forbidden');
+        return;
+      }
+
+      const realSegments = path.relative(realPublicDir, realPath).split(path.sep);
+      if (!isAllowedPublicSegments(realSegments, isDistDir)) {
+        sendError(res, 403, '403 Forbidden');
+        return;
+      }
+
+      const realExt = path.extname(realPath).toLowerCase();
+      if (BLOCKED_EXTENSIONS.has(realExt) || !Object.prototype.hasOwnProperty.call(MIME_TYPES, realExt)) {
+        sendError(res, 403, '403 Forbidden');
+        return;
+      }
+
+      fs.readFile(realPath, (err, content) => {
+        if (err) {
+          if (err.code === 'ENOENT' || err.code === 'EISDIR') {
+            sendError(res, 404, '404 Not Found');
+          } else {
+            sendError(res, 500, '500 Internal Server Error');
+          }
+          return;
+        }
+
         res.writeHead(200, {
           ...SECURITY_HEADERS,
           'Content-Type': contentType,
@@ -161,12 +291,12 @@ function createRequestHandler({ publicDir = PUBLIC_DIR, env = process.env } = {}
           'Cross-Origin-Embedder-Policy': 'require-corp'
         });
         res.end(content);
-      }
+      });
     });
   };
 }
 
-const requestHandler = createRequestHandler();
+const requestHandler = createRequestHandler({ publicDir: PUBLIC_DIR });
 
 // Find local Wi-Fi / Ethernet LAN IP
 function getLanIps() {
@@ -265,9 +395,24 @@ function loadTlsOptions({ env = process.env, publicDir = PUBLIC_DIR, logger = co
   return null;
 }
 
+function loadHttpsServer({ handler = requestHandler, env = process.env, publicDir = PUBLIC_DIR, logger = console } = {}) {
+  const tlsOptions = loadTlsOptions({ env, publicDir, logger });
+  if (!tlsOptions) {
+    return null;
+  }
+
+  try {
+    return https.createServer(tlsOptions, handler);
+  } catch (e) {
+    logger.warn(`Note: HTTPS credentials could not be loaded (${e.message}). Running on HTTP only.`);
+    return null;
+  }
+}
+
 function startServers({
   httpPort = HTTP_PORT,
   httpsPort = HTTPS_PORT,
+  host = HOST,
   publicDir = PUBLIC_DIR,
   env = process.env,
   logger = console
@@ -276,38 +421,41 @@ function startServers({
 
   // 1. Start HTTP Server
   const httpServer = http.createServer(handler);
-  httpServer.listen(httpPort, '0.0.0.0', () => {
-    const actualPort = httpServer.address().port;
+  httpServer.listen(httpPort, host, () => {
+    const addr = httpServer.address();
+    const actualPort = typeof addr === 'object' && addr ? addr.port : httpPort;
     logger.log('\n======================================================');
     logger.log('📡 AIRGAP PROTOCOL - LOCAL HTTP SERVER ACTIVE');
     logger.log('======================================================');
+    logger.log(`Bind Address:    ${host}:${actualPort}`);
     logger.log(`Local Access:    http://localhost:${actualPort}`);
-    const lanIps = getLanIps();
-    lanIps.forEach(ip => {
-      logger.log(`LAN (${ip.name}): http://${ip.address}:${actualPort}`);
-    });
+    if (host === '0.0.0.0') {
+      const lanIps = getLanIps();
+      lanIps.forEach(ip => {
+        logger.log(`LAN (${ip.name}): http://${ip.address}:${actualPort}`);
+      });
+    } else {
+      logger.log('LAN Access:      Disabled by default (set ALLOW_LAN=1 or HOST=0.0.0.0 to enable)');
+    }
   });
 
   // 2. Start HTTPS Server (only when TLS credentials are configured via environment variables)
-  let httpsServer = null;
-  const tlsOptions = loadTlsOptions({ env, publicDir, logger });
-  if (tlsOptions) {
-    try {
-      httpsServer = https.createServer(tlsOptions, handler);
-      httpsServer.listen(httpsPort, '0.0.0.0', () => {
-        const actualHttpsPort = httpsServer.address().port;
-        logger.log('\n🔒 HTTPS SERVER ACTIVE (Camera + Torch Enabled)');
-        logger.log(`Local Access:    https://localhost:${actualHttpsPort}`);
+  const httpsServer = loadHttpsServer({ handler, env, publicDir, logger });
+  if (httpsServer) {
+    httpsServer.listen(httpsPort, host, () => {
+      const addr = httpsServer.address();
+      const actualHttpsPort = typeof addr === 'object' && addr ? addr.port : httpsPort;
+      logger.log('\n🔒 HTTPS SERVER ACTIVE (Camera + Torch Enabled)');
+      logger.log(`Bind Address:    ${host}:${actualHttpsPort}`);
+      logger.log(`Local Access:    https://localhost:${actualHttpsPort}`);
+      if (host === '0.0.0.0') {
         const lanIps = getLanIps();
         lanIps.forEach(ip => {
           logger.log(`LAN (${ip.name}): https://${ip.address}:${actualHttpsPort}`);
         });
-        logger.log('======================================================\n');
-      });
-    } catch (e) {
-      httpsServer = null;
-      logger.warn(`Note: HTTPS credentials could not be loaded (${e.message}). Running on HTTP only.`);
-    }
+      }
+      logger.log('======================================================\n');
+    });
   }
 
   return { httpServer, httpsServer };
@@ -318,15 +466,20 @@ if (require.main === module) {
 }
 
 module.exports = {
-  PUBLIC_DIR,
-  MIME_TYPES,
+  ALLOWED_PUBLIC_DIRS,
+  ALLOWED_ROOT_FILES,
   BLOCKED_EXTENSIONS,
   CONTENT_SECURITY_POLICY,
+  MIME_TYPES,
+  PUBLIC_DIR,
   SECURITY_HEADERS,
-  isPathInsideDir,
-  isBlockedFile,
   createRequestHandler,
-  requestHandler,
+  isAllowedPublicSegments,
+  isBlockedFile,
+  isPathInsideDir,
+  isWithinDir,
+  loadHttpsServer,
   loadTlsOptions,
+  requestHandler,
   startServers
 };
