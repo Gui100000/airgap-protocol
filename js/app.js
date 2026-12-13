@@ -1216,6 +1216,37 @@ class AirgapApp {
   // ==========================================
   // UTILITY SUITE
   // ==========================================
+  _bindUtilityFilePicker({ inputEl, browseBtn, nameDisplayEl, clearBtn, resultsEl, formatLabel, onClear }) {
+    if (browseBtn) {
+      browseBtn.addEventListener('click', () => {
+        this._vibrate(10);
+        inputEl.click();
+      });
+    }
+
+    inputEl.addEventListener('change', () => {
+      if (inputEl.files && inputEl.files.length > 0) {
+        nameDisplayEl.textContent = formatLabel(inputEl.files);
+        nameDisplayEl.style.display = 'block';
+        if (clearBtn) clearBtn.style.display = 'inline-flex';
+      }
+    });
+
+    if (clearBtn) {
+      clearBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this._vibrate(10);
+        inputEl.value = '';
+        nameDisplayEl.textContent = '';
+        nameDisplayEl.style.display = 'none';
+        clearBtn.style.display = 'none';
+        resultsEl.replaceChildren();
+        if (onClear) onClear();
+      });
+    }
+  }
+
   _bindUtilitiesUI() {
     // 1. File Splitter
     const splitInput = document.getElementById('splitFileInput');
@@ -1233,12 +1264,15 @@ class AirgapApp {
 
     let currentSplitParts = [];
 
-    if (btnBrowseSplit) {
-      btnBrowseSplit.addEventListener('click', () => {
-        this._vibrate(10);
-        splitInput.click();
-      });
-    }
+    this._bindUtilityFilePicker({
+      inputEl: splitInput,
+      browseBtn: btnBrowseSplit,
+      nameDisplayEl: splitFileNameDisplay,
+      clearBtn: btnClearSplit,
+      resultsEl: splitResults,
+      formatLabel: (files) => `📄 ${files[0].name} (${AirgapUtilities.formatBytes(files[0].size)})`,
+      onClear: () => { currentSplitParts = []; }
+    });
 
     if (splitModeSelect) {
       splitModeSelect.addEventListener('change', () => {
@@ -1249,28 +1283,6 @@ class AirgapApp {
           splitSizeArea.style.display = 'grid';
           splitCountArea.style.display = 'none';
         }
-      });
-    }
-
-    splitInput.addEventListener('change', () => {
-      if (splitInput.files && splitInput.files.length > 0) {
-        splitFileNameDisplay.textContent = `📄 ${splitInput.files[0].name} (${AirgapUtilities.formatBytes(splitInput.files[0].size)})`;
-        splitFileNameDisplay.style.display = 'block';
-        if (btnClearSplit) btnClearSplit.style.display = 'inline-flex';
-      }
-    });
-
-    if (btnClearSplit) {
-      btnClearSplit.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this._vibrate(10);
-        splitInput.value = '';
-        splitFileNameDisplay.textContent = '';
-        splitFileNameDisplay.style.display = 'none';
-        btnClearSplit.style.display = 'none';
-        splitResults.innerHTML = '';
-        currentSplitParts = [];
       });
     }
 
@@ -1370,33 +1382,14 @@ class AirgapApp {
     const btnClearMerge = document.getElementById('btnClearMergeFiles');
     const mergeFileNamesDisplay = document.getElementById('mergeFileNamesDisplay');
 
-    if (btnBrowseMerge) {
-      btnBrowseMerge.addEventListener('click', () => {
-        this._vibrate(10);
-        mergeInput.click();
-      });
-    }
-
-    mergeInput.addEventListener('change', () => {
-      if (mergeInput.files && mergeInput.files.length > 0) {
-        mergeFileNamesDisplay.textContent = `📁 ${mergeInput.files.length} part files selected`;
-        mergeFileNamesDisplay.style.display = 'block';
-        if (btnClearMerge) btnClearMerge.style.display = 'inline-flex';
-      }
+    this._bindUtilityFilePicker({
+      inputEl: mergeInput,
+      browseBtn: btnBrowseMerge,
+      nameDisplayEl: mergeFileNamesDisplay,
+      clearBtn: btnClearMerge,
+      resultsEl: mergeResults,
+      formatLabel: (files) => `📁 ${files.length} part files selected`
     });
-
-    if (btnClearMerge) {
-      btnClearMerge.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this._vibrate(10);
-        mergeInput.value = '';
-        mergeFileNamesDisplay.textContent = '';
-        mergeFileNamesDisplay.style.display = 'none';
-        btnClearMerge.style.display = 'none';
-        mergeResults.replaceChildren();
-      });
-    }
 
     btnMerge.addEventListener('click', async () => {
       this._vibrate(15);
@@ -1448,33 +1441,14 @@ class AirgapApp {
     const btnClearOpt = document.getElementById('btnClearOptImage');
     const optImageNameDisplay = document.getElementById('optImageNameDisplay');
 
-    if (btnBrowseOpt) {
-      btnBrowseOpt.addEventListener('click', () => {
-        this._vibrate(10);
-        imgInput.click();
-      });
-    }
-
-    imgInput.addEventListener('change', () => {
-      if (imgInput.files && imgInput.files.length > 0) {
-        optImageNameDisplay.textContent = `🖼️ ${imgInput.files[0].name} (${AirgapUtilities.formatBytes(imgInput.files[0].size)})`;
-        optImageNameDisplay.style.display = 'block';
-        if (btnClearOpt) btnClearOpt.style.display = 'inline-flex';
-      }
+    this._bindUtilityFilePicker({
+      inputEl: imgInput,
+      browseBtn: btnBrowseOpt,
+      nameDisplayEl: optImageNameDisplay,
+      clearBtn: btnClearOpt,
+      resultsEl: optResults,
+      formatLabel: (files) => `🖼️ ${files[0].name} (${AirgapUtilities.formatBytes(files[0].size)})`
     });
-
-    if (btnClearOpt) {
-      btnClearOpt.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this._vibrate(10);
-        imgInput.value = '';
-        optImageNameDisplay.textContent = '';
-        optImageNameDisplay.style.display = 'none';
-        btnClearOpt.style.display = 'none';
-        optResults.replaceChildren();
-      });
-    }
 
     btnOpt.addEventListener('click', async () => {
       this._vibrate(15);
