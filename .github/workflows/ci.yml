@@ -35,6 +35,12 @@ jobs:
     - name: Run Standalone QR Matrix Generator Test Suite
       run: node tests/test-qr.js
 
+    - name: Run Bounded Decompression Regression Test Suite
+      run: node tests/test-decompress-limits.js
+
+    - name: Run UI Validation, Toast & i18n Regression Suite
+      run: node tests/test-ui-validation.js
+
   verify-rust-wasm-pwa:
     name: Rust/WASM Core Tests & Vite PWA Build
     runs-on: ubuntu-latest
@@ -50,16 +56,25 @@ jobs:
       with:
         targets: wasm32-unknown-unknown
 
+    - name: Cache Rust Dependencies & Build Artifacts
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: wasm
+
     - name: Run Rust Unit & Integration Tests
-      run: cargo test --locked --manifest-path wasm/Cargo.toml
+      run: cargo test --manifest-path wasm/Cargo.toml --locked
 
     - name: Setup Node.js 22.x
       uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
       with:
         node-version: 22.x
+        cache: 'npm'
 
     - name: Install Frontend Dependencies
       run: npm ci
 
     - name: Build Rust/WASM, Typecheck & Build Offline PWA
       run: npm run build
+
+    - name: Run ZIP Bundler & Extractor Test Suite
+      run: node tests/test-zip.js
