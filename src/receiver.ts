@@ -697,7 +697,27 @@ export class ReceiverController {
 
       return status;
     } catch (err) {
-      this.reportEngineError('Decoder error', err);
+      if (err instanceof WebAssembly.RuntimeError) {
+        try {
+          this.wasmRx?.free();
+        } catch {
+          // Ignore secondary errors when disposing a trapped WASM instance
+        }
+        this.wasmRx = new WasmReceiver();
+        this.clearReconstructed();
+        this.clearConstellation();
+        this.setProgress(0);
+        this.statUnique.textContent = '0 / 0';
+        this.statDuplicates.textContent = '0';
+        this.statSession.textContent = '—';
+        this.setStatus(
+          'Decoder recovered from malformed QR frame — ready to continue scanning.',
+          'assertive',
+          'rx-error',
+        );
+      } else {
+        this.reportEngineError('Decoder error', err);
+      }
       return null;
     }
   }

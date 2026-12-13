@@ -384,6 +384,184 @@ fn full_end_to_end_qr_encode_render_rqrr_decode_reconstruct() {
     assert_eq!(unpacked.data, original);
 }
 
+fn build_raw_qr_frame(
+    session_id: u32,
+    transfer_length: u64,
+    symbol_size: u16,
+    source_blocks: u8,
+    sub_blocks: u16,
+    symbol_alignment: u8,
+    sbn: u8,
+    esi: u32,
+    payload: &[u8],
+) -> String {
+    let mut wire = Vec::with_capacity(4 + 12 + 4 + payload.len());
+    wire.extend_from_slice(&session_id.to_le_bytes());
+    wire.push(((transfer_length >> 32) & 0xFF) as u8);
+    wire.push(((transfer_length >> 24) & 0xFF) as u8);
+    wire.push(((transfer_length >> 16) & 0xFF) as u8);
+    wire.push(((transfer_length >> 8) & 0xFF) as u8);
+    wire.push((transfer_length & 0xFF) as u8);
+    wire.push(0); // reserved
+    wire.extend_from_slice(&symbol_size.to_be_bytes());
+    wire.push(source_blocks);
+    wire.extend_from_slice(&sub_blocks.to_be_bytes());
+    wire.push(symbol_alignment);
+    wire.push(sbn);
+    wire.push(((esi >> 16) & 0xFF) as u8);
+    wire.push(((esi >> 8) & 0xFF) as u8);
+    wire.push((esi & 0xFF) as u8);
+    wire.extend_from_slice(payload);
+
+    format!("AG1:{}", base45::encode(&wire))
+}
+
+#[test]
+fn fountain_rejects_malformed_oti_and_packet_bounds_without_panicking() {
+    let mut rx = FountainReceiver::new();
+    let payload_64 = vec![0xAAu8; 64];
+
+    let malformed_cases = [
+        (
+            "zero_source_blocks",
+            build_raw_qr_frame(1, 100, 64, 0, 1, 8, 0, 0, &payload_64),
+        ),
+        (
+            "zero_sub_blocks",
+            build_raw_qr_frame(2, 100, 64, 1, 0, 8, 0, 0, &payload_64),
+        ),
+        (
+            "zero_symbol_alignment",
+            build_raw_qr_frame(3, 100, 64, 1, 1, 0, 0, 0, &payload_64),
+        ),
+        (
+            "misaligned_symbol_size",
+            build_raw_qr_frame(4, 100, 65, 1, 1, 8, 0, 0, &[0xAAu8; 65]),
+        ),
+        (
+            "oob_sbn",
+            build_raw_qr_frame(5, 100, 64, 1, 1, 8, 1, 0, &payload_64),
+        ),
+        (
+            "oob_sbn_255",
+            build_raw_qr_frame(6, 100, 64, 1, 1, 8, 255, 0, &[0x01u8]),
+        ),
+        (
+            "oversized_transfer_length",
+            build_raw_qr_frame(7, 1_000_000_000, 64, 1, 1, 8, 0, 0, &payload_64),
+        ),
+        (
+            "oversized_symbol_size",
+            build_raw_qr_frame(8, 100, 4097, 1, 1, 1, 0, 0, &payload_64),
+        ),
+        (
+            "too_many_symbols_per_block",
+            // 56404 bytes with symbol_size=1 and source_blocks=1 exceeds RFC 6330 K'_max (56403)
+            build_raw_qr_frame(9, 56_404, 1, 1, 1, 1, 0, 0, &[0xAAu8]),
+        ),
+        (
+            "truncated_packet_payload",
+            build_raw_qr_frame(10, 100, 64, 1, 1, 8, 0, 0, &[0xAAu8; 1]),
+        ),
+        (
+            "oversized_packet_payload",
+            build_raw_qr_frame(11, 100, 64, 1, 1, 8, 0, 0, &[0xAAu8; 65]),
+        ),
+    ];
+
+    for (name, qr_text) in malformed_cases {
+        let res = rx.ingest_qr_text(&qr_text);
+        assert!(res.is_err(), "expected Err for malformed case '{name}', got {res:?}");
+    }
+
+    // Receiver must still work normally for a valid transfer afterwards
+    let original = pseudo_random_bytes(1024, 555);
+    let packaged = pack_file(&original, "valid_after_malformed.bin", "application/octet-stream")
+        .expect("pack");
+    let mut tx = FountainTransmitter::new(&packaged.container, packaged.session_id, 256);
+    while !rx.is_complete() {
+        let pkt = tx.next_packet();
+        rx.ingest_qr_text(&pkt.qr_text).expect("valid packet after malformed");
+    }
+    let unpacked = unpack_file(&rx.take_reconstructed().unwrap()).expect("unpack");
+    assert!(unpacked.verified);
+    assert_eq!(unpacked.data, original);
+}
+
+#[test]
+fn fountain_malformed_or_mismatched_oti_does_not_corrupt_active_session() {
+    let original = pseudo_random_bytes(4096, 8888);
+    let packaged = pack_file(&original, "active.bin", "application/octet-stream").expect("pack");
+    let mut tx = FountainTransmitter::new(&packaged.container, packaged.session_id, 512);
+    let mut rx = FountainReceiver::new();
+
+    // Start a valid session by ingesting the first packet
+    let first = tx.next_packet();
+    let st1 = rx.ingest_qr_text(&first.qr_text).expect("first valid packet");
+    assert_eq!(st1.unique_packets, 1);
+
+    // 1. Feed malformed frames with a DIFFERENT session_id — must NOT reset active session
+    let bad_new_session = build_raw_qr_frame(
+        packaged.session_id.wrapping_add(1),
+        100,
+        64,
+        0,
+        1,
+        8,
+        0,
+        0,
+        &[0xBBu8; 64],
+    );
+    assert!(rx.ingest_qr_text(&bad_new_session).is_err());
+
+    let bad_sbn_new_session = build_raw_qr_frame(
+        packaged.session_id.wrapping_add(2),
+        100,
+        64,
+        1,
+        1,
+        8,
+        2,
+        0,
+        &[0xBBu8; 64],
+    );
+    assert!(rx.ingest_qr_text(&bad_sbn_new_session).is_err());
+
+    // 2. Feed a frame with the SAME session_id but a DIFFERENT (valid) OTI — must be rejected
+    let mismatched_oti_same_session = build_raw_qr_frame(
+        packaged.session_id,
+        128,
+        64,
+        1,
+        1,
+        8,
+        0,
+        0,
+        &[0xCCu8; 64],
+    );
+    let err = rx
+        .ingest_qr_text(&mismatched_oti_same_session)
+        .expect_err("mismatched OTI on active session must fail");
+    assert!(
+        err.contains("OTI"),
+        "expected OTI mismatch error message, got: {err}"
+    );
+
+    // 3. Continue feeding the remaining valid packets from the original session — must complete without session_changed!
+    while !rx.is_complete() {
+        let pkt = tx.next_packet();
+        let st = rx.ingest_qr_text(&pkt.qr_text).expect("continue valid session");
+        assert!(
+            !st.session_changed,
+            "active session must not have been reset by malformed frames"
+        );
+    }
+
+    let unpacked = unpack_file(&rx.take_reconstructed().unwrap()).expect("unpack");
+    assert!(unpacked.verified);
+    assert_eq!(unpacked.data, original);
+}
+
 fn luma_to_rgba(luma: &[u8]) -> Vec<u8> {
     let mut rgba = Vec::with_capacity(luma.len() * 4);
     for &px in luma {
