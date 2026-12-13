@@ -122,13 +122,13 @@ function setupOfflineBadge(): void {
 
   const updateNetworkLabel = (announce = true) => {
     if (!navigator.onLine) {
-      applyBadge('offline', 'AIR-GAPPED (OFFLINE)', '', false, announce);
+      applyBadge('offline', appI18n.t('offlineAirgapped'), '', false, announce);
     } else if (swFailed) {
       applyBadge('error', 'OFFLINE CACHE FAILED', SW_ERROR_GUIDANCE, false, announce);
     } else if (isSwReady) {
-      applyBadge('ready', '100% OFFLINE READY', '', false, announce);
+      applyBadge('ready', appI18n.t('offlineReady'), '', false, announce);
     } else {
-      applyBadge('loading', 'CACHING ASSETS...', '', false, announce);
+      applyBadge('loading', appI18n.t('offlineCaching'), '', false, announce);
     }
   };
 
@@ -136,6 +136,7 @@ function setupOfflineBadge(): void {
 
   window.addEventListener('online', () => updateNetworkLabel(true));
   window.addEventListener('offline', () => updateNetworkLabel(true));
+  window.addEventListener('airgap:langchange', () => updateNetworkLabel(false));
 
   try {
     registerSW({
@@ -314,8 +315,8 @@ function setupEngineStatusBanner(tx: TransmitterController, rx: ReceiverControll
 function bootstrap(): void {
   const reducedMotion = setupReducedMotion();
   syncTopNavHeight();
-  setupOfflineBadge();
   setupLanguageToggle();
+  setupOfflineBadge();
 
   const tx = new TransmitterController();
   const rx = new ReceiverController();
