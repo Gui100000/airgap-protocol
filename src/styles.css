@@ -134,7 +134,17 @@ body {
   border-color: var(--neon-cyan);
 }
 
+.badge-container {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
 .offline-badge {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-family: var(--font-mono);
   font-size: 0.72rem;
   font-weight: 700;
@@ -144,12 +154,92 @@ body {
   color: var(--neon-green);
   background: rgba(57, 255, 20, 0.08);
   white-space: nowrap;
+  cursor: default;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.offline-badge[data-has-tooltip='true'] {
+  cursor: pointer;
+}
+
+.offline-badge-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.offline-badge-icon:empty {
+  display: none;
+}
+
+.offline-badge[data-state='ready'] {
+  border-color: var(--neon-green);
+  color: var(--neon-green);
+  background: rgba(57, 255, 20, 0.08);
 }
 
 .offline-badge[data-state='loading'] {
-  border-color: var(--neon-amber);
+  border-color: #7dd3fc;
+  color: #7dd3fc;
+  background: rgba(125, 211, 252, 0.09);
+}
+
+.offline-badge[data-state='offline'] {
+  border-color: var(--neon-cyan);
+  color: var(--neon-cyan);
+  background: rgba(0, 240, 255, 0.12);
+  box-shadow: 0 0 12px rgba(0, 240, 255, 0.18);
+}
+
+.offline-badge[data-state='insecure'] {
+  border-color: rgba(255, 183, 3, 0.55);
   color: var(--neon-amber);
   background: rgba(255, 183, 3, 0.1);
+}
+
+.offline-badge[data-state='insecure']:hover {
+  background: rgba(255, 183, 3, 0.16);
+}
+
+.offline-badge[data-state='error'] {
+  border-color: rgba(255, 59, 92, 0.65);
+  color: var(--neon-crimson);
+  background: rgba(255, 59, 92, 0.12);
+}
+
+.offline-badge[data-state='error']:hover {
+  background: rgba(255, 59, 92, 0.18);
+}
+
+.offline-tooltip {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  width: 288px;
+  max-width: calc(100vw - 32px);
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--bg-tertiary);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #cbd5e1;
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+  z-index: 120;
+}
+
+.offline-tooltip::before {
+  content: '';
+  position: absolute;
+  top: -6px;
+  right: 22px;
+  width: 10px;
+  height: 10px;
+  transform: rotate(45deg);
+  background: var(--bg-tertiary);
+  border-left: 1px solid rgba(148, 163, 184, 0.35);
+  border-top: 1px solid rgba(148, 163, 184, 0.35);
 }
 
 /* Mode Tabs */

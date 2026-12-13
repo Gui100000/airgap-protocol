@@ -14,7 +14,7 @@
   />
   <meta name="theme-color" content="#00f0ff" />
   <link rel="icon" type="image/jpeg" href="./assets/logo.jpg" />
-  <link rel="apple-touch-icon" href="./assets/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png" />
 </head>
 <body>
   <header class="top-nav">
@@ -26,7 +26,20 @@
       </div>
     </div>
     <div class="header-actions">
-      <span id="pwaOfflineBadge" class="offline-badge" data-state="loading">CACHING ASSETS...</span>
+      <div class="badge-container">
+        <button
+          type="button"
+          id="pwaOfflineBadge"
+          class="offline-badge"
+          data-state="loading"
+          aria-describedby="pwaOfflineTooltip"
+          aria-expanded="false"
+        >
+          <span class="offline-badge-icon" aria-hidden="true"></span>
+          <span class="offline-badge-label">CACHING ASSETS...</span>
+        </button>
+        <div id="pwaOfflineTooltip" class="offline-tooltip" role="tooltip" hidden></div>
+      </div>
       <button id="langToggleBtn" class="lang-toggle" type="button" aria-label="Toggle language">EN</button>
     </div>
   </header>
