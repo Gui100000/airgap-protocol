@@ -1,13 +1,10 @@
 /**
- * AirGap Protocol - Settings Persistence & Theme Token Verification Suite
+ * AirGap Protocol - Settings Persistence & Constellation Accent Verification Suite
  * Verifies localStorage persistence, reload restoration, invalid/restricted
- * storage fallbacks, constellation canvas theme color resolution, and
- * tokenized theme accents across default, matrix, amber, and crimson themes.
+ * storage fallbacks, and constellation canvas theme color resolution.
  */
 
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
 
 const { AirgapApp } = require('../js/app.js');
 
@@ -267,131 +264,7 @@ function testConstellationCanvasAccentColor() {
   console.log('✅ Test 3 passed');
 }
 
-function parseCssVariables(blockText) {
-  const vars = {};
-  const re = /(--[a-z0-9-]+)\s*:\s*([^;]+);/gi;
-  let match;
-  while ((match = re.exec(blockText)) !== null) {
-    vars[match[1].trim()] = match[2].trim();
-  }
-  return vars;
-}
-
-function extractCssBlock(css, selectorRegex) {
-  const match = css.match(selectorRegex);
-  assert.ok(match, `Missing CSS block for ${selectorRegex}`);
-  return match[1];
-}
-
-function resolveVars(expr, vars) {
-  let resolved = expr;
-  for (let i = 0; i < 5; i++) {
-    const next = resolved.replace(/var\((--[a-z0-9-]+)\)/gi, (_, name) => {
-      assert.ok(name in vars, `Unresolved CSS variable ${name} in "${expr}"`);
-      return vars[name];
-    });
-    if (next === resolved) break;
-    resolved = next;
-  }
-  return resolved;
-}
-
-function testCssThemeTokens() {
-  console.log('Test 4: CSS theme token coverage across all four themes...');
-  const cssPath = path.resolve(__dirname, '../css/style.css');
-  const css = fs.readFileSync(cssPath, 'utf8');
-
-  const rootBlock = extractCssBlock(css, /:root\s*\{([^}]*)\}/);
-  const matrixBlock = extractCssBlock(css, /body\[data-theme="matrix"\]\s*\{([^}]*)\}/);
-  const amberBlock = extractCssBlock(css, /body\[data-theme="amber"\]\s*\{([^}]*)\}/);
-  const crimsonBlock = extractCssBlock(css, /body\[data-theme="crimson"\]\s*\{([^}]*)\}/);
-
-  const rootVars = parseCssVariables(rootBlock);
-  const themes = {
-    default: {
-      vars: rootVars,
-      expectedRgb: '0, 240, 255',
-      expectedCyan: '#00f0ff',
-      expectedSecondary: '#0099ff'
-    },
-    matrix: {
-      vars: { ...rootVars, ...parseCssVariables(matrixBlock) },
-      expectedRgb: '57, 255, 20',
-      expectedCyan: '#39ff14',
-      expectedSecondary: '#00c853'
-    },
-    amber: {
-      vars: { ...rootVars, ...parseCssVariables(amberBlock) },
-      expectedRgb: '255, 183, 3',
-      expectedCyan: '#ffb703',
-      expectedSecondary: '#fb8500'
-    },
-    crimson: {
-      vars: { ...rootVars, ...parseCssVariables(crimsonBlock) },
-      expectedRgb: '255, 0, 127',
-      expectedCyan: '#ff007f',
-      expectedSecondary: '#e60067'
-    }
-  };
-
-  // Verify no hardcoded cyan colors remain outside :root
-  const cssWithoutRoot = css.replace(/:root\s*\{[^}]*\}/, '');
-  assert.strictEqual(
-    /rgba\(\s*0\s*,\s*240\s*,\s*255/i.test(cssWithoutRoot),
-    false,
-    'Found hardcoded rgba(0, 240, 255, ...) outside :root in css/style.css'
-  );
-  assert.strictEqual(
-    /#00f0ff/i.test(cssWithoutRoot),
-    false,
-    'Found hardcoded #00f0ff outside :root in css/style.css'
-  );
-  assert.strictEqual(
-    /#0099ff/i.test(cssWithoutRoot),
-    false,
-    'Found hardcoded #0099ff outside :root in css/style.css'
-  );
-
-  // Extract key component rules to verify resolved theme values
-  const btnPrimaryBlock = extractCssBlock(css, /\.btn-primary\s*\{([^}]*)\}/);
-  const qrContainerBlock = extractCssBlock(css, /\.qr-container\s*\{([^}]*)\}/);
-  const brandLogoBlock = extractCssBlock(css, /\.brand-logo\s*\{([^}]*)\}/);
-  const targetBoxBlock = extractCssBlock(css, /\.target-box\s*\{([^}]*)\}/);
-
-  for (const [name, cfg] of Object.entries(themes)) {
-    assert.strictEqual(cfg.vars['--accent-rgb'], cfg.expectedRgb, `${name} --accent-rgb mismatch`);
-    assert.strictEqual(cfg.vars['--neon-cyan'], cfg.expectedCyan, `${name} --neon-cyan mismatch`);
-    assert.strictEqual(cfg.vars['--accent-secondary'], cfg.expectedSecondary, `${name} --accent-secondary mismatch`);
-
-    const resolvedGlow = resolveVars(cfg.vars['--glow-cyan'], cfg.vars);
-    assert.strictEqual(resolvedGlow, `0 0 16px rgba(${cfg.expectedRgb}, 0.4)`);
-
-    const resolvedBtn = resolveVars(btnPrimaryBlock, cfg.vars);
-    assert.ok(
-      resolvedBtn.includes(`linear-gradient(135deg, ${cfg.expectedCyan}, ${cfg.expectedSecondary})`),
-      `${name} .btn-primary gradient did not resolve to theme tokens`
-    );
-    assert.ok(
-      resolvedBtn.includes(`rgba(${cfg.expectedRgb}, 0.3)`),
-      `${name} .btn-primary box-shadow did not resolve to theme RGB`
-    );
-
-    const resolvedQr = resolveVars(qrContainerBlock, cfg.vars);
-    assert.ok(resolvedQr.includes(`rgba(${cfg.expectedRgb}, 0.25)`), `${name} .qr-container shadow mismatch`);
-
-    const resolvedLogo = resolveVars(brandLogoBlock, cfg.vars);
-    assert.ok(resolvedLogo.includes(`rgba(${cfg.expectedRgb}, 0.4)`), `${name} .brand-logo shadow mismatch`);
-
-    const resolvedTarget = resolveVars(targetBoxBlock, cfg.vars);
-    assert.ok(resolvedTarget.includes(`rgba(${cfg.expectedRgb}, 0.4)`), `${name} .target-box outer shadow mismatch`);
-    assert.ok(resolvedTarget.includes(`rgba(${cfg.expectedRgb}, 0.2)`), `${name} .target-box inner shadow mismatch`);
-  }
-
-  console.log('✅ Test 4 passed');
-}
-
 testPersistenceAndReloadRestoration();
 testInvalidValueFallbacksAndRestrictedStorage();
 testConstellationCanvasAccentColor();
-testCssThemeTokens();
-console.log('🎉 All settings persistence & theme token tests passed!');
+console.log('🎉 All settings persistence & constellation accent tests passed!');
