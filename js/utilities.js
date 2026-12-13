@@ -84,24 +84,55 @@ class AirgapUtilities {
   }
 
   /**
+   * Deduplicates a filename case-insensitively against a Set of already-used names.
+   * Appends " (2)", " (3)", ... before the file extension when a collision occurs.
+   */
+  static _deduplicateFileName(name, usedNames) {
+    const rawName = (name && String(name)) || 'file';
+    if (!usedNames.has(rawName.toLowerCase())) {
+      usedNames.add(rawName.toLowerCase());
+      return rawName;
+    }
+
+    const dotIdx = rawName.lastIndexOf('.');
+    const hasExt = dotIdx > 0;
+    const base = hasExt ? rawName.slice(0, dotIdx) : rawName;
+    const ext = hasExt ? rawName.slice(dotIdx) : '';
+
+    let counter = 2;
+    let candidate = `${base} (${counter})${ext}`;
+    while (usedNames.has(candidate.toLowerCase())) {
+      counter++;
+      candidate = `${base} (${counter})${ext}`;
+    }
+
+    usedNames.add(candidate.toLowerCase());
+    return candidate;
+  }
+
+  /**
    * Zero-Dependency Pure JS In-Memory ZIP Bundler.
-   * Packages all part files into a single standard .zip file without compression overhead.
+   * Packages files into a single standard .zip archive using Store (method 0)
+   * with UTF-8 filename flags (bit 11) and automatic filename deduplication.
    */
   static async createZipBundle(files) {
-    // files: Array of { name: string, blob: Blob }
+    // files: Array of { name: string, blob: Blob } or File
     const fileEntries = [];
+    const usedNames = new Set();
     let offset = 0;
 
     for (const f of files) {
-      const arrayBuf = await f.blob.arrayBuffer();
+      const blob = f.blob || f;
+      const arrayBuf = await blob.arrayBuffer();
       const uint8 = new Uint8Array(arrayBuf);
-      const nameBytes = new TextEncoder().encode(f.name);
+      const uniqueName = AirgapUtilities._deduplicateFileName(f.name, usedNames);
+      const nameBytes = new TextEncoder().encode(uniqueName);
       
       // Calculate CRC-32
       const crc = AirgapUtilities._crc32(uint8);
 
       fileEntries.push({
-        name: f.name,
+        name: uniqueName,
         nameBytes,
         data: uint8,
         crc,
@@ -123,7 +154,7 @@ class AirgapUtilities {
       
       view.setUint32(0, 0x04034b50, true); // Local file header signature
       view.setUint16(4, 20, true);         // Version needed to extract (2.0)
-      view.setUint16(6, 0, true);          // General purpose bit flag
+      view.setUint16(6, 0x0800, true);     // General purpose bit flag (Bit 11: UTF-8 filename)
       view.setUint16(8, 0, true);          // Compression method (0 = Store)
       view.setUint16(10, 0x4821, true);    // Last mod file time
       view.setUint16(12, 0x546b, true);    // Last mod file date
@@ -149,7 +180,7 @@ class AirgapUtilities {
       view.setUint32(0, 0x02014b50, true); // Central directory file header signature
       view.setUint16(4, 20, true);         // Version made by
       view.setUint16(6, 20, true);         // Version needed to extract
-      view.setUint16(8, 0, true);          // General purpose bit flag
+      view.setUint16(8, 0x0800, true);     // General purpose bit flag (Bit 11: UTF-8 filename)
       view.setUint16(10, 0, true);         // Compression method (0 = Store)
       view.setUint16(12, 0x4821, true);    // Last mod file time
       view.setUint16(14, 0x546b, true);    // Last mod file date
