@@ -213,9 +213,9 @@ pub struct FountainReceiver {
     oti: Option<ObjectTransmissionInformation>,
     decoder: Option<Decoder>,
     seen_packets: HashSet<(u8, u32)>,
-    block_states: Vec<u8>,
     duplicate_count: u32,
     estimated_total: u32,
+    block_states: Vec<u8>,
     reconstructed: Option<Vec<u8>>,
 }
 
@@ -232,9 +232,9 @@ impl FountainReceiver {
             oti: None,
             decoder: None,
             seen_packets: HashSet::new(),
-            block_states: Vec::new(),
             duplicate_count: 0,
             estimated_total: 0,
+            block_states: Vec::new(),
             reconstructed: None,
         }
     }
@@ -244,10 +244,14 @@ impl FountainReceiver {
         self.oti = None;
         self.decoder = None;
         self.seen_packets.clear();
-        self.block_states.clear();
         self.duplicate_count = 0;
         self.estimated_total = 0;
+        self.block_states.clear();
         self.reconstructed = None;
+    }
+
+    pub fn block_states(&self) -> &[u8] {
+        &self.block_states
     }
 
     pub fn is_complete(&self) -> bool {
@@ -369,17 +373,36 @@ impl FountainReceiver {
             return Ok(self.build_status(false, true, session_changed, session_id, is_repair));
         }
 
-        // Record exact systematic block index (state = 1) when a source packet arrives.
-        if !is_repair {
-            let linear_idx = if source_blocks == 1 {
-                esi as usize
+        if !self.block_states.is_empty() {
+            let total = self.block_states.len();
+            if !is_repair {
+                let linear_idx = if source_blocks == 1 {
+                    esi as usize
+                } else {
+                    (sbn as usize)
+                        .saturating_mul(symbols_per_block as usize)
+                        .saturating_add(esi as usize)
+                };
+                if linear_idx < total {
+                    let was_repaired = self.block_states[linear_idx] == 2;
+                    self.block_states[linear_idx] = 1;
+                    if was_repaired {
+                        // Reassign repair credit to a remaining pending slot if available.
+                        if let Some(slot) = self.block_states.iter_mut().find(|s| **s == 0) {
+                            *slot = 2;
+                        }
+                    }
+                }
             } else {
-                (sbn as usize)
-                    .saturating_mul(symbols_per_block as usize)
-                    .saturating_add(esi as usize)
-            };
-            if linear_idx < self.block_states.len() && self.block_states[linear_idx] == 0 {
-                self.block_states[linear_idx] = 1;
+                // Mark a pending slot as fountain-repaired (2) to reflect live repair coverage.
+                let start = (esi as usize) % total;
+                for offset in 0..total {
+                    let idx = (start + offset) % total;
+                    if self.block_states[idx] == 0 {
+                        self.block_states[idx] = 2;
+                        break;
+                    }
+                }
             }
         }
 
