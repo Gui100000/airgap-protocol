@@ -148,6 +148,7 @@ pub struct IngestStatus {
 
 pub struct FountainReceiver {
     session_id: Option<u32>,
+    oti: Option<ObjectTransmissionInformation>,
     decoder: Option<Decoder>,
     seen_packets: HashSet<(u8, u32)>,
     block_states: Vec<u8>,
@@ -166,6 +167,7 @@ impl FountainReceiver {
     pub fn new() -> Self {
         Self {
             session_id: None,
+            oti: None,
             decoder: None,
             seen_packets: HashSet::new(),
             block_states: Vec::new(),
@@ -177,6 +179,7 @@ impl FountainReceiver {
 
     pub fn reset(&mut self) {
         self.session_id = None;
+        self.oti = None;
         self.decoder = None;
         self.seen_packets.clear();
         self.block_states.clear();
@@ -255,6 +258,7 @@ impl FountainReceiver {
         if self.session_id != Some(session_id) {
             self.reset();
             self.session_id = Some(session_id);
+            self.oti = Some(oti);
             self.decoder = Some(Decoder::new(oti));
             let sym = oti.symbol_size() as u64;
             self.estimated_total = oti.transfer_length().div_ceil(sym).max(1) as u32;
