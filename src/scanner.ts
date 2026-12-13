@@ -1,4 +1,6 @@
+import { CameraUnavailableError, isOverconstrainedError } from './camera-errors.ts';
 import type {
+  ActiveCameraMetadata,
   ActiveDecoderBackend,
   DecoderPreference,
   DecodeWorkerResponse,
@@ -11,14 +13,14 @@ export interface ScannerCallbacks {
   onError: (message: string, fatal?: boolean) => void;
 }
 
-interface SnapshotDecodeResult {
+type DecodeResult = {
   text: string | null;
   backend: ActiveDecoderBackend;
   durationMs: number;
-}
+};
 
 interface SnapshotResolver {
-  resolve: (res: SnapshotDecodeResult) => void;
+  resolve: (res: DecodeResult) => void;
   reject: (err: Error) => void;
 }
 
@@ -49,6 +51,7 @@ export class OpticalScanner {
   private rafId: number | null = null;
   private scanning = false;
   private torchOn = false;
+  private cameraRequestSeq = 0;
 
   // Sliding window for scan FPS telemetry
   private processedTimestamps: number[] = [];
@@ -159,49 +162,189 @@ export class OpticalScanner {
     }
   }
 
-  async startCamera(deviceId?: string): Promise<void> {
-    this.stopCamera();
-    if (this.workerFailed) {
-      this.initWorker();
+  hasActiveStream(): boolean {
+    return Boolean(
+      this.stream &&
+        this.track &&
+        this.track.readyState !== 'ended' &&
+        this.scanning,
+    );
+  }
+
+  getActiveCameraMetadata(): ActiveCameraMetadata {
+    if (!this.stream || !this.track) {
+      return {
+        deviceId: null,
+        label: null,
+        torchSupported: false,
+        torchOn: false,
+      };
     }
 
+    let deviceId: string | null = null;
+    if (typeof this.track.getSettings === 'function') {
+      try {
+        const settings = this.track.getSettings();
+        if (typeof settings.deviceId === 'string' && settings.deviceId.length > 0) {
+          deviceId = settings.deviceId;
+        }
+      } catch {
+        deviceId = null;
+      }
+    }
+
+    let torchSupported = false;
+    if (typeof this.track.getCapabilities === 'function') {
+      try {
+        const caps = this.track.getCapabilities() as MediaTrackCapabilities & {
+          torch?: boolean;
+        };
+        torchSupported = caps.torch === true;
+      } catch {
+        torchSupported = false;
+      }
+    }
+
+    return {
+      deviceId,
+      label: this.track.label || null,
+      torchSupported,
+      torchOn: this.torchOn,
+    };
+  }
+
+  private stopStreamTracks(stream: MediaStream | null): void {
+    if (!stream) return;
+    for (const track of stream.getTracks()) {
+      track.stop();
+    }
+  }
+
+  private async acquireStream(deviceId?: string): Promise<MediaStream> {
     if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error('Camera API (getUserMedia) is unavailable in this browser/context.');
+      throw new CameraUnavailableError();
     }
 
-    const videoConstraints: MediaTrackConstraints = {
-      width: { ideal: 1280, min: 640 },
-      height: { ideal: 720, min: 480 },
+    const primaryConstraints: MediaTrackConstraints = {
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
       frameRate: { ideal: 30 },
     };
 
     if (deviceId) {
-      videoConstraints.deviceId = { exact: deviceId };
+      primaryConstraints.deviceId = { exact: deviceId };
     } else {
-      videoConstraints.facingMode = { ideal: 'environment' };
+      primaryConstraints.facingMode = { ideal: 'environment' };
     }
 
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      video: videoConstraints,
-      audio: false,
-    });
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        video: primaryConstraints,
+        audio: false,
+      });
+    } catch (err) {
+      if (!isOverconstrainedError(err)) {
+        throw err;
+      }
+      // Tiered fallback: relax 720p ideal constraints to basic video constraints.
+      const fallbackVideo: boolean | MediaTrackConstraints = deviceId
+        ? { deviceId: { exact: deviceId } }
+        : true;
+      return navigator.mediaDevices.getUserMedia({
+        video: fallbackVideo,
+        audio: false,
+      });
+    }
+  }
 
-    this.video.srcObject = this.stream;
-    this.track = this.stream.getVideoTracks()[0] ?? null;
+  private async attachAndPlayStream(stream: MediaStream): Promise<void> {
+    this.video.srcObject = stream;
+
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        this.video.onloadedmetadata = null;
+        this.video.onerror = null;
+      };
+
+      const startPlayback = () => {
+        cleanup();
+        Promise.resolve(this.video.play())
+          .then(() => resolve())
+          .catch((playErr) => reject(playErr));
+      };
+
+      if (this.video.readyState >= HTMLMediaElement.HAVE_METADATA) {
+        startPlayback();
+        return;
+      }
+
+      this.video.onloadedmetadata = startPlayback;
+      this.video.onerror = () => {
+        cleanup();
+        reject(new Error('Failed to load camera video stream'));
+      };
+    });
+  }
+
+  async startCamera(deviceId?: string): Promise<ActiveCameraMetadata> {
+    if (this.workerFailed) {
+      this.initWorker();
+    }
+    const reqSeq = ++this.cameraRequestSeq;
+    const newStream = await this.acquireStream(deviceId);
+
+    if (reqSeq !== this.cameraRequestSeq) {
+      this.stopStreamTracks(newStream);
+      return this.getActiveCameraMetadata();
+    }
+
+    const newTrack = newStream.getVideoTracks()[0] ?? null;
+    if (!newTrack || newTrack.readyState === 'ended') {
+      this.stopStreamTracks(newStream);
+      const err = new Error('No active video track');
+      err.name = 'NotReadableError';
+      throw err;
+    }
+
+    const prevStream = this.stream;
+
+    try {
+      await this.attachAndPlayStream(newStream);
+    } catch (attachErr) {
+      this.stopStreamTracks(newStream);
+      this.video.srcObject = prevStream;
+      if (prevStream) {
+        void Promise.resolve(this.video.play()).catch(() => {});
+      }
+      throw attachErr;
+    }
+
+    if (reqSeq !== this.cameraRequestSeq) {
+      this.stopStreamTracks(newStream);
+      if (this.video.srcObject === newStream) {
+        this.video.srcObject = this.stream;
+      }
+      return this.getActiveCameraMetadata();
+    }
+
+    this.stream = newStream;
+    this.track = newTrack;
+    this.torchOn = false;
+
+    if (prevStream && prevStream !== newStream) {
+      this.stopStreamTracks(prevStream);
+    }
 
     // Enable continuous autofocus when supported by the camera hardware.
     await this.enableContinuousAutofocus();
 
-    await new Promise<void>((resolve) => {
-      this.video.onloadedmetadata = () => {
-        void this.video.play();
-        resolve();
-      };
-    });
+    if (!this.scanning) {
+      this.scanning = true;
+      this.processedTimestamps = [];
+      this.scheduleNextFrame();
+    }
 
-    this.scanning = true;
-    this.processedTimestamps = [];
-    this.scheduleNextFrame();
+    return this.getActiveCameraMetadata();
   }
 
   private async enableContinuousAutofocus(): Promise<void> {
@@ -221,18 +364,19 @@ export class OpticalScanner {
   }
 
   stopCamera(): void {
+    this.cameraRequestSeq += 1;
     this.scanning = false;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
     if (this.stream) {
-      for (const track of this.stream.getTracks()) {
-        track.stop();
-      }
+      this.stopStreamTracks(this.stream);
       this.stream = null;
       this.track = null;
     }
+    this.video.onloadedmetadata = null;
+    this.video.onerror = null;
     this.video.srcObject = null;
     this.torchOn = false;
   }
@@ -261,9 +405,7 @@ export class OpticalScanner {
   /**
    * Decodes a static image file or canvas frame through the dedicated decode worker.
    */
-  async decodeCanvas(
-    sourceCanvas: HTMLCanvasElement,
-  ): Promise<{ text: string | null; backend: ActiveDecoderBackend; durationMs: number }> {
+  async decodeCanvas(sourceCanvas: HTMLCanvasElement): Promise<DecodeResult> {
     const w = sourceCanvas.width;
     const h = sourceCanvas.height;
     const ctx = sourceCanvas.getContext('2d', { willReadFrequently: true });
@@ -273,9 +415,7 @@ export class OpticalScanner {
     return this.dispatchSingleBuffer(copy, w, h);
   }
 
-  async decodeImageFile(
-    file: File,
-  ): Promise<{ text: string | null; backend: ActiveDecoderBackend; durationMs: number }> {
+  async decodeImageFile(file: File): Promise<DecodeResult> {
     const bitmap = await createImageBitmap(file);
     const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
     const w = Math.max(1, Math.round(bitmap.width * scale));
@@ -290,31 +430,40 @@ export class OpticalScanner {
     }
     ctx.drawImage(bitmap, 0, 0, w, h);
     bitmap.close();
-    const imgData = ctx.getImageData(0, 0, w, h);
-    const copy = imgData.data.buffer.slice(0);
-    return this.dispatchSingleBuffer(copy, w, h);
+    return this.decodeCanvas(tmp);
   }
 
   private async dispatchSingleBuffer(
     rgbaBuffer: ArrayBuffer,
     width: number,
     height: number,
-  ): Promise<SnapshotDecodeResult> {
+  ): Promise<DecodeResult> {
     await this.ensureWorkerReady();
     return new Promise((resolve, reject) => {
-      const id = ++this.frameId;
-      this.snapshotResolvers.set(id, { resolve, reject });
-      this.worker.postMessage(
-        {
-          type: 'decode-frame',
-          id,
-          width,
-          height,
-          rgbaBuffer,
-        },
-        [rgbaBuffer],
-      );
+      this.postDecodeFrame(rgbaBuffer, width, height, { resolve, reject });
     });
+  }
+
+  private postDecodeFrame(
+    rgbaBuffer: ArrayBuffer,
+    width: number,
+    height: number,
+    resolver?: SnapshotResolver,
+  ): void {
+    const id = ++this.frameId;
+    if (resolver) {
+      this.snapshotResolvers.set(id, resolver);
+    }
+    this.worker.postMessage(
+      {
+        type: 'decode-frame',
+        id,
+        width,
+        height,
+        rgbaBuffer,
+      },
+      [rgbaBuffer],
+    );
   }
 
   private scheduleNextFrame(): void {
@@ -371,17 +520,7 @@ export class OpticalScanner {
     }
 
     this.workerBusy = true;
-    const id = ++this.frameId;
-    this.worker.postMessage(
-      {
-        type: 'decode-frame',
-        id,
-        width: targetDim,
-        height: targetDim,
-        rgbaBuffer: transferBuf,
-      },
-      [transferBuf],
-    );
+    this.postDecodeFrame(transferBuf, targetDim, targetDim);
   }
 
   private handleWorkerMessage(msg: DecodeWorkerResponse): void {
@@ -451,16 +590,5 @@ export class OpticalScanner {
         this.callbacks.onQrDecoded(msg.text, msg.backend, msg.durationMs);
       }
     }
-  }
-
-  destroy(): void {
-    this.stopCamera();
-    const err = new Error('Scanner destroyed');
-    const rejectReady = this.rejectWorkerReady;
-    this.resolveWorkerReady = null;
-    this.rejectWorkerReady = null;
-    rejectReady?.(err);
-    this.rejectAllSnapshots(err);
-    this.worker.terminate();
   }
 }
