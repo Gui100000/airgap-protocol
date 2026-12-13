@@ -152,6 +152,17 @@ export class OpticalScanner {
     this.worker.postMessage({ type: 'set-preference', preference });
   }
 
+  retryWorkerInit(preference: DecoderPreference): void {
+    this.currentPreference = preference;
+    if (this.workerFailed) {
+      this.initWorker();
+      return;
+    }
+    if (!this.workerReady) {
+      this.worker.postMessage({ type: 'init', preference });
+    }
+  }
+
   async listCameras(): Promise<MediaDeviceInfo[]> {
     if (!navigator.mediaDevices?.enumerateDevices) return [];
     try {
@@ -440,7 +451,7 @@ export class OpticalScanner {
   ): Promise<DecodeResult> {
     await this.ensureWorkerReady();
     return new Promise((resolve, reject) => {
-      this.postDecodeFrame(rgbaBuffer, width, height, { resolve, reject });
+      this.postDecodeFrame(rgbaBuffer, width, height, { resolve, reject }, true);
     });
   }
 
@@ -449,6 +460,7 @@ export class OpticalScanner {
     width: number,
     height: number,
     resolver?: SnapshotResolver,
+    tryInverted?: boolean,
   ): void {
     const id = ++this.frameId;
     if (resolver) {
@@ -461,6 +473,7 @@ export class OpticalScanner {
         width,
         height,
         rgbaBuffer,
+        ...(tryInverted ? { tryInverted: true } : {}),
       },
       [rgbaBuffer],
     );
