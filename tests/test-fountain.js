@@ -7,13 +7,13 @@
 const { ProtocolEngine, FLAGS } = require('../js/protocol.js');
 const { FountainCodec, GF2Solver, RobustSolitonDistribution, SplitMix32 } = require('../js/fountain.js');
 
+const EXPECTED_TESTS = 13;
+
 let passedTests = 0;
 let failedTests = 0;
 
 function assert(condition, message) {
   if (!condition) {
-    console.error(`❌ FAILED: ${message}`);
-    failedTests++;
     throw new Error(message);
   }
 }
@@ -44,7 +44,8 @@ async function runTests() {
     console.log('✅ PASSED (Bit-Exact Native & Pure JS Match)');
     passedTests++;
   } catch (e) {
-    console.log('❌ FAILED:', e.message);
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
   // TEST 2: OPTX-v2 20-Byte Wire Frame Serialize / Parse
@@ -72,7 +73,8 @@ async function runTests() {
     console.log('✅ PASSED');
     passedTests++;
   } catch (e) {
-    console.log('❌ FAILED:', e.message);
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
   // TEST 3: Deflate-Raw Compression Round-Trip
@@ -90,8 +92,8 @@ async function runTests() {
     console.log('✅ PASSED');
     passedTests++;
   } catch (e) {
-    console.log('✅ PASSED (Native Stream fallback tested)');
-    passedTests++;
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
   // TEST 3B: Compression / Decompression Input Types, Error Handling, and Stream Fallbacks
@@ -214,7 +216,8 @@ async function runTests() {
     console.log('✅ PASSED');
     passedTests++;
   } catch (e) {
-    console.log('❌ FAILED:', e.message);
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
   // TEST 4: Fountain Systematic Mode (0% loss, exactly K packets)
@@ -249,7 +252,8 @@ async function runTests() {
     console.log('✅ PASSED');
     passedTests++;
   } catch (e) {
-    console.log('❌ FAILED:', e.message);
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
   // TEST 5: Channel Simulation (30% random loss + Fountain recovery)
@@ -291,7 +295,8 @@ async function runTests() {
     console.log('✅ PASSED');
     passedTests++;
   } catch (e) {
-    console.log('❌ FAILED:', e.message);
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
   // TEST 6: Extreme Burst Loss (70% early drop + Pure Fountain Repair)
@@ -331,7 +336,8 @@ async function runTests() {
     console.log('✅ PASSED');
     passedTests++;
   } catch (e) {
-    console.log('❌ FAILED:', e.message);
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
   // TEST 7: Large File 1.5MB Ingestion & Chunking Integrity
@@ -350,10 +356,67 @@ async function runTests() {
     console.log('✅ PASSED');
     passedTests++;
   } catch (e) {
-    console.log('❌ FAILED:', e.message);
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
-  // TEST 8: Sparse Fisher-Yates Wire-Compatibility & Boundary Verification
+  // TEST 8: Per-Block Resolution Provenance (Systematic vs Fountain-Repaired)
+  process.stdout.write('• Testing: GF2Solver Per-Block Provenance (blockStates: 0/1/2) ... ');
+  try {
+    const sourceData = new Uint8Array(3200);
+    for (let i = 0; i < sourceData.length; i++) sourceData[i] = (i * 13 + 7) & 0xFF;
+
+    const chunkSize = 200;
+    const { blocks, K } = FountainCodec.chunkBuffer(sourceData.buffer, chunkSize);
+    assert(K === 16, `Expected K=16, got ${K}`);
+
+    const fileId = 0xCAFEBABE;
+    const soliton = new RobustSolitonDistribution(K);
+    const solver = new GF2Solver(K, chunkSize);
+
+    // Feed only even systematic packets (0, 2, 4, ..., 14)
+    for (let i = 0; i < K; i += 2) {
+      const neighbors = FountainCodec.getPacketNeighbors(fileId, i, K, soliton);
+      const payload = new Uint8Array(chunkSize);
+      for (const n of neighbors) FountainCodec.xorBuffers(payload, blocks[n]);
+      const res = solver.addPacket(i, payload, fileId);
+      assert(res.blockStates[i] === 1, `Expected blockStates[${i}] === 1 (systematic), got ${res.blockStates[i]}`);
+    }
+
+    // Odd indices must still be pending (0)
+    for (let i = 1; i < K; i += 2) {
+      assert(solver.blockStates[i] === 0, `Expected blockStates[${i}] === 0 (pending), got ${solver.blockStates[i]}`);
+    }
+
+    // Feed fountain repair packets (index >= K) until solved
+    let idx = K;
+    let solved = false;
+    while (!solved && idx < K * 8) {
+      const neighbors = FountainCodec.getPacketNeighbors(fileId, idx, K, soliton);
+      const payload = new Uint8Array(chunkSize);
+      for (const n of neighbors) FountainCodec.xorBuffers(payload, blocks[n]);
+      const res = solver.addPacket(idx, payload, fileId);
+      solved = res.isComplete;
+      idx++;
+    }
+
+    assert(solved === true, 'Failed to solve mixed systematic + fountain stream');
+    for (let i = 0; i < K; i++) {
+      const expectedState = (i % 2 === 0) ? 1 : 2;
+      assert(
+        solver.blockStates[i] === expectedState,
+        `Expected blockStates[${i}] === ${expectedState}, got ${solver.blockStates[i]}`
+      );
+    }
+
+    console.log('✅ PASSED');
+    passedTests++;
+  } catch (e) {
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
+  }
+
+  // TEST 9: Sparse Fisher-Yates Wire-Compatibility & Boundary Verification
   process.stdout.write('• Testing: Sparse Fisher-Yates Wire-Compatibility & Boundaries ... ');
   try {
     function referenceGetPacketNeighbors(fileId, packetIndex, totalBlocksK, soliton) {
@@ -461,10 +524,11 @@ async function runTests() {
     console.log('✅ PASSED');
     passedTests++;
   } catch (e) {
-    console.log('❌ FAILED:', e.message);
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
-  // TEST 9: True Per-Block Constellation State Tracking (Systematic=1 vs Fountain Repaired=2)
+  // TEST 10: True Per-Block Constellation State Tracking (Systematic=1 vs Fountain Repaired=2)
   process.stdout.write('• Testing: Per-Block State Tracking (Systematic=1 vs Fountain Repaired=2) ... ');
   try {
     const sourceData = new Uint8Array(2560);
@@ -518,17 +582,151 @@ async function runTests() {
     console.log('✅ PASSED');
     passedTests++;
   } catch (e) {
-    console.log('❌ FAILED:', e.message);
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
+  }
+
+  // TEST 11: Large-K Decode (K=500, 30% random loss, byte-exact reconstruction)
+  process.stdout.write('• Testing: Large-K Decode (K=500, 30% loss + Gaussian elimination) ... ');
+  try {
+    const KTarget = 500;
+    const chunkSize = 256;
+    const sourceData = new Uint8Array(KTarget * chunkSize);
+    for (let i = 0; i < sourceData.length; i++) sourceData[i] = ((i * 29 + 13) ^ (i >>> 8)) & 0xFF;
+
+    const { blocks, K } = FountainCodec.chunkBuffer(sourceData.buffer, chunkSize);
+    assert(K === KTarget, `Expected K=${KTarget}, got ${K}`);
+
+    const fileId = 0x55667788;
+    const soliton = new RobustSolitonDistribution(K);
+    const solver = new GF2Solver(K, chunkSize);
+
+    let streamIndex = 0;
+    let isSolved = false;
+    while (!isSolved && streamIndex < K * 4) {
+      const isDropped = (Math.sin(streamIndex * 997) > 0.4); // ~30% deterministic drop
+      if (!isDropped) {
+        const neighbors = FountainCodec.getPacketNeighbors(fileId, streamIndex, K, soliton);
+        const payload = new Uint8Array(chunkSize);
+        for (const n of neighbors) {
+          FountainCodec.xorBuffers(payload, blocks[n]);
+        }
+        const res = solver.addPacket(streamIndex, payload, fileId);
+        isSolved = res.isComplete;
+      }
+      streamIndex++;
+    }
+
+    assert(isSolved === true, `Failed to solve K=${K} within stream limit`);
+    assert(solver.rank === 0, `Expected rank=0 after full resolution, got ${solver.rank}`);
+    for (let c = 0; c < K; c++) {
+      assert(solver.colToPivots[c].size === 0, `Stale colToPivots entry at column ${c}`);
+    }
+    const reconstructed = solver.reconstructBuffer(sourceData.byteLength);
+    assert(Buffer.compare(Buffer.from(sourceData.buffer), Buffer.from(reconstructed)) === 0, 'Large-K reconstruction mismatch');
+
+    console.log('✅ PASSED');
+    passedTests++;
+  } catch (e) {
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
+  }
+
+  // TEST 12: Edge Cases (K=1, non-32-aligned K, and full-rank back-substitution)
+  process.stdout.write('• Testing: GF2Solver Edge Cases (K=1, K=33/63, Back-Substitution) ... ');
+  try {
+    // 12a: K = 1
+    const singleData = new Uint8Array(100);
+    for (let i = 0; i < 100; i++) singleData[i] = (i * 7 + 1) & 0xFF;
+    const solver1 = new GF2Solver(1, 100);
+    const res1 = solver1.addPacket(0, singleData, 0x01020304);
+    assert(res1.isComplete === true, 'K=1 should complete on first packet');
+    assert(Buffer.compare(Buffer.from(singleData), Buffer.from(solver1.reconstructBuffer(100))) === 0, 'K=1 mismatch');
+
+    // 12b: Non-32-aligned K values (33, 63) with loss
+    for (const nonAlignedK of [33, 63]) {
+      const chunkSize = 64;
+      const data = new Uint8Array(nonAlignedK * chunkSize);
+      for (let i = 0; i < data.length; i++) data[i] = (i * 19 + nonAlignedK) & 0xFF;
+      const { blocks, K } = FountainCodec.chunkBuffer(data.buffer, chunkSize);
+      const fileId = 0xCAFE0000 | K;
+      const soliton = new RobustSolitonDistribution(K);
+      const solver = new GF2Solver(K, chunkSize);
+
+      let streamIndex = 0;
+      let isSolved = false;
+      while (!isSolved && streamIndex < K * 6) {
+        if (streamIndex >= Math.floor(K * 0.5)) {
+          const neighbors = FountainCodec.getPacketNeighbors(fileId, streamIndex, K, soliton);
+          const payload = new Uint8Array(chunkSize);
+          for (const n of neighbors) FountainCodec.xorBuffers(payload, blocks[n]);
+          isSolved = solver.addPacket(streamIndex, payload, fileId).isComplete;
+        }
+        streamIndex++;
+      }
+      assert(isSolved === true, `Failed to solve K=${K}`);
+      assert(Buffer.compare(Buffer.from(data), Buffer.from(solver.reconstructBuffer(data.byteLength))) === 0, `K=${K} mismatch`);
+      for (let c = 0; c < K; c++) {
+        assert(solver.colToPivots[c].size === 0, `Stale colToPivots entry for K=${K} col=${c}`);
+      }
+    }
+
+    // 12c: Direct _solveFullSystem back-substitution with synchronized degree & colToPivots
+    const bsK = 4;
+    const bsChunk = 16;
+    const bsBlocks = Array.from({ length: bsK }, (_, b) => {
+      const arr = new Uint8Array(bsChunk);
+      for (let j = 0; j < bsChunk; j++) arr[j] = ((b + 1) * 37 + j) & 0xFF;
+      return arr;
+    });
+    const bsSolver = new GF2Solver(bsK, bsChunk);
+    // Construct upper-triangular system:
+    // row 0: b0 ^ b1 ^ b2
+    // row 1: b1 ^ b3
+    // row 2: b2 ^ b3
+    // row 3: b3
+    const rows = [
+      [0, 1, 2],
+      [1, 3],
+      [2, 3],
+      [3]
+    ];
+    for (let r = 0; r < rows.length; r++) {
+      const mask = new Uint32Array(bsSolver.wordsPerEquation);
+      const payload = new Uint8Array(bsChunk);
+      for (const col of rows[r]) {
+        mask[col >>> 5] |= (1 << (col & 31));
+        FountainCodec.xorBuffers(payload, bsBlocks[col]);
+      }
+      bsSolver.pivotRows[r] = { mask, payload, degree: rows[r].length };
+      bsSolver.rank++;
+      bsSolver._indexPivotColumns(r, mask, r >>> 5);
+    }
+    bsSolver._solveFullSystem();
+    assert(bsSolver.isComplete() === true, 'Back-substitution should resolve all blocks');
+    assert(bsSolver.rank === 0, `Back-substitution expected rank=0, got ${bsSolver.rank}`);
+    for (let b = 0; b < bsK; b++) {
+      assert(bsSolver.colToPivots[b].size === 0, `Stale colToPivots at col ${b} after back-substitution`);
+      assert(Buffer.compare(Buffer.from(bsBlocks[b]), Buffer.from(bsSolver.resolvedBlocks[b])) === 0, `Back-substitution block ${b} mismatch`);
+    }
+
+    console.log('✅ PASSED');
+    passedTests++;
+  } catch (e) {
+    console.log('❌ FAILED:', e && e.message ? e.message : e);
+    failedTests++;
   }
 
   console.log('\n====================================================');
   console.log(`📊 TEST RESULTS: ${passedTests} Passed, ${failedTests} Failed`);
   console.log('====================================================\n');
 
-  if (failedTests > 0) process.exit(1);
+  if (failedTests > 0 || passedTests + failedTests !== EXPECTED_TESTS) {
+    process.exitCode = 1;
+  }
 }
 
 runTests().catch(err => {
   console.error('Test Suite Error:', err);
-  process.exit(1);
+  process.exitCode = 1;
 });

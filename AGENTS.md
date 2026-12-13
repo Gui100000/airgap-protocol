@@ -47,6 +47,7 @@ Before pushing changes or opening a pull request, run the exact verification ste
    node tests/test-qr.js
    ```
    (Full local legacy + telemetry script: `npm run test:legacy`)
+   The standalone zero-dependency Fountain and QR suites (`node tests/test-fountain.js` and `node tests/test-qr.js`) exit with a non-zero status code (`1`) on any assertion failure or runtime exception.
 
 ## 3. What `scripts/check-static.js` Enforces
 

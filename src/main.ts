@@ -1,7 +1,9 @@
 import { registerSW } from 'virtual:pwa-register';
-import { setupRovingTablist } from './a11y.ts';
+import { AriaTablist } from './a11y-widgets.ts';
+import { announcePolite } from './a11y.ts';
 import { appI18n } from './i18n.ts';
 import { ReceiverController } from './receiver.ts';
+import { setupReducedMotion, type ReducedMotionController } from './reduced-motion.ts';
 import './styles.css';
 import { TransmitterController } from './transmitter.ts';
 import { ensureWasmReady } from './wasm-bridge.ts';
@@ -11,6 +13,8 @@ declare global {
     __AIRGAP_APP__?: {
       tx: TransmitterController;
       rx: ReceiverController;
+      reducedMotion: ReducedMotionController;
+      i18n: typeof appI18n;
     };
   }
 }
@@ -34,6 +38,7 @@ function setupOfflineBadge(): void {
   const badgeIcon = badge.querySelector<HTMLElement>('.offline-badge-icon');
   const badgeLabel = badge.querySelector<HTMLElement>('.offline-badge-label');
   const tooltip = document.getElementById('pwaOfflineTooltip');
+  let prevState: BadgeState = (badge.dataset.state as BadgeState) || 'loading';
 
   const setTooltipOpen = (open: boolean) => {
     if (!tooltip) return;
@@ -48,6 +53,7 @@ function setupOfflineBadge(): void {
     label: string,
     tooltipText = '',
     openTooltip = false,
+    announce = false,
   ) => {
     badge.dataset.state = state;
     if (badgeLabel) {
@@ -69,6 +75,15 @@ function setupOfflineBadge(): void {
       tooltip.textContent = tooltipText;
       setTooltipOpen(openTooltip);
     }
+
+    if (announce && state !== prevState) {
+      if (state === 'offline') {
+        announcePolite('Air-gapped offline mode active.', 'pwa-network');
+      } else if (state === 'ready') {
+        announcePolite('Offline assets cached. Application ready for air-gapped use.', 'pwa-network');
+      }
+    }
+    prevState = state;
   };
 
   if (tooltip) {
@@ -93,34 +108,35 @@ function setupOfflineBadge(): void {
   }
 
   if (!window.isSecureContext) {
-    applyBadge('insecure', 'HTTPS REQUIRED', INSECURE_GUIDANCE, true);
+    applyBadge('insecure', 'HTTPS REQUIRED', INSECURE_GUIDANCE, true, false);
     return;
   }
 
   if (!('serviceWorker' in navigator)) {
-    applyBadge('error', 'OFFLINE CACHE FAILED', SW_UNSUPPORTED_GUIDANCE, false);
+    applyBadge('error', 'OFFLINE CACHE FAILED', SW_UNSUPPORTED_GUIDANCE, false, false);
     return;
   }
 
   let isSwReady = Boolean(navigator.serviceWorker.controller);
   let swFailed = false;
 
-  const updateNetworkLabel = () => {
+  const updateNetworkLabel = (announce = true) => {
     if (!navigator.onLine) {
-      applyBadge('offline', 'AIR-GAPPED (OFFLINE)');
+      applyBadge('offline', appI18n.t('offlineAirgapped'), '', false, announce);
     } else if (swFailed) {
-      applyBadge('error', 'OFFLINE CACHE FAILED', SW_ERROR_GUIDANCE);
+      applyBadge('error', 'OFFLINE CACHE FAILED', SW_ERROR_GUIDANCE, false, announce);
     } else if (isSwReady) {
-      applyBadge('ready', '100% OFFLINE READY');
+      applyBadge('ready', appI18n.t('offlineReady'), '', false, announce);
     } else {
-      applyBadge('loading', 'CACHING ASSETS...');
+      applyBadge('loading', appI18n.t('offlineCaching'), '', false, announce);
     }
   };
 
-  updateNetworkLabel();
+  updateNetworkLabel(false);
 
-  window.addEventListener('online', updateNetworkLabel);
-  window.addEventListener('offline', updateNetworkLabel);
+  window.addEventListener('online', () => updateNetworkLabel(true));
+  window.addEventListener('offline', () => updateNetworkLabel(true));
+  window.addEventListener('airgap:langchange', () => updateNetworkLabel(false));
 
   try {
     registerSW({
@@ -128,28 +144,40 @@ function setupOfflineBadge(): void {
       onOfflineReady() {
         isSwReady = true;
         swFailed = false;
-        updateNetworkLabel();
+        updateNetworkLabel(true);
       },
       onRegisterError(error) {
         console.error('[AirGap] Service Worker registration failed:', error);
         swFailed = true;
-        updateNetworkLabel();
+        updateNetworkLabel(true);
       },
     });
   } catch (error) {
     console.error('[AirGap] Service Worker registration failed:', error);
     swFailed = true;
-    updateNetworkLabel();
+    updateNetworkLabel(true);
   }
 }
 
 function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
-  const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab-btn'));
-  const panels = Array.from(document.querySelectorAll<HTMLElement>('.tab-panel'));
-
-  setupRovingTablist(buttons, panels, (tab) => {
-    if (tab !== 'tx') tx.pause();
-    if (tab !== 'rx' && rx.getRxState() !== 'COMPLETED') rx.stopCamera('tab-hidden');
+  const tablist = document.querySelector<HTMLElement>('.tab-bar [role="tablist"]');
+  new AriaTablist(tablist, {
+    onChange: (tab) => {
+      if (tab !== 'tx') {
+        tx.closeFocusModal();
+        tx.pause();
+      }
+      if (
+        tab !== 'rx' &&
+        rx.getRxState() !== 'COMPLETED_VERIFIED' &&
+        rx.getRxState() !== 'COMPLETED_MISMATCH'
+      ) {
+        rx.stopCamera('tab-hidden');
+      }
+      if (tab === 'rx') {
+        rx.renderConstellation();
+      }
+    },
   });
 }
 
@@ -158,11 +186,19 @@ function setupLanguageToggle(): void {
   const langBtn = document.getElementById('langToggleBtn');
   if (!langBtn) return;
 
-  langBtn.textContent = appI18n.currentLang.toUpperCase();
+  const syncLangButton = () => {
+    langBtn.textContent = appI18n.currentLang.toUpperCase();
+    langBtn.setAttribute(
+      'aria-label',
+      appI18n.currentLang === 'en' ? 'Switch language to Italian' : 'Passa la lingua a Inglese',
+    );
+  };
+
+  syncLangButton();
   langBtn.addEventListener('click', () => {
     const next = appI18n.currentLang === 'en' ? 'it' : 'en';
     appI18n.setLanguage(next);
-    langBtn.textContent = next.toUpperCase();
+    syncLangButton();
     window.dispatchEvent(new CustomEvent('airgap:langchange', { detail: next }));
   });
 }
@@ -277,15 +313,16 @@ function setupEngineStatusBanner(tx: TransmitterController, rx: ReceiverControll
 }
 
 function bootstrap(): void {
+  const reducedMotion = setupReducedMotion();
   syncTopNavHeight();
-  setupOfflineBadge();
   setupLanguageToggle();
+  setupOfflineBadge();
 
   const tx = new TransmitterController();
   const rx = new ReceiverController();
   setupTabs(tx, rx);
 
-  window.__AIRGAP_APP__ = { tx, rx };
+  window.__AIRGAP_APP__ = { tx, rx, reducedMotion, i18n: appI18n };
 
   setupEngineStatusBanner(tx, rx);
 }
