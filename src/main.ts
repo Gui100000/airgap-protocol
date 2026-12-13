@@ -56,7 +56,7 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
 
   const activate = (tab: string) => {
     if (tab !== 'tx') tx.pause();
-    if (tab !== 'rx') rx.stopCamera('tab-hidden');
+    if (tab !== 'rx' && rx.getRxState() !== 'COMPLETED') rx.stopCamera('tab-hidden');
 
     buttons.forEach((btn) => {
       const isActive = btn.dataset.tab === tab;
@@ -86,6 +86,7 @@ function setupLanguageToggle(): void {
     const next = appI18n.currentLang === 'en' ? 'it' : 'en';
     appI18n.setLanguage(next);
     langBtn.textContent = next.toUpperCase();
+    window.dispatchEvent(new CustomEvent('airgap:langchange', { detail: next }));
   });
 }
 
