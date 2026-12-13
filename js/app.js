@@ -485,13 +485,18 @@ class AirgapApp {
     const mergedList = [...this.txFiles, ...fileList];
     let totalSize = mergedList.reduce((acc, f) => acc + f.size, 0);
 
+    const MAX_PAYLOAD_BYTES = 100 * 1024 * 1024;
+    const WARN_PAYLOAD_BYTES = 30 * 1024 * 1024;
+
     const warnBanner = document.getElementById('txSizeWarningBanner');
     const errBanner = document.getElementById('txSizeErrorBanner');
     const fileInput = document.getElementById('txFileInput');
 
-    // Check > 100 MB Limit BEFORE mutating this.txFiles
-    if (totalSize > 100 * 1024 * 1024) {
-      const errText = i18n.t('errorOver100Mb', { size: AirgapUtilities.formatBytes(totalSize) });
+    const prevTxFiles = this.txFiles;
+    const prevTxState = this.txState;
+
+    const rejectOverLimit = (sizeBytes) => {
+      const errText = i18n.t('errorOver100Mb', { size: AirgapUtilities.formatBytes(sizeBytes) });
       if (errBanner) {
         const msgEl = errBanner.querySelector ? errBanner.querySelector('[data-banner-message]') : null;
         if (msgEl) {
@@ -508,24 +513,22 @@ class AirgapApp {
         AirgapA11y.announceAssertive(errText, 'tx-size-error', { forceRepeat: true });
       }
       this.showToast(errText, 'error');
-      Logger.error('TX', `Ingestion blocked: Total size (${AirgapUtilities.formatBytes(totalSize)}) exceeds 100 MB limit.`);
+      Logger.error('TX', `Ingestion blocked: Total size (${AirgapUtilities.formatBytes(sizeBytes)}) exceeds 100 MB limit.`);
+      this.txFiles = prevTxFiles;
+      if (this.txState === 'ENCODING') {
+        this.txState = prevTxState;
+        this._updateTxUIState();
+      }
+    };
+
+    // Fast-fail Check > 100 MB Limit BEFORE mutating this.txFiles or allocating archive buffers
+    if (totalSize > MAX_PAYLOAD_BYTES) {
+      rejectOverLimit(totalSize);
       return;
     }
 
     if (warnBanner) warnBanner.style.display = 'none';
     if (errBanner) errBanner.style.display = 'none';
-
-    if (totalSize > 30 * 1024 * 1024) {
-      const warnText = i18n.t('warnOver30Mb');
-      if (warnBanner) {
-        warnBanner.textContent = warnText;
-        warnBanner.style.display = 'block';
-      }
-      if (typeof AirgapA11y !== 'undefined') {
-        AirgapA11y.announcePolite(warnText, 'tx-size-warning');
-      }
-      Logger.warn('TX', `Large file warning: ${AirgapUtilities.formatBytes(totalSize)} may take several minutes optically.`);
-    }
 
     this.txFiles = mergedList;
 
@@ -542,18 +545,33 @@ class AirgapApp {
       mimeType = f.type || 'application/octet-stream';
       combinedBuffer = await f.arrayBuffer();
     } else {
-      fileName = `bundle_${this.txFiles.length}_files.airgap`;
-      mimeType = 'application/x-airgap-bundle';
-      
-      const parts = [];
-      for (const f of this.txFiles) {
-        const buf = await f.arrayBuffer();
-        const header = new TextEncoder().encode(JSON.stringify({ name: f.name, size: f.size, type: f.type }) + '\n--FILE--\n');
-        parts.push(header, new Uint8Array(buf));
+      fileName = `bundle_${this.txFiles.length}_files.zip`;
+      mimeType = 'application/zip';
+
+      const zipBlob = await AirgapUtilities.createZipBundle(
+        this.txFiles.map(f => ({ name: f.name, blob: f }))
+      );
+      totalSize = zipBlob.size;
+
+      // Enforce 100 MB Limit after ZIP container overhead
+      if (totalSize > MAX_PAYLOAD_BYTES) {
+        rejectOverLimit(totalSize);
+        return;
       }
-      const combinedBlob = new Blob(parts);
-      combinedBuffer = await combinedBlob.arrayBuffer();
-      totalSize = combinedBuffer.byteLength;
+
+      combinedBuffer = await zipBlob.arrayBuffer();
+    }
+
+    if (totalSize > WARN_PAYLOAD_BYTES) {
+      const warnText = i18n.t('warnOver30Mb');
+      if (warnBanner) {
+        warnBanner.textContent = warnText;
+        warnBanner.style.display = 'block';
+      }
+      if (typeof AirgapA11y !== 'undefined') {
+        AirgapA11y.announcePolite(warnText, 'tx-size-warning');
+      }
+      Logger.warn('TX', `Large file warning: ${AirgapUtilities.formatBytes(totalSize)} may take several minutes optically.`);
     }
 
     Logger.info('TX', `File ingested: ${fileName} (${AirgapUtilities.formatBytes(totalSize)})`);

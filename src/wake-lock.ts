@@ -3,8 +3,12 @@ export type WakeLockStatus = 'active' | 'off' | 'unsupported';
 export interface WakeLockSentinelLike {
   readonly released?: boolean;
   release(): Promise<void>;
-  addEventListener?: (type: 'release', listener: () => void) => void;
-  removeEventListener?: (type: 'release', listener: () => void) => void;
+  addEventListener?(
+    type: 'release',
+    listener: () => void,
+    options?: { once?: boolean },
+  ): void;
+  removeEventListener?(type: 'release', listener: () => void): void;
 }
 
 export interface WakeLockNavigatorLike {
@@ -14,10 +18,12 @@ export interface WakeLockNavigatorLike {
 }
 
 export interface WakeLockDocumentLike {
-  readonly visibilityState: string;
+  readonly visibilityState: DocumentVisibilityState | string;
   addEventListener(type: 'visibilitychange', listener: () => void): void;
   removeEventListener(type: 'visibilitychange', listener: () => void): void;
 }
+
+export type VisibilityDocumentLike = WakeLockDocumentLike;
 
 export interface ScreenWakeLockOptions {
   onStatusChange?: (status: WakeLockStatus) => void;
@@ -25,10 +31,14 @@ export interface ScreenWakeLockOptions {
   document?: WakeLockDocumentLike | null;
 }
 
+export type WakeLockManagerOptions = ScreenWakeLockOptions;
+
 export class ScreenWakeLockManager {
   private sentinel: WakeLockSentinelLike | null = null;
   private shouldHold = false;
   private listeningVisibility = false;
+  private requestVersion = 0;
+  private inFlight = false;
   private status: WakeLockStatus;
   private readonly onStatusChange?: (status: WakeLockStatus) => void;
   private readonly nav: WakeLockNavigatorLike | null;
@@ -36,7 +46,7 @@ export class ScreenWakeLockManager {
 
   private readonly handleVisibilityChange = (): void => {
     if (!this.shouldHold || !this.doc) return;
-    if (this.doc.visibilityState === 'visible' && (!this.sentinel || this.sentinel.released)) {
+    if (this.isDocumentVisible() && (!this.sentinel || this.sentinel.released)) {
       void this.requestLock();
     }
   };
@@ -63,6 +73,11 @@ export class ScreenWakeLockManager {
     this.status = this.isSupported() ? 'off' : 'unsupported';
   }
 
+  private isDocumentVisible(): boolean {
+    if (!this.doc) return true;
+    return this.doc.visibilityState === 'visible';
+  }
+
   isSupported(): boolean {
     return Boolean(
       this.nav &&
@@ -76,6 +91,10 @@ export class ScreenWakeLockManager {
     return this.status;
   }
 
+  isActive(): boolean {
+    return Boolean(this.sentinel && !this.sentinel.released);
+  }
+
   async acquire(): Promise<boolean> {
     this.shouldHold = true;
     this.attachVisibilityListener();
@@ -84,10 +103,14 @@ export class ScreenWakeLockManager {
 
   async release(): Promise<void> {
     this.shouldHold = false;
+    this.requestVersion += 1;
+    this.inFlight = false;
     this.detachVisibilityListener();
 
     const current = this.sentinel;
     this.sentinel = null;
+    this.setStatus(this.isSupported() ? 'off' : 'unsupported');
+
     if (current) {
       current.removeEventListener?.('release', this.handleSentinelRelease);
       try {
@@ -96,11 +119,13 @@ export class ScreenWakeLockManager {
         // Ignore release errors from already-released sentinels
       }
     }
-
-    this.setStatus(this.isSupported() ? 'off' : 'unsupported');
   }
 
   destroy(): void {
+    void this.release();
+  }
+
+  dispose(): void {
     void this.release();
   }
 
@@ -115,26 +140,41 @@ export class ScreenWakeLockManager {
       return true;
     }
 
+    if (this.inFlight || !this.isDocumentVisible()) {
+      return false;
+    }
+
+    const version = ++this.requestVersion;
+    this.inFlight = true;
+
     try {
       const sentinel = await this.nav.wakeLock.request('screen');
-      if (!this.shouldHold) {
+      if (!this.shouldHold || version !== this.requestVersion) {
         try {
           await sentinel.release();
         } catch {
           // Ignore release failure if lock was released concurrently
         }
-        this.setStatus('off');
+        if (version === this.requestVersion) {
+          this.setStatus('off');
+        }
         return false;
       }
 
       this.sentinel = sentinel;
-      sentinel.addEventListener?.('release', this.handleSentinelRelease);
+      sentinel.addEventListener?.('release', this.handleSentinelRelease, { once: true });
       this.setStatus('active');
       return true;
     } catch {
-      this.sentinel = null;
-      this.setStatus('off');
+      if (version === this.requestVersion) {
+        this.sentinel = null;
+        this.setStatus('off');
+      }
       return false;
+    } finally {
+      if (version === this.requestVersion) {
+        this.inFlight = false;
+      }
     }
   }
 
@@ -164,3 +204,5 @@ export class ScreenWakeLockManager {
     this.onStatusChange?.(next);
   }
 }
+
+export { ScreenWakeLockManager as WakeLockManager };
