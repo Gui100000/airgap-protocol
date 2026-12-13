@@ -21,9 +21,34 @@ class SplitMix32 {
   }
 }
 
+function _getProtocolLimits() {
+  if (typeof ProtocolEngine !== 'undefined' && ProtocolEngine.LIMITS) {
+    return ProtocolEngine.LIMITS;
+  }
+  if (typeof require === 'function' && typeof module !== 'undefined' && module.exports) {
+    try {
+      const proto = require('./protocol.js');
+      if (proto && proto.ProtocolEngine && proto.ProtocolEngine.LIMITS) {
+        return proto.ProtocolEngine.LIMITS;
+      }
+    } catch (e) {}
+  }
+  return {
+    MIN_BLOCKS_K: 1,
+    MAX_BLOCKS_K: 65536,
+    MIN_CHUNK_SIZE: 1,
+    MAX_CHUNK_SIZE: 4096,
+    MAX_TRANSFER_BYTES: 64 * 1024 * 1024
+  };
+}
+
 class RobustSolitonDistribution {
   constructor(K, c = 0.1, delta = 0.5) {
-    this.K = Math.max(1, K);
+    const { MAX_BLOCKS_K } = _getProtocolLimits();
+    if (!Number.isFinite(K) || K > MAX_BLOCKS_K) {
+      throw new Error(`Invalid RobustSolitonDistribution K: ${K}. Maximum allowed is ${MAX_BLOCKS_K}.`);
+    }
+    this.K = Math.max(1, Math.floor(K));
     this.c = c;
     this.delta = delta;
     this.cdf = new Float64Array(this.K + 1);
@@ -104,16 +129,23 @@ class FountainCodec {
     const prng = new SplitMix32(seed);
     const degree = soliton ? soliton.sampleDegree(prng) : 2;
 
-    const neighbors = [];
-    // Reservoir sampling / Knuth shuffle for degree distinct indices
-    const available = new Uint32Array(totalBlocksK);
-    for (let i = 0; i < totalBlocksK; i++) available[i] = i;
+    if (degree === 1) {
+      return [prng.nextInt(totalBlocksK)];
+    }
 
+    const neighbors = [];
+    // Sparse partial Fisher-Yates shuffle for degree distinct indices
+    const swaps = new Map();
     let remaining = totalBlocksK;
     for (let i = 0; i < degree; i++) {
       const idx = prng.nextInt(remaining);
-      neighbors.push(available[idx]);
-      available[idx] = available[remaining - 1];
+      const picked = swaps.has(idx) ? swaps.get(idx) : idx;
+      neighbors.push(picked);
+      const last = remaining - 1;
+      if (idx !== last) {
+        const tailVal = swaps.has(last) ? swaps.get(last) : last;
+        swaps.set(idx, tailVal);
+      }
       remaining--;
     }
 
@@ -166,6 +198,24 @@ class FountainCodec {
  */
 class GF2Solver {
   constructor(totalBlocksK, chunkSize) {
+    const {
+      MIN_BLOCKS_K,
+      MAX_BLOCKS_K,
+      MIN_CHUNK_SIZE,
+      MAX_CHUNK_SIZE,
+      MAX_TRANSFER_BYTES
+    } = _getProtocolLimits();
+
+    if (!Number.isInteger(totalBlocksK) || totalBlocksK < MIN_BLOCKS_K || totalBlocksK > MAX_BLOCKS_K) {
+      throw new Error(`Invalid totalBlocksK: ${totalBlocksK}. Must be an integer between ${MIN_BLOCKS_K} and ${MAX_BLOCKS_K}.`);
+    }
+    if (!Number.isInteger(chunkSize) || chunkSize < MIN_CHUNK_SIZE || chunkSize > MAX_CHUNK_SIZE) {
+      throw new Error(`Invalid chunkSize: ${chunkSize}. Must be an integer between ${MIN_CHUNK_SIZE} and ${MAX_CHUNK_SIZE}.`);
+    }
+    if (totalBlocksK * chunkSize > MAX_TRANSFER_BYTES) {
+      throw new Error(`Transfer size (${totalBlocksK * chunkSize} bytes) exceeds maximum allowed (${MAX_TRANSFER_BYTES} bytes).`);
+    }
+
     this.K = totalBlocksK;
     this.chunkSize = chunkSize;
     this.soliton = new RobustSolitonDistribution(totalBlocksK);
@@ -173,6 +223,7 @@ class GF2Solver {
     // Status tracking
     this.resolvedBlocks = new Array(this.K).fill(null);
     this.isResolved = new Uint8Array(this.K);
+    this.blockStates = new Uint8Array(this.K); // 0 = pending, 1 = systematic raw, 2 = fountain repaired
     this.resolvedCount = 0;
 
     // Bit-vector word sizing (32-bit words per equation)
@@ -199,26 +250,27 @@ class GF2Solver {
     // Safety timeout protection: prevent unbounded loop on heavily corrupted stream
     const maxLimit = Math.max(500, this.K * 10);
     if (this.totalPacketsReceived > maxLimit && !this.isComplete()) {
-      return { isComplete: false, isTimeout: true, resolvedCount: this.resolvedCount, totalBlocksK: this.K, rank: this.rank };
+      return { isComplete: false, isTimeout: true, resolvedCount: this.resolvedCount, totalBlocksK: this.K, rank: this.rank, blockStates: this.blockStates };
     }
 
     if (this.isComplete()) {
-      return { isComplete: true, resolvedCount: this.resolvedCount, totalBlocksK: this.K, rank: this.rank };
+      return { isComplete: true, resolvedCount: this.resolvedCount, totalBlocksK: this.K, rank: this.rank, blockStates: this.blockStates };
     }
 
     // Determine neighbor indices
     const neighbors = FountainCodec.getPacketNeighbors(fileId, packetIndex, this.K, this.soliton);
+    const isSystematic = packetIndex < this.K && neighbors.length === 1 && neighbors[0] === packetIndex;
 
-    // Fast path for single-neighbor (systematic) packets
+    // Fast path for single-neighbor (systematic or degree-1 repair) packets
     if (neighbors.length === 1) {
       const blockIdx = neighbors[0];
       if (this.isResolved[blockIdx]) {
-        return { isComplete: this.isComplete(), resolvedCount: this.resolvedCount, totalBlocksK: this.K, rank: this.rank };
+        return { isComplete: this.isComplete(), resolvedCount: this.resolvedCount, totalBlocksK: this.K, rank: this.rank, blockStates: this.blockStates };
       }
 
       const eqPayload = new Uint8Array(this.chunkSize);
       eqPayload.set(payload.subarray(0, this.chunkSize));
-      this._resolveBlock(blockIdx, eqPayload);
+      this._resolveBlock(blockIdx, eqPayload, isSystematic ? 1 : 2);
       this._cascadePeeling();
 
       if (!this.isComplete() && this.rank === this.K) {
@@ -230,7 +282,8 @@ class GF2Solver {
         resolvedCount: this.resolvedCount,
         totalBlocksK: this.K,
         rank: this.rank,
-        progressRatio: this.resolvedCount / this.K
+        progressRatio: this.resolvedCount / this.K,
+        blockStates: this.blockStates
       };
     }
 
@@ -263,12 +316,12 @@ class GF2Solver {
     // Step 2: Check remaining degree
     if (degree === 0) {
       // Linearly dependent / redundant packet
-      return { isComplete: this.isComplete(), resolvedCount: this.resolvedCount, totalBlocksK: this.K, rank: this.rank };
+      return { isComplete: this.isComplete(), resolvedCount: this.resolvedCount, totalBlocksK: this.K, rank: this.rank, blockStates: this.blockStates };
     }
 
     if (degree === 1) {
       // Immediate Peeling candidate!
-      this._resolveBlock(firstUnresolved, eqPayload);
+      this._resolveBlock(firstUnresolved, eqPayload, isSystematic ? 1 : 2);
       this._cascadePeeling();
     } else {
       // Step 3: Incremental Gaussian Elimination
@@ -285,7 +338,8 @@ class GF2Solver {
       resolvedCount: this.resolvedCount,
       totalBlocksK: this.K,
       rank: this.rank,
-      progressRatio: this.resolvedCount / this.K
+      progressRatio: this.resolvedCount / this.K,
+      blockStates: this.blockStates
     };
   }
 
@@ -348,13 +402,14 @@ class GF2Solver {
     return reducedCount;
   }
 
-  _resolveBlock(blockIdx, payload) {
+  _resolveBlock(blockIdx, payload, provenance = 2) {
     if (this.isResolved[blockIdx]) return;
 
     const blockData = new Uint8Array(this.chunkSize);
     blockData.set(payload);
     this.resolvedBlocks[blockIdx] = blockData;
     this.isResolved[blockIdx] = 1;
+    this.blockStates[blockIdx] = provenance;
     this.resolvedCount++;
     this.peelQueue.push(blockIdx);
   }
@@ -387,7 +442,7 @@ class GF2Solver {
           this.colToPivots[nextSolved].delete(p);
           this.pivotRows[p] = null;
           this.rank--;
-          this._resolveBlock(nextSolved, rowPayload);
+          this._resolveBlock(nextSolved, rowPayload, 2);
         }
       }
 
@@ -449,7 +504,7 @@ class GF2Solver {
       FountainCodec.xorBuffers(currentPayload, pivot.payload);
 
       if (nextDegree === 1) {
-        this._resolveBlock(nextLeadBit, currentPayload);
+        this._resolveBlock(nextLeadBit, currentPayload, 2);
         this._cascadePeeling();
         return;
       }
@@ -475,14 +530,14 @@ class GF2Solver {
         this.colToPivots[solved].delete(i);
         this.pivotRows[i] = null;
         this.rank--;
-        this._resolveBlock(solved, rowPayload);
+        this._resolveBlock(solved, rowPayload, 2);
         this._cascadePeeling();
       }
     }
   }
 
   isComplete() {
-    return this.resolvedCount >= this.K;
+    return this.K >= 1 && this.resolvedCount >= this.K;
   }
 
   reconstructBuffer(originalFileSize) {

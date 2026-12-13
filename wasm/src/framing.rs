@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 
 pub const CONTAINER_MAGIC: &[u8; 4] = b"AGP1";
 pub const FLAG_LZ4_COMPRESSED: u8 = 0x01;
+pub const MAX_UNCOMPRESSED_SIZE: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileMetadata {
@@ -39,6 +40,7 @@ pub struct UnpackedFile {
     pub data: Vec<u8>,
     pub compressed: bool,
     pub verified: bool,
+    pub computed_sha256: String,
 }
 
 /// Computes lowercase hex-encoded SHA-256 digest of `data`.
@@ -111,8 +113,10 @@ pub fn pack_file(data: &[u8], filename: &str, mime_type: &str) -> Result<Package
     })
 }
 
-/// Unpacks a reconstructed container, decompresses if needed, and verifies SHA-256 bit-for-bit.
-pub fn unpack_file(container: &[u8]) -> Result<UnpackedFile, String> {
+/// Unpacks a reconstructed container, decompresses if needed, and computes SHA-256.
+/// Returns `Ok(UnpackedFile)` with `verified = false` if the hash does not match so the UI
+/// can display expected vs actual digests and let the user decide how to proceed.
+pub fn unpack_file_allow_mismatch(container: &[u8]) -> Result<UnpackedFile, String> {
     if container.len() < 13 {
         return Err("Container truncated (header shorter than 13 bytes)".to_string());
     }
@@ -128,12 +132,22 @@ pub fn unpack_file(container: &[u8]) -> Result<UnpackedFile, String> {
     let meta_end = 9usize
         .checked_add(meta_len)
         .ok_or_else(|| "Metadata length overflow".to_string())?;
-    if container.len() < meta_end + 4 {
+    let payload_start = meta_end
+        .checked_add(4)
+        .ok_or_else(|| "Metadata length overflow".to_string())?;
+    if container.len() < payload_start {
         return Err("Container truncated in metadata section".to_string());
     }
 
     let metadata: FileMetadata = serde_json::from_slice(&container[9..meta_end])
         .map_err(|e| format!("Invalid metadata JSON: {e}"))?;
+
+    if metadata.original_size > MAX_UNCOMPRESSED_SIZE as u64 {
+        return Err(format!(
+            "Uncompressed size {} exceeds maximum allowed size of {} bytes",
+            metadata.original_size, MAX_UNCOMPRESSED_SIZE
+        ));
+    }
 
     let payload_len = u32::from_le_bytes([
         container[meta_end],
@@ -142,7 +156,6 @@ pub fn unpack_file(container: &[u8]) -> Result<UnpackedFile, String> {
         container[meta_end + 3],
     ]) as usize;
 
-    let payload_start = meta_end + 4;
     let payload_end = payload_start
         .checked_add(payload_len)
         .ok_or_else(|| "Payload length overflow".to_string())?;
@@ -152,9 +165,56 @@ pub fn unpack_file(container: &[u8]) -> Result<UnpackedFile, String> {
 
     let payload = &container[payload_start..payload_end];
     let data = if compressed {
-        lz4_flex::decompress_size_prepended(payload)
-            .map_err(|e| format!("LZ4 decompression failed: {e}"))?
+        if payload.len() < 4 {
+            return Err("LZ4 payload truncated (shorter than 4-byte size prefix)".to_string());
+        }
+        let declared_size =
+            u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+        if declared_size as u64 != metadata.original_size {
+            return Err(format!(
+                "LZ4 size prefix mismatch: declared {} bytes, metadata expects {} bytes",
+                declared_size, metadata.original_size
+            ));
+        }
+        if declared_size > MAX_UNCOMPRESSED_SIZE {
+            return Err(format!(
+                "LZ4 declared size {} exceeds maximum allowed size of {} bytes",
+                declared_size, MAX_UNCOMPRESSED_SIZE
+            ));
+        }
+        if declared_size == 0 {
+            if payload.len() > 4 {
+                let mut empty = [];
+                let decompressed_len = lz4_flex::decompress_into(&payload[4..], &mut empty)
+                    .map_err(|e| format!("LZ4 decompression failed: {e}"))?;
+                if decompressed_len != 0 {
+                    return Err(format!(
+                        "LZ4 decompressed size mismatch: expected 0 bytes, got {} bytes",
+                        decompressed_len
+                    ));
+                }
+            }
+            Vec::new()
+        } else {
+            let mut output = vec![0u8; declared_size];
+            let decompressed_len = lz4_flex::decompress_into(&payload[4..], &mut output)
+                .map_err(|e| format!("LZ4 decompression failed: {e}"))?;
+            if decompressed_len != declared_size {
+                return Err(format!(
+                    "LZ4 decompressed size mismatch: expected {} bytes, got {} bytes",
+                    declared_size, decompressed_len
+                ));
+            }
+            output
+        }
     } else {
+        if payload.len() as u64 != metadata.original_size {
+            return Err(format!(
+                "Size mismatch: expected {} bytes, got {} bytes",
+                metadata.original_size,
+                payload.len()
+            ));
+        }
         payload.to_vec()
     };
 
@@ -166,19 +226,26 @@ pub fn unpack_file(container: &[u8]) -> Result<UnpackedFile, String> {
         ));
     }
 
-    let computed_sha = sha256_hex(&data);
-    let verified = computed_sha == metadata.sha256;
-    if !verified {
-        return Err(format!(
-            "SHA-256 verification failed: expected {}, got {}",
-            metadata.sha256, computed_sha
-        ));
-    }
+    let computed_sha256 = sha256_hex(&data);
+    let verified = computed_sha256 == metadata.sha256;
 
     Ok(UnpackedFile {
         metadata,
         data,
         compressed,
         verified,
+        computed_sha256,
     })
+}
+
+/// Unpacks a reconstructed container, decompresses if needed, and verifies SHA-256 bit-for-bit.
+pub fn unpack_file(container: &[u8]) -> Result<UnpackedFile, String> {
+    let unpacked = unpack_file_allow_mismatch(container)?;
+    if !unpacked.verified {
+        return Err(format!(
+            "SHA-256 verification failed: expected {}, got {}",
+            unpacked.metadata.sha256, unpacked.computed_sha256
+        ));
+    }
+    Ok(unpacked)
 }
