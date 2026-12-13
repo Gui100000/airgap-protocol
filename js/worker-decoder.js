@@ -147,12 +147,13 @@ self.onmessage = async function(e) {
           self.postMessage({
             type: 'MANIFEST_ACQUIRED',
             payload: {
+              fileId: packet.fileId,
               fileName: manifest.fileName,
               fileSize: manifest.fileSize,
               mimeType: manifest.mimeType,
               sha256: manifest.sha256,
-              totalBlocksK: manifest.totalBlocksK,
               chunkSize: manifest.chunkSize,
+              totalBlocksK: manifest.totalBlocksK,
               isCompressed: manifest.isCompressed
             }
           });
@@ -224,7 +225,7 @@ self.onmessage = async function(e) {
           );
         }
 
-        // Check completion
+        // Check completion (gated on both solver completion and manifest presence)
         if (solverStatus.isComplete && !session.isComplete) {
           session.solvedRawBuffer = session.solver.reconstructBuffer();
 

@@ -27,7 +27,7 @@
               <path d="M9 12l2 2 4-4"></path>
             </svg>
           </div>
-          <span class="brand-title" data-i18n="brandTitle">AIRGAP PROTOCOL</span>
+          <h1 class="brand-title" data-i18n="brandTitle">AIRGAP PROTOCOL</h1>
         </div>
       </div>
       <div class="header-actions">
@@ -62,8 +62,8 @@
 
   <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="false"></div>
 
-  <nav class="tab-bar" role="tablist" aria-label="Transfer Mode">
-    <div class="tab-bar-inner">
+  <nav class="tab-bar" aria-label="Transfer Mode">
+    <div class="tab-bar-inner tab-list" role="tablist">
       <button
         type="button"
         id="tab-tx"
@@ -157,11 +157,11 @@
     </section>
 
     <!-- TRANSMITTER PANEL -->
-    <section id="panel-tx" class="tab-panel active" role="tabpanel" aria-labelledby="tab-tx">
+    <section id="panel-tx" class="tab-panel active" role="tabpanel" aria-labelledby="tab-tx" tabindex="0">
       <div class="hud-grid">
         <div class="hud-card tx-controls-card">
           <div class="tx-controls-top">
-            <h1 class="card-title card-title-cyan" data-i18n="txTitle">Optical Transmitter</h1>
+            <h2 class="card-title card-title-cyan" data-i18n="txTitle">Optical Transmitter</h2>
             <p class="card-subtitle" data-i18n="txSubtitle">
               Send files offline using animated QR codes.
             </p>
@@ -368,7 +368,7 @@
               </button>
             </div>
 
-            <p id="txStatusText" class="status-line" data-i18n="txStatusIdle">
+            <p id="txStatusText" class="status-line" role="status" aria-live="polite" data-i18n="txStatusIdle">
               Select a file to begin your offline transfer.
             </p>
           </div>
@@ -416,7 +416,7 @@
     </section>
 
     <!-- RECEIVER PANEL -->
-    <section id="panel-rx" class="tab-panel" role="tabpanel" aria-labelledby="tab-rx">
+    <section id="panel-rx" class="tab-panel" role="tabpanel" aria-labelledby="tab-rx" tabindex="0" hidden>
       <div class="hud-grid">
         <div class="hud-card">
           <h2 class="card-title card-title-cyan" data-i18n="rxTitle">Optical Receiver</h2>
@@ -548,7 +548,7 @@
         </div>
 
         <div class="hud-card">
-          <h3 class="card-title card-title-cyan" data-i18n="rxTelemetryTitle">Transfer Progress</h3>
+          <h2 class="card-title card-title-cyan" data-i18n="rxTelemetryTitle">Transfer Progress</h2>
           <p class="card-subtitle" data-i18n="rxTelemetrySubtitle">
             Live scan progress and automatic file verification.
           </p>

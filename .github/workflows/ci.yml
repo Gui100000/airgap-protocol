@@ -38,6 +38,9 @@ jobs:
     - name: Run Continuous Fountain & Manifest Interleaving Test Suite
       run: node tests/test-manifest-interleaving.js
 
+    - name: Run Continuous Streaming & Manifest Interleaving Test Suite
+      run: node tests/test-streaming.js
+
     - name: Run Viewport Accessibility Regression Test
       run: node tests/test-viewport.js
 
