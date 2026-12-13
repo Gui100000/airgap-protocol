@@ -276,12 +276,19 @@ export function swapVisibleButtonFocus(
 export class StatusAnnouncer {
   private lastThrottledAt = 0;
   private lastCategory: string | null = null;
+  private readonly element: HTMLElement;
+  private readonly minIntervalMs: number;
+  private readonly now: () => number;
 
   constructor(
-    private readonly element: HTMLElement,
-    private readonly minIntervalMs = 1500,
-    private readonly now: () => number = () => Date.now(),
-  ) {}
+    element: HTMLElement,
+    minIntervalMs = 1500,
+    now: () => number = () => Date.now(),
+  ) {
+    this.element = element;
+    this.minIntervalMs = minIntervalMs;
+    this.now = now;
+  }
 
   announceImmediate(message: string): void {
     this.lastThrottledAt = 0;
