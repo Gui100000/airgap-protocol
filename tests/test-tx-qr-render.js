@@ -357,10 +357,9 @@ function makeQrFrame(width, modules, packetIndex = 0) {
 /**
  * Reference fillRect renderer matching the previous TransmitterController.drawQrMatrix implementation.
  */
-function renderReferenceFillRect(frame) {
+function renderReferenceFillRect(frame, targetPx = 420) {
   const quietZone = 4;
   const totalModules = frame.width + quietZone * 2;
-  const targetPx = 480;
   const scale = Math.max(2, Math.floor(targetPx / totalModules));
   const canvasDim = totalModules * scale;
 
@@ -422,12 +421,12 @@ function runTests() {
   );
   try {
     const cases = [
-      { width: 21, seed: 101, asArray: false }, // v1, scale=16, canvasDim=464
-      { width: 57, seed: 202, asArray: true }, // v10, scale=7, canvasDim=455 (number[])
+      { width: 21, seed: 101, asArray: false }, // v1, scale=14, canvasDim=406
+      { width: 57, seed: 202, asArray: true }, // v10, scale=6, canvasDim=390 (number[])
       { width: 89, seed: 303, asArray: false }, // 650B ECC L, scale=4, canvasDim=388
       { width: 97, seed: 404, asArray: false }, // v20, scale=4, canvasDim=420 (matches idle placeholder!)
       { width: 117, seed: 505, asArray: true }, // v25, scale=3, canvasDim=375
-      { width: 137, seed: 606, asArray: false }, // 900B ECC Q, scale=3, canvasDim=435
+      { width: 137, seed: 606, asArray: false }, // 900B ECC Q, scale=2, canvasDim=290
       { width: 177, seed: 707, asArray: false }, // v40, scale=2, canvasDim=370
     ];
 
@@ -584,7 +583,7 @@ function runTests() {
     const hBefore = createTransmitterHarness();
     const quietZone = 4;
     const totalModules = bc.width + quietZone * 2;
-    const scale = Math.max(2, Math.floor(480 / totalModules));
+    const scale = Math.max(2, Math.floor(420 / totalModules));
     const canvasDim = totalModules * scale;
     hBefore.canvas.width = canvasDim;
     hBefore.canvas.height = canvasDim;
