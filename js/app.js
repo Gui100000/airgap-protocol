@@ -34,6 +34,7 @@ class AirgapApp {
     this.rxBlockMap = null;
     this.rxLastMarkedCount = 0;
     this.rxLastDrawnCount = 0;
+    this.rxDirtyIndices = [];
     this.rxPendingProgress = null;
     this.rxRafId = null;
     this.rxCanvasWidth = 0;
@@ -48,6 +49,75 @@ class AirgapApp {
     this.audioEnabled = false;
     this.audioVolume = 0.30;
     this.audioCtx = null;
+
+    // Toast stack config
+    this.maxVisibleToasts = 3;
+  }
+
+  /**
+   * Displays a non-blocking, accessible toast notification using textContent.
+   * Caps visible stacked toasts so notifications never cover mobile controls.
+   */
+  showToast(message, type = 'info', options = {}) {
+    const validTypes = ['info', 'success', 'warn', 'error'];
+    const level = validTypes.includes(type) ? type : 'info';
+    const duration = typeof options.duration === 'number' ? options.duration : 4500;
+    const maxVisible = typeof options.maxVisible === 'number' ? options.maxVisible : this.maxVisibleToasts;
+
+    let container = document.getElementById('toastContainer');
+    if (!container) {
+      container = document.createElement('div');
+      container.id = 'toastContainer';
+      container.className = 'toast-container';
+      container.setAttribute('aria-live', 'polite');
+      container.setAttribute('aria-atomic', 'false');
+      if (document.body) {
+        document.body.appendChild(container);
+      }
+    }
+
+    while (container.children.length >= maxVisible) {
+      const oldest = container.firstElementChild || container.children[0];
+      if (!oldest) break;
+      oldest.remove();
+    }
+
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${level}`;
+    toast.setAttribute('role', level === 'error' ? 'alert' : 'status');
+
+    const textEl = document.createElement('span');
+    textEl.className = 'toast-message';
+    textEl.textContent = String(message || '');
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'toast-close';
+    closeBtn.setAttribute('aria-label', 'Close notification');
+    closeBtn.textContent = '×';
+
+    let timerId = null;
+    const dismiss = () => {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      if (toast.parentNode) {
+        toast.remove();
+      }
+    };
+
+    closeBtn.addEventListener('click', dismiss);
+
+    toast.appendChild(textEl);
+    toast.appendChild(closeBtn);
+    container.appendChild(toast);
+
+    if (duration > 0) {
+      timerId = setTimeout(dismiss, duration);
+    }
+
+    return toast;
   }
 
   async init() {
@@ -278,7 +348,7 @@ class AirgapApp {
       lockedContainer.addEventListener('click', (e) => {
         if (this.txState === 'STREAMING' || this.txState === 'PAUSED') {
           if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.closest('.toggle-switch')) {
-            alert(i18n.t('settingsLockedToast'));
+            this.showToast(i18n.t('settingsLockedToast'), 'warn');
           }
         }
       });
@@ -371,32 +441,47 @@ class AirgapApp {
 
   async _loadTxFiles(fileList) {
     if (!fileList || fileList.length === 0) return;
-    
-    const mergedList = [...this.txFiles, ...fileList];
-    this.txFiles = mergedList;
 
-    let totalSize = this.txFiles.reduce((acc, f) => acc + f.size, 0);
+    const mergedList = [...this.txFiles, ...fileList];
+    let totalSize = mergedList.reduce((acc, f) => acc + f.size, 0);
 
     const warnBanner = document.getElementById('txSizeWarningBanner');
     const errBanner = document.getElementById('txSizeErrorBanner');
-    warnBanner.style.display = 'none';
-    errBanner.style.display = 'none';
+    const fileInput = document.getElementById('txFileInput');
 
-    // Check > 100 MB Limit
+    // Check > 100 MB Limit BEFORE mutating this.txFiles
     if (totalSize > 100 * 1024 * 1024) {
       const errText = i18n.t('errorOver100Mb', { size: AirgapUtilities.formatBytes(totalSize) });
-      errBanner.textContent = errText;
-      errBanner.style.display = 'block';
+      if (errBanner) {
+        const msgEl = errBanner.querySelector ? errBanner.querySelector('[data-banner-message]') : null;
+        if (msgEl) {
+          msgEl.textContent = errText;
+        } else {
+          errBanner.textContent = errText;
+        }
+        errBanner.style.display = 'flex';
+      }
+      if (fileInput) {
+        fileInput.value = '';
+      }
+      this.showToast(errText, 'error');
       Logger.error('TX', `Ingestion blocked: Total size (${AirgapUtilities.formatBytes(totalSize)}) exceeds 100 MB limit.`);
-      this.txState = 'IDLE';
-      this._updateTxUIState();
       return;
-    } else if (totalSize > 30 * 1024 * 1024) {
+    }
+
+    if (warnBanner) warnBanner.style.display = 'none';
+    if (errBanner) errBanner.style.display = 'none';
+
+    if (totalSize > 30 * 1024 * 1024) {
       const warnText = i18n.t('warnOver30Mb');
-      warnBanner.textContent = warnText;
-      warnBanner.style.display = 'block';
+      if (warnBanner) {
+        warnBanner.textContent = warnText;
+        warnBanner.style.display = 'block';
+      }
       Logger.warn('TX', `Large file warning: ${AirgapUtilities.formatBytes(totalSize)} may take several minutes optically.`);
     }
+
+    this.txFiles = mergedList;
 
     this.txState = 'ENCODING';
     this._updateTxUIState();
@@ -770,6 +855,8 @@ class AirgapApp {
     const camSelect = document.getElementById('rxCameraSelect');
     const fileUpload = document.getElementById('rxSnapshotInput');
     const btnDownload = document.getElementById('btnDownloadReconstructed');
+    const btnResetRx = document.getElementById('btnResetRx');
+    const btnNewTransferRx = document.getElementById('btnNewTransferRx');
 
     this.scanner = new QRScanner(video, canvas, (packetBuffer) => {
       this._onOpticalPacketDetected(packetBuffer);
@@ -777,11 +864,21 @@ class AirgapApp {
 
     this._initConstellationResizeObserver();
 
+    const rxErrorBanner = document.getElementById('rxErrorBanner');
+    const rxBtnErrorSnapshot = document.getElementById('rxBtnErrorSnapshot');
+    if (rxBtnErrorSnapshot && fileUpload) {
+      rxBtnErrorSnapshot.addEventListener('click', () => {
+        this._vibrate(10);
+        fileUpload.click();
+      });
+    }
+
     btnStartCam.addEventListener('click', async () => {
       this._vibrate(15);
       try {
         const deviceId = camSelect.value || null;
         await this.scanner.startCamera(deviceId);
+        if (rxErrorBanner) rxErrorBanner.style.display = 'none';
         this.rxState = 'SCANNING';
         this._requestWakeLock();
         this._updateRxUIState();
@@ -791,7 +888,14 @@ class AirgapApp {
         this._refreshCameraList();
       } catch (err) {
         Logger.error('RX', 'Camera permission error: ' + err.message);
-        alert(i18n.t('errorCameraPermission'));
+        if (rxErrorBanner) {
+          const msgEl = rxErrorBanner.querySelector ? rxErrorBanner.querySelector('[data-banner-message]') : null;
+          if (msgEl) {
+            msgEl.textContent = i18n.t('errorCameraHttpsGuidance');
+          }
+          rxErrorBanner.style.display = 'flex';
+        }
+        this.showToast(i18n.t('errorCameraPermission'), 'error');
       }
     });
 
@@ -806,7 +910,7 @@ class AirgapApp {
       btnTorch.classList.toggle('active', active);
       if (!active && !this.scanner.currentTrack?.getCapabilities?.()?.torch) {
         Logger.warn('RX', 'Torch/Flash not supported on this camera device.');
-        alert(i18n.t('torchNotAvailable'));
+        this.showToast(i18n.t('torchNotAvailable'), 'warn');
       }
     });
 
@@ -823,13 +927,65 @@ class AirgapApp {
     });
 
     fileUpload.addEventListener('change', async (e) => {
-      if (e.target.files && e.target.files.length > 0) {
-        const success = await this.scanner.scanImageFile(e.target.files[0]);
-        if (!success) {
-          Logger.warn('RX', 'No valid QR code detected in uploaded snapshot.');
+      const files = Array.from(e.target.files || []);
+      if (files.length === 0) return;
+
+      let decodedCount = 0;
+      let failedCount = 0;
+
+      for (const file of files) {
+        try {
+          const success = await this.scanner.scanImageFile(file);
+          if (success) {
+            decodedCount++;
+          } else {
+            failedCount++;
+          }
+        } catch (err) {
+          failedCount++;
+          Logger.warn('RX', `Failed to read snapshot ${file.name}: ${err.message}`);
         }
       }
+
+      e.target.value = '';
+
+      const statusText = document.getElementById('rxStatusText');
+      if (decodedCount === 0) {
+        const msg = i18n.t('rxSnapshotBatchZero', { total: files.length });
+        if (statusText) {
+          statusText.textContent = msg;
+          statusText.classList.add('status-warn');
+        }
+        Logger.warn('RX', `No valid QR code detected in ${files.length} uploaded snapshot(s).`);
+      } else {
+        const msg = i18n.t('rxSnapshotBatchSummary', {
+          total: files.length,
+          decoded: decodedCount,
+          failed: failedCount
+        });
+        if (statusText) {
+          statusText.textContent = msg;
+          statusText.classList.remove('status-warn');
+        }
+        Logger.info('RX', msg);
+      }
     });
+
+    const triggerResetRx = () => {
+      this._vibrate(15);
+      if (this.rxWorker) {
+        this.rxWorker.postMessage({ type: 'RESET_DECODER' });
+      } else {
+        this._resetReceiverState();
+      }
+    };
+
+    if (btnResetRx) {
+      btnResetRx.addEventListener('click', triggerResetRx);
+    }
+    if (btnNewTransferRx) {
+      btnNewTransferRx.addEventListener('click', triggerResetRx);
+    }
 
     btnDownload.addEventListener('click', () => {
       this._vibrate([20, 40, 20]);
@@ -864,20 +1020,75 @@ class AirgapApp {
     }
   }
 
-  _stopReceiverCamera() {
+  _stopReceiverCamera(nextState = 'STANDBY') {
     if (this.scanner) {
       this.scanner.stopCamera();
     }
-    this.rxState = 'STANDBY';
+    this.rxState = nextState;
     this._releaseWakeLock();
     this._updateRxUIState();
-    document.getElementById('btnStartCam').style.display = 'inline-block';
-    document.getElementById('btnStopCam').style.display = 'none';
+    const btnStart = document.getElementById('btnStartCam');
+    const btnStop = document.getElementById('btnStopCam');
+    if (btnStart) btnStart.style.display = 'inline-block';
+    if (btnStop) btnStop.style.display = 'none';
     Logger.info('RX', 'Optical scanner stopped.');
+  }
+
+  _resetReceiverState() {
+    this._cancelPendingRxTelemetry();
+    if (this.scanner && this.scanner.isScanning) {
+      this._stopReceiverCamera('STANDBY');
+    } else {
+      this.rxState = 'STANDBY';
+      this._releaseWakeLock();
+      this._updateRxUIState();
+    }
+
+    this.rxMeta = null;
+    this.rxStartTime = 0;
+    this.rxPacketsHistory = [];
+    this.rxCompletedBlob = null;
+    this.rxCompletedName = '';
+    this.rxDroppedCount = 0;
+    this.rxBlockMap = null;
+    this.rxLastMarkedCount = 0;
+    this.rxLastDrawnCount = 0;
+    if (this.rxDirtyIndices) this.rxDirtyIndices.length = 0;
+    else this.rxDirtyIndices = [];
+    this.rxCanvasDirty = true;
+
+    const banner = document.getElementById('rxCompletionBanner');
+    if (banner) banner.classList.remove('active');
+
+    const statusText = document.getElementById('rxStatusText');
+    if (statusText) statusText.classList.remove('status-warn');
+
+    const solvedEl = document.getElementById('rxTelemetrySolved');
+    const missingEl = document.getElementById('rxTelemetryMissing');
+    const speedEl = document.getElementById('rxTelemetrySpeed');
+    const etaEl = document.getElementById('rxTelemetryEta');
+    const elapsedEl = document.getElementById('rxTelemetryElapsed');
+    const droppedEl = document.getElementById('rxTelemetryDropped');
+
+    if (solvedEl) solvedEl.textContent = '0 / 0 (0%)';
+    if (missingEl) missingEl.textContent = '0';
+    if (speedEl) speedEl.textContent = '0.0 KB/s';
+    if (etaEl) etaEl.textContent = '0:00';
+    if (elapsedEl) elapsedEl.textContent = '0:00';
+    if (droppedEl) droppedEl.textContent = '0';
+
+    const canvas = document.getElementById('rxConstellationCanvas');
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+
+    Logger.info('RX', 'Receiver session reset to standby.');
   }
 
   _onOpticalPacketDetected(rawUint8Array) {
     if (!this.rxWorker) return;
+    if (this.rxState === 'COMPLETED') return;
 
     if (this.rxState === 'STANDBY' || this.rxState === 'SCANNING') {
       this.rxState = 'RECEIVING';
@@ -980,6 +1191,10 @@ class AirgapApp {
     const { type, payload } = msg;
 
     switch (type) {
+      case 'DECODER_RESET_DONE':
+        this._resetReceiverState();
+        break;
+
       case 'MANIFEST_ACQUIRED':
         if (!payload || !this._isValidTotalBlocksK(payload.totalBlocksK)) {
           Logger.warn('RX', `Rejected manifest with invalid totalBlocksK: ${payload ? payload.totalBlocksK : payload}`);
@@ -990,6 +1205,8 @@ class AirgapApp {
         this.rxBlockMap = new Uint8Array(payload.totalBlocksK);
         this.rxLastMarkedCount = 0;
         this.rxLastDrawnCount = 0;
+        if (this.rxDirtyIndices) this.rxDirtyIndices.length = 0;
+        else this.rxDirtyIndices = [];
         this.rxCanvasDirty = true;
         Logger.success('RX', `Manifest received: ${payload.fileName} (${AirgapUtilities.formatBytes(payload.fileSize)}, K=${payload.totalBlocksK})`);
         this._renderConstellation(true);
@@ -1027,30 +1244,50 @@ class AirgapApp {
       return;
     }
 
-    const { totalBlocksK, rank } = progress;
+    const { totalBlocksK, blockStates } = progress;
     const resolvedCount = Math.max(
       0,
       Math.min(totalBlocksK, Number.isFinite(progress.resolvedCount) ? Math.floor(progress.resolvedCount) : 0)
     );
 
+    if (!this.rxDirtyIndices) this.rxDirtyIndices = [];
     if (!this.rxBlockMap || this.rxBlockMap.length !== totalBlocksK) {
       this.rxBlockMap = new Uint8Array(totalBlocksK);
       this.rxLastMarkedCount = 0;
       this.rxLastDrawnCount = 0;
+      this.rxDirtyIndices.length = 0;
       this.rxCanvasDirty = true;
     } else if (resolvedCount < this.rxLastMarkedCount) {
       this.rxBlockMap.fill(0);
       this.rxLastMarkedCount = 0;
       this.rxLastDrawnCount = 0;
+      this.rxDirtyIndices.length = 0;
       this.rxCanvasDirty = true;
     }
 
     const clampedResolved = Math.min(resolvedCount, totalBlocksK);
-    for (let i = this.rxLastMarkedCount; i < clampedResolved; i++) {
-      this.rxBlockMap[i] = 1;
-    }
-    if (clampedResolved > this.rxLastMarkedCount) {
-      this.rxLastMarkedCount = clampedResolved;
+    if (blockStates && blockStates.length === totalBlocksK) {
+      if (this.rxCanvasDirty) {
+        this.rxBlockMap.set(blockStates);
+      } else {
+        for (let i = 0; i < totalBlocksK; i++) {
+          const nextState = blockStates[i];
+          if (this.rxBlockMap[i] !== nextState) {
+            this.rxBlockMap[i] = nextState;
+            this.rxDirtyIndices.push(i);
+          }
+        }
+      }
+      if (clampedResolved > this.rxLastMarkedCount) {
+        this.rxLastMarkedCount = clampedResolved;
+      }
+    } else {
+      for (let i = this.rxLastMarkedCount; i < clampedResolved; i++) {
+        this.rxBlockMap[i] = 1;
+      }
+      if (clampedResolved > this.rxLastMarkedCount) {
+        this.rxLastMarkedCount = clampedResolved;
+      }
     }
 
     const missing = totalBlocksK - resolvedCount;
@@ -1160,6 +1397,24 @@ class AirgapApp {
       }
       this.rxCanvasDirty = false;
       this.rxLastDrawnCount = Math.min(this.rxLastMarkedCount, K);
+      if (this.rxDirtyIndices) this.rxDirtyIndices.length = 0;
+    } else if (this.rxDirtyIndices && this.rxDirtyIndices.length > 0) {
+      if (K === cellCount) {
+        for (let d = 0; d < this.rxDirtyIndices.length; d++) {
+          drawCell(this.rxDirtyIndices[d]);
+        }
+      } else {
+        const drawnBuckets = new Set();
+        for (let d = 0; d < this.rxDirtyIndices.length; d++) {
+          const bucket = Math.floor((this.rxDirtyIndices[d] * cellCount) / K);
+          if (!drawnBuckets.has(bucket)) {
+            drawnBuckets.add(bucket);
+            drawCell(bucket);
+          }
+        }
+      }
+      this.rxDirtyIndices.length = 0;
+      this.rxLastDrawnCount = Math.min(this.rxLastMarkedCount, K);
     } else {
       const targetCount = Math.min(this.rxLastMarkedCount, K);
       if (targetCount > this.rxLastDrawnCount) {
@@ -1178,9 +1433,7 @@ class AirgapApp {
   }
 
   _onDecodingComplete(result) {
-    this.rxState = 'COMPLETED';
-    this._releaseWakeLock();
-    this._updateRxUIState();
+    this._stopReceiverCamera('COMPLETED');
     this._playChimeSuccess();
 
     this.rxCompletedBlob = new Blob([result.reconstructedBuffer], { type: result.mimeType });
@@ -1289,7 +1542,7 @@ class AirgapApp {
     btnSplit.addEventListener('click', async () => {
       this._vibrate(15);
       if (!splitInput.files || splitInput.files.length === 0) {
-        alert(i18n.t('browseSingle'));
+        this.showToast(i18n.t('browseSingle'), 'warn');
         return;
       }
       const file = splitInput.files[0];
@@ -1301,7 +1554,7 @@ class AirgapApp {
           const countVal = parseInt(splitCount.value, 10);
           if (isNaN(countVal) || countVal < 1 || countVal > 100) {
             Logger.error('TOOLS', 'Smart Split failed: count must be between 1 and 100.');
-            alert(i18n.t('errorSplitCountRange'));
+            this.showToast(i18n.t('errorSplitCountRange'), 'error');
             return;
           }
           Logger.info('TOOLS', `Splitting ${file.name} into ${countVal} equal parts...`);
@@ -1310,7 +1563,7 @@ class AirgapApp {
           const val = parseFloat(splitSize.value);
           if (isNaN(val) || val < 1 || val > 1024) {
             Logger.error('TOOLS', 'Split failed: part size must be between 1 and 1024.');
-            alert(i18n.t('errorSplitRange'));
+            this.showToast(i18n.t('errorSplitRange'), 'error');
             return;
           }
           const unit = splitUnit.value;
@@ -1366,10 +1619,10 @@ class AirgapApp {
       } catch (err) {
         if (err.message === 'MAX_PARTS_EXCEEDED') {
           Logger.error('TOOLS', `Split failed: generated ${err.partCount} parts (exceeds max 100 limit).`);
-          alert(i18n.t('errorSplitMaxParts', { count: err.partCount }));
+          this.showToast(i18n.t('errorSplitMaxParts', { count: err.partCount }), 'error');
         } else {
           Logger.error('TOOLS', 'Split error: ' + err.message);
-          alert(i18n.t('errorSplitRange'));
+          this.showToast(i18n.t('errorSplitRange'), 'error');
         }
       }
     });
@@ -1394,7 +1647,7 @@ class AirgapApp {
     btnMerge.addEventListener('click', async () => {
       this._vibrate(15);
       if (!mergeInput.files || mergeInput.files.length === 0) {
-        alert(i18n.t('browseMultiple'));
+        this.showToast(i18n.t('browseMultiple'), 'warn');
         return;
       }
       try {
@@ -1423,10 +1676,10 @@ class AirgapApp {
       } catch (err) {
         if (err.message === 'MAX_100_PARTS') {
           Logger.error('TOOLS', 'Merge failed: exceeds 100 parts limit.');
-          alert(i18n.t('errorMergerMax100'));
+          this.showToast(i18n.t('errorMergerMax100'), 'error');
         } else {
           Logger.error('TOOLS', 'Merge error: ' + err.message);
-          alert(err.message);
+          this.showToast(err.message, 'error');
         }
       }
     });
@@ -1453,14 +1706,14 @@ class AirgapApp {
     btnOpt.addEventListener('click', async () => {
       this._vibrate(15);
       if (!imgInput.files || imgInput.files.length === 0) {
-        alert(i18n.t('browseSingle'));
+        this.showToast(i18n.t('browseSingle'), 'warn');
         return;
       }
       const file = imgInput.files[0];
       const rawQ = parseInt(qualityInput.value, 10);
       if (isNaN(rawQ) || rawQ < 10 || rawQ > 100) {
         Logger.error('TOOLS', 'Image optimization failed: Quality must be an integer between 10 and 100.');
-        alert(i18n.t('errorQualityRange'));
+        this.showToast(i18n.t('errorQualityRange'), 'error');
         return;
       }
       const fmt = formatSelect.value;
@@ -1512,7 +1765,7 @@ class AirgapApp {
         Logger.success('TOOLS', `Image processed: ${percentText}`);
       } catch (err) {
         Logger.error('TOOLS', 'Image optimization error: ' + err.message);
-        alert(i18n.t('errorQualityRange'));
+        this.showToast(i18n.t('errorQualityRange'), 'error');
       }
     });
   }
@@ -1556,7 +1809,7 @@ class AirgapApp {
     btnExportLogs.addEventListener('click', () => {
       this._vibrate(15);
       const details = Logger.downloadLogFile();
-      alert(i18n.t('exportLogSuccess', { lines: details.linesCount, sizeKB: details.sizeKB, format: details.format }));
+      this.showToast(i18n.t('exportLogSuccess', { lines: details.linesCount, sizeKB: details.sizeKB, format: details.format }), 'success');
     });
 
     logFilter.addEventListener('change', () => {
