@@ -1223,7 +1223,7 @@ class AirgapApp {
 
     btnDownload.addEventListener('click', () => {
       this._vibrate([20, 40, 20]);
-      if (this.rxCompletedBlob) {
+      if (this.rxState === 'COMPLETED' && this.rxCompletedBlob) {
         const url = URL.createObjectURL(this.rxCompletedBlob);
         const a = document.createElement('a');
         a.href = url;
@@ -1808,7 +1808,12 @@ class AirgapApp {
   }
 
   _onDecodingComplete(result) {
-    const isVerified = result.hashMatched === true;
+    const isVerified = Boolean(
+      result &&
+      result.hashMatched === true &&
+      typeof result.expectedSha256 === 'string' &&
+      /^[0-9a-f]{64}$/i.test(result.expectedSha256)
+    );
     this._stopReceiverCamera(isVerified ? 'COMPLETED' : 'VERIFICATION_FAILED');
 
     const banner = document.getElementById('rxCompletionBanner');
@@ -1829,6 +1834,7 @@ class AirgapApp {
       if (shaText) shaText.textContent = `SHA-256: ${result.sha256} ✓ (Bit-Exact)`;
       if (btnDownload) {
         btnDownload.disabled = false;
+        if (btnDownload.style) btnDownload.style.display = '';
         if (btnDownload.classList) btnDownload.classList.remove('btn-danger');
       }
       if (banner) {
@@ -1846,15 +1852,21 @@ class AirgapApp {
 
       if (title) title.textContent = statusMsg;
       if (shaText) {
-        const expected = result.expectedSha256 ? ` | Expected: ${result.expectedSha256}` : '';
-        shaText.textContent = `⚠️ ${i18n.t('rxVerificationFailed')} SHA-256: ${result.sha256}${expected}`;
+        const computedSha = result && result.sha256 ? result.sha256 : 'N/A';
+        const expected = result && result.expectedSha256 ? ` | Expected: ${result.expectedSha256}` : '';
+        shaText.textContent = `⚠️ ${i18n.t('rxVerificationFailed')} SHA-256: ${computedSha}${expected}`;
       }
-      if (btnDownload) btnDownload.disabled = true;
+      if (btnDownload) {
+        btnDownload.disabled = true;
+        if (btnDownload.style) btnDownload.style.display = 'none';
+      }
       if (banner) {
         banner.classList.add('active', 'verification-failed');
       }
 
-      Logger.error('RX', `SHA-256 verification failed! Computed: ${result.sha256}, Expected: ${result.expectedSha256 || 'none'}`);
+      const computedSha = result && result.sha256 ? result.sha256 : 'N/A';
+      const expectedSha = (result && result.expectedSha256) || 'none';
+      Logger.error('RX', `SHA-256 verification failed! Computed: ${computedSha}, Expected: ${expectedSha}`);
     }
 
     if (typeof AirgapA11y !== 'undefined') {

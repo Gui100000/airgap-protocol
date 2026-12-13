@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "test:rust": "cargo test --manifest-path wasm/Cargo.toml --locked",
     "test:unit": "node --test tests/test-transmitter-state.ts tests/test-wake-lock.ts",
-    "test:legacy": "node tests/test-fountain.js && node tests/test-qr.js && node tests/test-manifest-interleaving.js && node tests/test-streaming.js && node tests/test-rx-telemetry.js && node tests/test-viewport.js && node tests/test-ui-validation.js && node tests/test-settings-theme.js && node tests/test-decompress-limits.js && node tests/test-reduced-motion.js && node tests/test-zip-bundle.js",
+    "test:legacy": "node tests/test-fountain.js && node tests/test-qr.js && node tests/test-manifest-interleaving.js && node tests/test-streaming.js && node tests/test-rx-telemetry.js && node tests/test-rx-verification.js && node tests/test-viewport.js && node tests/test-ui-validation.js && node tests/test-settings-theme.js && node tests/test-decompress-limits.js && node tests/test-reduced-motion.js && node tests/test-zip-bundle.js",
     "test:security": "node tests/test-security-headers.js",
     "test:tx": "node tests/test-transmitter-inputs.js",
     "test:tx-worker": "node tests/test-tx-worker.js",
