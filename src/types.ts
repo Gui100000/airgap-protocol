@@ -99,3 +99,91 @@ export type DecodeWorkerResponse =
   | DecodeWorkerReadyMsg
   | DecodeWorkerResultMsg
   | DecodeWorkerErrorMsg;
+
+export interface TransferableQrFrame {
+  packetIndex: number;
+  sessionId: number;
+  sourceBlock: number;
+  esi: number;
+  isRepair: boolean;
+  wireBytes: number;
+  width: number;
+  modulesBuffer: ArrayBuffer;
+  qrText: string;
+}
+
+export interface EncodeWorkerInitMsg {
+  type: 'init';
+  generation: number;
+  fileBytes: ArrayBuffer;
+  filename: string;
+  mimeType: string;
+  chunkSize: number;
+  eccLevel: EccLevel;
+}
+
+export interface EncodeWorkerBatchMsg {
+  type: 'encode-batch';
+  generation: number;
+  startIndex: number;
+  count: number;
+}
+
+export interface EncodeWorkerFrameMsg {
+  type: 'encode-frame';
+  generation: number;
+  index: number;
+  requestId: number;
+}
+
+export interface EncodeWorkerDisposeMsg {
+  type: 'dispose';
+  generation: number;
+}
+
+export type EncodeWorkerRequest =
+  | EncodeWorkerInitMsg
+  | EncodeWorkerBatchMsg
+  | EncodeWorkerFrameMsg
+  | EncodeWorkerDisposeMsg;
+
+export interface EncodeWorkerReadyMsg {
+  type: 'ready';
+  generation: number;
+  metadata: TxMetadata;
+  initialFrame: TransferableQrFrame;
+}
+
+export interface EncodeWorkerBatchResultMsg {
+  type: 'batch-result';
+  generation: number;
+  startIndex: number;
+  frames: TransferableQrFrame[];
+}
+
+export interface EncodeWorkerFrameResultMsg {
+  type: 'frame-result';
+  generation: number;
+  requestId: number;
+  frame: TransferableQrFrame;
+}
+
+export interface EncodeWorkerDisposedMsg {
+  type: 'disposed';
+  generation: number;
+}
+
+export interface EncodeWorkerErrorMsg {
+  type: 'error';
+  generation: number;
+  requestId?: number;
+  message: string;
+}
+
+export type EncodeWorkerResponse =
+  | EncodeWorkerReadyMsg
+  | EncodeWorkerBatchResultMsg
+  | EncodeWorkerFrameResultMsg
+  | EncodeWorkerDisposedMsg
+  | EncodeWorkerErrorMsg;
+
