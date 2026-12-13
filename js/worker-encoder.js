@@ -103,15 +103,15 @@ self.onmessage = async function(e) {
 
       // Check if we should interleave Manifest packet
       if (includeManifest) {
-        const manifestCopy = session.manifestPacket.slice().buffer;
+        const manifestCopy = session.manifestPacket.slice(0);
         self.postMessage({
           type: 'PACKET_GENERATED',
           payload: {
             packetIndex: 0xFFFFFFFF,
             flags: FLAGS.MANIFEST,
-            packetData: manifestCopy
+            packetData: manifestCopy.buffer
           }
-        }, [manifestCopy]);
+        }, [manifestCopy.buffer]);
         return;
       }
 

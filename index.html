@@ -6,7 +6,7 @@
   <title>AirGap Protocol — Offline QR File Transfer PWA</title>
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self';"
+    content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self'; base-uri 'self'; object-src 'none';"
   />
   <meta
     name="description"
@@ -26,6 +26,15 @@
       </div>
     </div>
     <div class="header-actions">
+      <button
+        type="button"
+        id="motionToggleBtn"
+        class="motion-toggle"
+        aria-pressed="false"
+        title="Pause decorative animations"
+      >
+        MOTION: ON
+      </button>
       <div class="badge-container">
         <button
           type="button"
@@ -148,9 +157,15 @@
           </div>
 
           <div id="txDropzone" class="dropzone">
-            <input type="file" id="txFileInput" multiple aria-label="Select file(s) to transmit" />
-            <div class="dropzone-title">Drop file(s) here, click to browse, or paste (Ctrl+V)</div>
-            <div class="dropzone-hint">Single or multiple files (auto-packed as .zip) · up to 30 MB recommended, max 100 MB · 100% client-side in Rust/WebAssembly</div>
+            <input
+              type="file"
+              id="txFileInput"
+              multiple
+              aria-labelledby="txDropzoneTitle"
+              aria-describedby="txDropzoneHint"
+            />
+            <div id="txDropzoneTitle" class="dropzone-title">Drop file(s) here, click to browse, or paste (Ctrl+V)</div>
+            <div id="txDropzoneHint" class="dropzone-hint">Single or multiple files (auto-packed as .zip) · up to 30 MB recommended, max 100 MB · 100% client-side in Rust/WebAssembly</div>
           </div>
 
           <div id="txMetaCard" class="meta-card">
@@ -185,10 +200,10 @@
           </div>
 
           <div class="control-group">
-            <label class="control-label" for="txFpsSlider">
-              <span>Frame Rate (FPS)</span>
+            <div class="control-label">
+              <label for="txFpsSlider">Frame Rate (FPS)</label>
               <strong id="txFpsValue">10 FPS</strong>
-            </label>
+            </div>
             <input
               type="range"
               id="txFpsSlider"
@@ -344,7 +359,7 @@
 
           <div id="rxCameraSelectGroup" class="control-group" style="display: none">
             <label class="control-label" for="rxCameraSelect">Camera Source</label>
-            <select id="rxCameraSelect" class="select-input" style="display: none" aria-label="Select camera">
+            <select id="rxCameraSelect" class="select-input" style="display: none">
             </select>
           </div>
 
@@ -375,13 +390,16 @@
           </button>
 
           <div class="btn-row two-col">
-            <button type="button" id="rxBtnTorch" class="btn-secondary" disabled aria-pressed="false" data-i18n="rxTorch">TORCH / FLASH</button>
-            <button type="button" id="rxBtnReset" class="btn-secondary" data-i18n="rxResetBtn">RESET / NEW TRANSFER</button>
+            <button type="button" id="rxBtnTorch" class="btn-secondary" disabled aria-disabled="true" aria-pressed="false" data-i18n="rxTorch">TORCH / FLASH</button>
+            <button type="button" id="rxBtnInvert" class="btn-secondary" disabled aria-disabled="true" aria-pressed="false">INVERT COLORS (DARK MODE)</button>
           </div>
 
-          <button type="button" id="rxBtnSnapshot" class="btn-secondary snapshot-btn" data-i18n="rxUploadSnapshot">
-            Upload QR Snapshot / Image
-          </button>
+          <div class="btn-row two-col">
+            <button type="button" id="rxBtnSnapshot" class="btn-secondary snapshot-btn" data-i18n="rxUploadSnapshot">
+              Upload QR Snapshot / Image
+            </button>
+            <button type="button" id="rxBtnReset" class="btn-secondary" data-i18n="rxResetBtn">RESET / NEW TRANSFER</button>
+          </div>
           <input
             type="file"
             id="rxSnapshotInput"
@@ -394,6 +412,8 @@
           <p id="rxSnapshotSummary" class="snapshot-summary" data-i18n="rxSnapshotHint">
             Select one or more QR photos to decode without a camera
           </p>
+
+          <div id="rxSnapshotFeedback" class="snapshot-feedback" role="status" aria-live="polite"></div>
 
           <p id="rxStatusText" class="status-line" data-i18n="rxStatusWaiting">
             Camera ready. Start the camera scanner or decode QR snapshot images.
@@ -468,7 +488,7 @@
           </div>
 
           <div id="rxCompletionCard" class="completion-card">
-            <div class="completion-header" data-i18n="rxCompletionHeader">100% RECONSTRUCTION COMPLETE! SHA-256 VERIFIED</div>
+            <div id="rxCompletionHeader" class="completion-header" data-i18n="rxCompletionHeader">100% RECONSTRUCTION COMPLETE! SHA-256 VERIFIED</div>
             <div id="rxCompletionMeta" class="meta-card" style="display: block; margin-bottom: 12px;">
               <div class="meta-row">
                 <span class="meta-label">Filename</span>
@@ -483,8 +503,12 @@
                 <span id="rxCompletionSize" class="meta-val">—</span>
               </div>
               <div class="meta-row">
-                <span class="meta-label">SHA-256</span>
+                <span class="meta-label">Expected SHA-256</span>
                 <span id="rxCompletionSha" class="meta-val">—</span>
+              </div>
+              <div id="rxCompletionComputedRow" class="meta-row" style="display: none;">
+                <span class="meta-label">Computed SHA-256</span>
+                <span id="rxCompletionComputedSha" class="meta-val">—</span>
               </div>
             </div>
             <div id="rxExtractedSection" class="rx-extracted-section" style="display: none;">

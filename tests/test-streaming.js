@@ -159,14 +159,15 @@ async function runTests() {
   await runTest('Default continuous streaming state & EN/IT i18n labels', async () => {
     const app = new AirgapApp();
     assert(app.txStopAt100 === false, 'txStopAt100 must default to false for continuous fountain streaming');
-    assert(typeof I18N_DICTIONARY.en.stopAt100Label === 'string' && I18N_DICTIONARY.en.stopAt100Label.toLowerCase().includes('single-pass'), 'EN stopAt100Label should describe single-pass mode');
-    assert(typeof I18N_DICTIONARY.it.stopAt100Label === 'string' && I18N_DICTIONARY.it.stopAt100Label.toLowerCase().includes('singolo passaggio'), 'IT stopAt100Label should describe single-pass mode');
-    assert(typeof I18N_DICTIONARY.en.rxStatusAwaitingManifest === 'string' && I18N_DICTIONARY.en.rxStatusAwaitingManifest.length > 0, 'EN rxStatusAwaitingManifest must be defined');
-    assert(typeof I18N_DICTIONARY.it.rxStatusAwaitingManifest === 'string' && I18N_DICTIONARY.it.rxStatusAwaitingManifest.length > 0, 'IT rxStatusAwaitingManifest must be defined');
+    assert(typeof I18N_DICTIONARY.en.stopAt100Label === 'string' && I18N_DICTIONARY.en.stopAt100Label.toLowerCase().includes('fountain repair'), 'EN stopAt100Label should describe single-pass mode disabling fountain repair');
+    assert(typeof I18N_DICTIONARY.it.stopAt100Label === 'string' && I18N_DICTIONARY.it.stopAt100Label.toLowerCase().includes('fontana'), 'IT stopAt100Label should describe single-pass mode disabling fountain repair');
+    assert(typeof I18N_DICTIONARY.en.rxStatusWaitingManifest === 'string' && I18N_DICTIONARY.en.rxStatusWaitingManifest.length > 0, 'EN rxStatusWaitingManifest must be defined');
+    assert(typeof I18N_DICTIONARY.it.rxStatusWaitingManifest === 'string' && I18N_DICTIONARY.it.rxStatusWaitingManifest.length > 0, 'IT rxStatusWaitingManifest must be defined');
   });
 
-  // TEST 2: K=1 compressed file default stream emits manifest, block 0, repair frames, and interleaved manifest
+  // TEST 2: K=1 compressed file default stream emits manifest, block 0, closing manifest, repair frames, and interleaved manifest
   await runTest('K=1 compressed file default stream (no auto-pause + repair + manifest interleave)', async () => {
+    const app = new AirgapApp();
     const encoder = createWorkerHarness('js/worker-encoder.js');
     const decoder = createWorkerHarness('js/worker-decoder.js');
 
@@ -191,10 +192,10 @@ async function runTests() {
     assert(meta.totalBlocksK === 1, `Expected K=1, got ${meta.totalBlocksK}`);
     assert(meta.isCompressed === true, 'Expected K=1 payload to be compressed');
 
-    // Simulate 12 visual frames in default continuous mode (txStopAt100 === false)
+    // Simulate 15 visual frames in default continuous mode (txStopAt100 === false)
     const emittedFrames = [];
-    for (let frameIdx = 0; frameIdx < 12; frameIdx++) {
-      const sched = AirgapApp.getTxFrameSchedule(frameIdx, meta.totalBlocksK);
+    for (let frameIdx = 0; frameIdx < 15; frameIdx++) {
+      const sched = app._getTxScheduleEntry(frameIdx, meta.totalBlocksK);
       const out = await encoder.send({
         type: 'GET_PACKET',
         payload: { packetIndex: sched.packetIndex, includeManifest: sched.includeManifest }
@@ -203,20 +204,21 @@ async function runTests() {
       emittedFrames.push({ frameIdx, sched, out: out[0] });
     }
 
-    // Frame 0: manifest; Frame 1: systematic block 0; Frames 2..8: fountain repair 1..7; Frame 9: interleaved manifest; Frame 10: repair 8
+    // Frame 0: manifest; Frame 1: systematic block 0; Frame 2: closing manifest; Frames 3..12: repair 1..10; Frame 13: interleaved manifest; Frame 14: repair 11
     assert(emittedFrames[0].sched.includeManifest === true, 'Frame 0 must be manifest');
-    assert(emittedFrames[1].sched.includeManifest === false && emittedFrames[1].sched.dataBlockIndex === 0, 'Frame 1 must be systematic block 0');
+    assert(emittedFrames[1].sched.includeManifest === false && emittedFrames[1].sched.packetIndex === 0, 'Frame 1 must be systematic block 0');
     assert((emittedFrames[1].out.msg.payload.flags & FLAGS.SYSTEMATIC) !== 0, 'Frame 1 must have SYSTEMATIC flag');
-    assert(emittedFrames[2].sched.dataBlockIndex === 1 && (emittedFrames[2].out.msg.payload.flags & FLAGS.FOUNTAIN) !== 0, 'Frame 2 must be FOUNTAIN repair packet');
-    assert(emittedFrames[9].sched.includeManifest === true, 'Frame 9 must be interleaved manifest');
-    assert(emittedFrames[10].sched.dataBlockIndex === 8, 'Frame 10 must continue contiguously at data block 8');
+    assert(emittedFrames[2].sched.includeManifest === true && emittedFrames[2].sched.isClosingManifest === true, 'Frame 2 must be closing manifest');
+    assert(emittedFrames[3].sched.packetIndex === 1 && (emittedFrames[3].out.msg.payload.flags & FLAGS.FOUNTAIN) !== 0, 'Frame 3 must be FOUNTAIN repair packet');
+    assert(emittedFrames[13].sched.includeManifest === true, 'Frame 13 must be interleaved manifest');
+    assert(emittedFrames[14].sched.packetIndex === 11, 'Frame 14 must continue contiguously at data block 11');
 
     // Verify transferable manifest buffer is a dedicated copy matching payload.packetData
     const m0 = emittedFrames[0].out;
-    const m9 = emittedFrames[9].out;
+    const m13 = emittedFrames[13].out;
     assert(m0.transferList.length === 1 && m0.transferList[0] === m0.msg.payload.packetData, 'Frame 0 manifest transferList must match packetData ArrayBuffer');
-    assert(m9.transferList.length === 1 && m9.transferList[0] === m9.msg.payload.packetData, 'Frame 9 manifest transferList must match packetData ArrayBuffer');
-    assert(m0.msg.payload.packetData !== m9.msg.payload.packetData, 'Repeated manifests must use distinct copied ArrayBuffers');
+    assert(m13.transferList.length === 1 && m13.transferList[0] === m13.msg.payload.packetData, 'Frame 13 manifest transferList must match packetData ArrayBuffer');
+    assert(m0.msg.payload.packetData !== m13.msg.payload.packetData, 'Repeated manifests must use distinct copied ArrayBuffers');
 
     // Feed frame 0 (manifest) and frame 1 (block 0) to decoder
     await decoder.send({ type: 'PROCESS_PACKET', payload: { rawBuffer: m0.msg.payload.packetData.slice(0) } });
@@ -229,7 +231,7 @@ async function runTests() {
     assert(Buffer.compare(Buffer.from(origBytes), Buffer.from(new Uint8Array(complete.msg.payload.reconstructedBuffer))) === 0, 'K=1 reconstructed bytes must be bit-exact');
   });
 
-  // TEST 3: K=5 default stream emits all 5 systematic blocks (0..4), interleaves manifest, continues repair, preserves TX UI telemetry
+  // TEST 3: K=5 default stream emits all 5 systematic blocks (0..4), closing manifest, continues repair, preserves TX UI telemetry
   await runTest('K=5 default stream + TX telemetry preservation on interleaved manifest', async () => {
     const encoder = createWorkerHarness('js/worker-encoder.js');
     // Uncompressible pseudo-random bytes of length 5 * 380 - 37 = 1863 bytes -> K=5
@@ -262,12 +264,11 @@ async function runTests() {
       const dataIndices = [];
       const manifestFrames = [];
 
-      // Synchronously verify schedule and render telemetry across 15 frames
-      for (let frameIdx = 0; frameIdx < 15; frameIdx++) {
-        const sched = AirgapApp.getTxFrameSchedule(frameIdx, meta.totalBlocksK);
+      // Synchronously verify schedule and render telemetry across 19 frames
+      for (let frameIdx = 0; frameIdx < 19; frameIdx++) {
+        const sched = app._getTxScheduleEntry(frameIdx, meta.totalBlocksK);
         if (sched.includeManifest) {
           manifestFrames.push(frameIdx);
-          app.txLastDataBlockCount = sched.dataBlocksEmittedBefore;
           app._renderTxPacket({
             packetIndex: 0xFFFFFFFF,
             flags: FLAGS.MANIFEST,
@@ -277,49 +278,51 @@ async function runTests() {
             assert(getEl('txTelemetryPacket').textContent === 'MANIFEST', 'Frame 0 should display MANIFEST');
             assert(getEl('txTelemetryProgress').textContent === '0% (0/5)', 'Frame 0 should show 0% (0/5)');
             assert(getEl('txTelemetryFountain').textContent === '0', 'Frame 0 should show 0 repair packets');
+          } else if (frameIdx === 6) {
+            // Closing manifest right after 5 systematic blocks
+            assert(getEl('txTelemetryPacket').textContent === 'MANIFEST', 'Frame 6 should display MANIFEST');
+            assert(getEl('txTelemetryProgress').textContent === '100% (5/5)', `Closing manifest must preserve 100% (5/5), got ${getEl('txTelemetryProgress').textContent}`);
+            assert(getEl('txTelemetryFountain').textContent === '0', 'Closing manifest should show 0 repair packets');
           } else {
-            // Interleaved manifest at frame 9 (after 5 systematic + 3 repair = 8 data blocks)
+            // Interleaved manifest at frame 17 (after 5 systematic + 10 repair = 15 data blocks)
             assert(getEl('txTelemetryPacket').textContent === 'MANIFEST', `Frame ${frameIdx} should display MANIFEST`);
             assert(getEl('txTelemetryProgress').textContent === '100% (Completed)', `Interleaved manifest at frame ${frameIdx} must NOT reset systematic progress to 0%`);
-            assert(getEl('txTelemetryFountain').textContent === '+3', `Interleaved manifest at frame ${frameIdx} must preserve +3 repair count, got ${getEl('txTelemetryFountain').textContent}`);
+            assert(getEl('txTelemetryFountain').textContent === '+10', `Interleaved manifest at frame ${frameIdx} must preserve +10 repair count, got ${getEl('txTelemetryFountain').textContent}`);
           }
         } else {
-          dataIndices.push(sched.dataBlockIndex);
+          dataIndices.push(sched.packetIndex);
           app._renderTxPacket({
-            packetIndex: sched.dataBlockIndex,
-            flags: sched.dataBlockIndex < 5 ? FLAGS.SYSTEMATIC : FLAGS.FOUNTAIN,
+            packetIndex: sched.packetIndex,
+            flags: sched.packetIndex < 5 ? FLAGS.SYSTEMATIC : FLAGS.FOUNTAIN,
             packetData: new Uint8Array(400).buffer
           });
         }
       }
 
-      assert(manifestFrames.includes(0) && manifestFrames.includes(9), `Expected manifests at frames 0 and 9, got ${manifestFrames}`);
+      assert(manifestFrames.includes(0) && manifestFrames.includes(6) && manifestFrames.includes(17), `Expected manifests at frames 0, 6, and 17, got ${manifestFrames}`);
       assert(JSON.stringify(dataIndices.slice(0, 5)) === JSON.stringify([0, 1, 2, 3, 4]), `Expected all 5 systematic blocks 0..4, got ${dataIndices.slice(0, 5)}`);
       assert(dataIndices.slice(5).length > 0 && dataIndices[5] === 5, 'Expected continuous fountain repair frames starting at block index 5');
     });
   });
 
-  // TEST 4: Optional single-pass toggle emits manifest + all K systematic blocks (0..K-1) before pausing
+  // TEST 4: Optional single-pass toggle emits manifest + all K systematic blocks (0..K-1) + closing manifest before pausing
   await runTest('Optional single-pass toggle (K=1, K=5, K=25) emits all 0..K-1 before pausing', async () => {
+    const app = new AirgapApp();
     for (const K of [1, 5, 25]) {
+      const closingManifestFrame = app._getTxClosingManifestFrame(K);
       const emittedData = [];
       let manifestCount = 0;
-      let frameIdx = 0;
 
-      while (frameIdx < K + 10) {
-        const sched = AirgapApp.getTxFrameSchedule(frameIdx, K);
-        if (sched.dataBlocksEmittedBefore >= K) {
-          break; // Single-pass auto-pause condition from _restartTxTimer
-        }
+      for (let frameIdx = 0; frameIdx <= closingManifestFrame; frameIdx++) {
+        const sched = app._getTxScheduleEntry(frameIdx, K);
         if (sched.includeManifest) {
           manifestCount++;
         } else {
-          emittedData.push(sched.dataBlockIndex);
+          emittedData.push(sched.packetIndex);
         }
-        frameIdx++;
       }
 
-      assert(manifestCount >= 1, `K=${K}: must emit at least 1 manifest`);
+      assert(manifestCount >= 2, `K=${K}: must emit initial and closing manifests`);
       assert(emittedData.length === K, `K=${K}: expected exactly ${K} systematic blocks, got ${emittedData.length}`);
       for (let i = 0; i < K; i++) {
         assert(emittedData[i] === i, `K=${K}: expected block ${i} at position ${i}, got ${emittedData[i]}`);
@@ -355,11 +358,12 @@ async function runTests() {
     assert(meta.totalBlocksK === 6, `Expected K=6, got ${meta.totalBlocksK}`);
 
     // Drop ~35% of frames including systematic blocks 1 and 4
+    const app = new AirgapApp();
     const droppedFrames = new Set([2, 5, 7, 11, 14]);
     let completeMsg = null;
 
     for (let frameIdx = 0; frameIdx < 60 && !completeMsg; frameIdx++) {
-      const sched = AirgapApp.getTxFrameSchedule(frameIdx, meta.totalBlocksK);
+      const sched = app._getTxScheduleEntry(frameIdx, meta.totalBlocksK);
       const encOut = await encoder.send({
         type: 'GET_PACKET',
         payload: { packetIndex: sched.packetIndex, includeManifest: sched.includeManifest }
@@ -422,7 +426,7 @@ async function runTests() {
 
       // Skip frame 0 (initial manifest)! Start receiving at frame 1.
       for (let frameIdx = 1; frameIdx < 40 && !completeMsg; frameIdx++) {
-        const sched = AirgapApp.getTxFrameSchedule(frameIdx, meta.totalBlocksK);
+        const sched = app._getTxScheduleEntry(frameIdx, meta.totalBlocksK);
         const encOut = await encoder.send({
           type: 'GET_PACKET',
           payload: { packetIndex: sched.packetIndex, includeManifest: sched.includeManifest }
@@ -435,11 +439,11 @@ async function runTests() {
         for (const item of decOut) {
           if (item.msg.type === 'DECODER_PROGRESS') {
             app._handleRxWorkerMessage(item.msg);
-          } else if (item.msg.type === 'DECODER_AWAITING_MANIFEST') {
+          } else if (item.msg.type === 'WAITING_FOR_MANIFEST') {
             sawAwaitingManifest = true;
             app._handleRxWorkerMessage(item.msg);
-            assert(app.rxState === 'AWAITING_MANIFEST', 'rxState should transition to AWAITING_MANIFEST');
-            assert(getEl('rxStatusText').textContent === i18n.t('rxStatusAwaitingManifest'), 'rxStatusText should show awaiting-manifest copy');
+            assert(app.rxState === 'WAITING_FOR_MANIFEST', 'rxState should transition to WAITING_FOR_MANIFEST');
+            assert(getEl('rxStatusText').textContent === i18n.t('rxStatusWaitingManifest'), 'rxStatusText should show awaiting-manifest copy');
             assert(getEl('rxStatusText').style.color.includes('amber') || getEl('rxStatusText').style.color.includes('#ffb703'), 'rxStatusText should be styled amber');
           } else if (item.msg.type === 'MANIFEST_ACQUIRED') {
             // Before handling MANIFEST_ACQUIRED, verify rxBlockMap already has solved blocks
@@ -458,7 +462,7 @@ async function runTests() {
     });
 
     assert(!prematureComplete, 'Decoder must NEVER emit DECODING_COMPLETE before manifest arrives');
-    assert(sawAwaitingManifest, 'Late-joining receiver must emit DECODER_AWAITING_MANIFEST when K/K solved before manifest');
+    assert(sawAwaitingManifest, 'Late-joining receiver must emit WAITING_FOR_MANIFEST when K/K solved before manifest');
     assert(completeMsg !== null, 'Late-joining receiver must emit DECODING_COMPLETE once interleaved manifest arrives');
     assert(completeMsg.payload.hashMatched === true, 'Late-joining receiver must achieve hashMatched=true');
     assert(completeMsg.payload.sha256 === origSha, 'Late-joining SHA-256 must match original');
