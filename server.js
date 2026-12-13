@@ -25,6 +25,24 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon'
 };
 
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "worker-src 'self' blob:",
+  "connect-src 'self'",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "object-src 'none'"
+].join('; ') + ';';
+
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': CONTENT_SECURITY_POLICY,
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY'
+};
+
 const BLOCKED_EXTENSIONS = new Set(['.pfx', '.key', '.pem', '.crt']);
 
 function isPathInsideDir(targetPath, baseDir) {
@@ -34,7 +52,14 @@ function isPathInsideDir(targetPath, baseDir) {
 
 function getConfiguredTlsPaths(env = process.env) {
   const paths = new Set();
-  for (const key of ['TLS_PFX_PATH', 'TLS_KEY_PATH', 'TLS_CERT_PATH']) {
+  for (const key of [
+    'TLS_PFX_PATH',
+    'TLS_KEY_PATH',
+    'TLS_CERT_PATH',
+    'AIRGAP_TLS_PFX',
+    'AIRGAP_TLS_KEY',
+    'AIRGAP_TLS_CERT'
+  ]) {
     const value = env[key];
     if (typeof value === 'string' && value.trim().length > 0) {
       paths.add(path.resolve(value.trim()));
@@ -83,13 +108,13 @@ function createRequestHandler({ publicDir = PUBLIC_DIR, env = process.env } = {}
     try {
       decodedPath = decodeURIComponent(rawUrlPath);
     } catch (e) {
-      res.writeHead(400, { 'Content-Type': 'text/plain' });
+      res.writeHead(400, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
       res.end('400 Bad Request');
       return;
     }
 
     if (decodedPath.includes('\0')) {
-      res.writeHead(403, { 'Content-Type': 'text/plain' });
+      res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
       res.end('403 Forbidden');
       return;
     }
@@ -100,7 +125,7 @@ function createRequestHandler({ publicDir = PUBLIC_DIR, env = process.env } = {}
     // Reject path traversal attempts or dotfile segments in the request path
     const rawSegments = reqPath.split('/').filter(Boolean);
     if (rawSegments.some(segment => segment === '..' || segment.startsWith('.'))) {
-      res.writeHead(403, { 'Content-Type': 'text/plain' });
+      res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
       res.end('403 Forbidden');
       return;
     }
@@ -110,7 +135,7 @@ function createRequestHandler({ publicDir = PUBLIC_DIR, env = process.env } = {}
     const filePath = path.resolve(resolvedPublicDir, '.' + (safeRelativePath.startsWith('/') ? safeRelativePath : '/' + safeRelativePath));
 
     if (isBlockedFile(filePath, resolvedPublicDir, env)) {
-      res.writeHead(403, { 'Content-Type': 'text/plain' });
+      res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
       res.end('403 Forbidden');
       return;
     }
@@ -121,14 +146,15 @@ function createRequestHandler({ publicDir = PUBLIC_DIR, env = process.env } = {}
     fs.readFile(filePath, (err, content) => {
       if (err) {
         if (err.code === 'ENOENT') {
-          res.writeHead(404, { 'Content-Type': 'text/plain' });
+          res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
           res.end('404 Not Found');
         } else {
-          res.writeHead(500, { 'Content-Type': 'text/plain' });
+          res.writeHead(500, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
           res.end('500 Internal Server Error');
         }
       } else {
         res.writeHead(200, {
+          ...SECURITY_HEADERS,
           'Content-Type': contentType,
           'Cache-Control': 'no-cache',
           'Cross-Origin-Opener-Policy': 'same-origin',
@@ -157,9 +183,19 @@ function getLanIps() {
 }
 
 function loadTlsOptions({ env = process.env, publicDir = PUBLIC_DIR, logger = console } = {}) {
-  const pfxEnvPath = typeof env.TLS_PFX_PATH === 'string' ? env.TLS_PFX_PATH.trim() : '';
-  const keyEnvPath = typeof env.TLS_KEY_PATH === 'string' ? env.TLS_KEY_PATH.trim() : '';
-  const certEnvPath = typeof env.TLS_CERT_PATH === 'string' ? env.TLS_CERT_PATH.trim() : '';
+  const pfxEnvRaw = typeof env.TLS_PFX_PATH === 'string' && env.TLS_PFX_PATH.trim()
+    ? env.TLS_PFX_PATH
+    : (typeof env.AIRGAP_TLS_PFX === 'string' ? env.AIRGAP_TLS_PFX : '');
+  const keyEnvRaw = typeof env.TLS_KEY_PATH === 'string' && env.TLS_KEY_PATH.trim()
+    ? env.TLS_KEY_PATH
+    : (typeof env.AIRGAP_TLS_KEY === 'string' ? env.AIRGAP_TLS_KEY : '');
+  const certEnvRaw = typeof env.TLS_CERT_PATH === 'string' && env.TLS_CERT_PATH.trim()
+    ? env.TLS_CERT_PATH
+    : (typeof env.AIRGAP_TLS_CERT === 'string' ? env.AIRGAP_TLS_CERT : '');
+
+  const pfxEnvPath = pfxEnvRaw.trim();
+  const keyEnvPath = keyEnvRaw.trim();
+  const certEnvPath = certEnvRaw.trim();
 
   if (pfxEnvPath) {
     const resolvedPfxPath = path.resolve(pfxEnvPath);
@@ -176,7 +212,11 @@ function loadTlsOptions({ env = process.env, publicDir = PUBLIC_DIR, logger = co
 
     try {
       const pfx = fs.readFileSync(resolvedPfxPath);
-      const passphrase = typeof env.TLS_PFX_PASSPHRASE === 'string' ? env.TLS_PFX_PASSPHRASE : '';
+      const passphrase = typeof env.TLS_PFX_PASSPHRASE === 'string'
+        ? env.TLS_PFX_PASSPHRASE
+        : (typeof env.AIRGAP_TLS_PASSPHRASE === 'string'
+          ? env.AIRGAP_TLS_PASSPHRASE
+          : (typeof env.TLS_PASSPHRASE === 'string' ? env.TLS_PASSPHRASE : ''));
       return { pfx, passphrase };
     } catch (e) {
       logger.warn(`Note: Could not read TLS_PFX_PATH ("${resolvedPfxPath}"): ${e.message}. Running on HTTP only.`);
@@ -281,6 +321,8 @@ module.exports = {
   PUBLIC_DIR,
   MIME_TYPES,
   BLOCKED_EXTENSIONS,
+  CONTENT_SECURITY_POLICY,
+  SECURITY_HEADERS,
   isPathInsideDir,
   isBlockedFile,
   createRequestHandler,
