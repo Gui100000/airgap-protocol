@@ -4,6 +4,14 @@ export type DecoderPreference = 'auto' | 'wasm';
 
 export type ActiveDecoderBackend = 'BarcodeDetector' | 'Rust/WASM (rqrr)';
 
+export type ReceiverState =
+  | 'STANDBY'
+  | 'SCANNING'
+  | 'RECEIVING'
+  | 'COMPLETED_VERIFIED'
+  | 'COMPLETED_MISMATCH'
+  | 'ERROR';
+
 export type CameraErrorCode =
   | 'permission-denied'
   | 'not-found'
@@ -76,6 +84,7 @@ export interface IngestStatus {
   progress: number;
   complete: boolean;
   isRepair: boolean;
+  blockStates: Uint8Array | number[];
 }
 
 export interface ReconstructedFile {
@@ -83,6 +92,7 @@ export interface ReconstructedFile {
   mimeType: string;
   originalSize: number;
   sha256: string;
+  computedSha256?: string;
   compressed: boolean;
   verified: boolean;
   data: Uint8Array | number[];
@@ -104,6 +114,7 @@ export interface DecodeWorkerFrameMsg {
   width: number;
   height: number;
   rgbaBuffer: ArrayBuffer;
+  tryInverted?: boolean;
 }
 
 export type DecodeWorkerRequest =

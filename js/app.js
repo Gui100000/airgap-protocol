@@ -14,17 +14,22 @@ class AirgapApp {
     this.txFiles = [];
     this.txMeta = null;
     this.txPacketIndex = 0;
+    this.txDataPacketIndex = 0;
+    this.txLastDataBlockIndex = -1;
+    this.txManifestInterval = 10;
     this.txTimer = null;
     this.txFps = 15;
     this.txChunkSize = 380;
     this.txEcc = 'M';
     this.txCompress = true;
-    this.txStopAt100 = true;
+    this.txStopAt100 = false;
     this.txStartTime = 0;
     this.txBytesStreamed = 0;
+    this._txFpsWarningAnnounced = false;
+    this._txCanvasPhase = null;
 
     // Receiver State
-    this.rxState = 'STANDBY'; // STANDBY, SCANNING, RECEIVING, COMPLETED
+    this.rxState = 'STANDBY'; // STANDBY, SCANNING, RECEIVING, WAITING_FOR_MANIFEST, COMPLETED, VERIFICATION_FAILED, ERROR
     this.rxMeta = null;
     this.rxStartTime = 0;
     this.rxPacketsHistory = [];
@@ -34,6 +39,9 @@ class AirgapApp {
     this.rxBlockMap = null;
     this.rxLastMarkedCount = 0;
     this.rxLastDrawnCount = 0;
+    this.rxSystematicCount = 0;
+    this.rxFountainCount = 0;
+    this.rxDirtyIndices = [];
     this.rxPendingProgress = null;
     this.rxRafId = null;
     this.rxCanvasWidth = 0;
@@ -45,9 +53,85 @@ class AirgapApp {
     this.wakeLock = null;
 
     // Audio & Preferences
+    this.storageKeys = {
+      theme: 'airgap_theme',
+      sound: 'airgap_sound',
+      volume: 'airgap_volume'
+    };
+    this.allowedThemes = ['default', 'matrix', 'amber', 'crimson'];
+    this.theme = 'default';
     this.audioEnabled = false;
     this.audioVolume = 0.30;
     this.audioCtx = null;
+
+    // Toast stack config
+    this.maxVisibleToasts = 3;
+  }
+
+  /**
+   * Displays a non-blocking, accessible toast notification using textContent.
+   * Caps visible stacked toasts so notifications never cover mobile controls.
+   */
+  showToast(message, type = 'info', options = {}) {
+    const validTypes = ['info', 'success', 'warn', 'error'];
+    const level = validTypes.includes(type) ? type : 'info';
+    const duration = typeof options.duration === 'number' ? options.duration : 4500;
+    const maxVisible = typeof options.maxVisible === 'number' ? options.maxVisible : this.maxVisibleToasts;
+
+    let container = document.getElementById('toastContainer');
+    if (!container) {
+      container = document.createElement('div');
+      container.id = 'toastContainer';
+      container.className = 'toast-container';
+      container.setAttribute('aria-live', 'polite');
+      container.setAttribute('aria-atomic', 'false');
+      if (document.body) {
+        document.body.appendChild(container);
+      }
+    }
+
+    while (container.children.length >= maxVisible) {
+      const oldest = container.firstElementChild || container.children[0];
+      if (!oldest) break;
+      oldest.remove();
+    }
+
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${level}`;
+    toast.setAttribute('role', level === 'error' ? 'alert' : 'status');
+
+    const textEl = document.createElement('span');
+    textEl.className = 'toast-message';
+    textEl.textContent = String(message || '');
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'toast-close';
+    closeBtn.setAttribute('aria-label', 'Close notification');
+    closeBtn.textContent = '×';
+
+    let timerId = null;
+    const dismiss = () => {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      if (toast.parentNode) {
+        toast.remove();
+      }
+    };
+
+    closeBtn.addEventListener('click', dismiss);
+
+    toast.appendChild(textEl);
+    toast.appendChild(closeBtn);
+    container.appendChild(toast);
+
+    if (duration > 0) {
+      timerId = setTimeout(dismiss, duration);
+    }
+
+    return toast;
   }
 
   async init() {
@@ -89,6 +173,9 @@ class AirgapApp {
     // Initialize i18n
     i18n.init();
     this._bindI18nButtons();
+
+    // Load persisted user preferences (theme, sound, volume)
+    this._loadPreferences();
 
     // Initialize Web Workers
     this._initWorkers();
@@ -154,7 +241,7 @@ class AirgapApp {
     if (!this.audioEnabled || this.audioVolume <= 0) return;
     try {
       if (!this.audioCtx) {
-        this.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        this.audioCtx = new window.AudioContext();
       }
       if (this.audioCtx.state === 'suspended') {
         this.audioCtx.resume();
@@ -182,6 +269,13 @@ class AirgapApp {
     setTimeout(() => this._playTone(1046.50, 'triangle', 0.35, 0.22), 360);
   }
 
+  _playErrorTone() {
+    this._vibrate([120, 80, 120]);
+    if (!this.audioEnabled) return;
+    this._playTone(220, 'sawtooth', 0.22, 0.18);
+    setTimeout(() => this._playTone(165, 'sawtooth', 0.32, 0.20), 240);
+  }
+
   // --- I18N & THEME ---
   _bindI18nButtons() {
     const langBtn = document.getElementById('langToggleBtn');
@@ -191,11 +285,13 @@ class AirgapApp {
         const next = i18n.currentLang === 'it' ? 'en' : 'it';
         i18n.setLanguage(next);
         langBtn.textContent = next.toUpperCase();
-        this._updateTxUIState();
-        this._updateRxUIState();
+        const fpsWarning = document.getElementById('txFpsWarning');
+        if (fpsWarning) fpsWarning.textContent = i18n.t('txFpsWarning');
+        this._updateTxUIState({ silent: true });
+        this._updateRxUIState({ silent: true });
         this.rxLastDrawnCount = 0;
         this.rxCanvasDirty = true;
-        this._renderConstellation(true);
+        this._renderConstellation(true, true);
         if (this.txState === 'IDLE' && !this.txMeta) {
           this._renderTestPattern();
         }
@@ -278,7 +374,7 @@ class AirgapApp {
       lockedContainer.addEventListener('click', (e) => {
         if (this.txState === 'STREAMING' || this.txState === 'PAUSED') {
           if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.closest('.toggle-switch')) {
-            alert(i18n.t('settingsLockedToast'));
+            this.showToast(i18n.t('settingsLockedToast'), 'warn');
           }
         }
       });
@@ -307,10 +403,19 @@ class AirgapApp {
       this.txFps = parseInt(e.target.value, 10);
       fpsVal.textContent = `${this.txFps} FPS`;
       if (this.txFps > 25) {
+        const fpsWarnText = i18n.t('txFpsWarning');
+        fpsWarning.textContent = fpsWarnText;
         fpsWarning.style.display = 'block';
+        if (!this._txFpsWarningAnnounced) {
+          this._txFpsWarningAnnounced = true;
+          if (typeof AirgapA11y !== 'undefined') {
+            AirgapA11y.announcePolite(fpsWarnText, 'tx-fps-warning', { forceRepeat: true });
+          }
+        }
         Logger.warn('TX', `High FPS selected (${this.txFps} FPS). May challenge slower smartphone cameras.`);
       } else {
         fpsWarning.style.display = 'none';
+        this._txFpsWarningAnnounced = false;
       }
       this._updateTxEta();
       if (this.txState === 'STREAMING') {
@@ -341,9 +446,12 @@ class AirgapApp {
       if (this.txFiles.length > 0) this._reencodeTxFiles();
     });
 
-    stopAt100Toggle.addEventListener('change', (e) => {
-      this.txStopAt100 = e.target.checked;
-    });
+    if (stopAt100Toggle) {
+      stopAt100Toggle.checked = this.txStopAt100;
+      stopAt100Toggle.addEventListener('change', (e) => {
+        this.txStopAt100 = e.target.checked;
+      });
+    }
 
     // Buttons
     btnStart.addEventListener('click', () => { this._vibrate(15); this._startTxStreaming(); });
@@ -366,37 +474,67 @@ class AirgapApp {
         size: 380,
         margin: 3
       });
+      this._txCanvasPhase = 'DEMO';
+      if (typeof AirgapA11y !== 'undefined') {
+        AirgapA11y.updateCanvasDescription(canvas, {
+          label: i18n.t('txCanvasLabel'),
+          descriptionId: 'txQrCanvasDesc',
+          description: i18n.t('txCanvasDescDemo', { ecc: this.txEcc, density: this.txChunkSize }),
+          fallbackText: i18n.t('txCanvasFallback')
+        });
+      }
     } catch (e) {}
   }
 
   async _loadTxFiles(fileList) {
     if (!fileList || fileList.length === 0) return;
-    
-    const mergedList = [...this.txFiles, ...fileList];
-    this.txFiles = mergedList;
 
-    let totalSize = this.txFiles.reduce((acc, f) => acc + f.size, 0);
+    const mergedList = [...this.txFiles, ...fileList];
+    let totalSize = mergedList.reduce((acc, f) => acc + f.size, 0);
 
     const warnBanner = document.getElementById('txSizeWarningBanner');
     const errBanner = document.getElementById('txSizeErrorBanner');
-    warnBanner.style.display = 'none';
-    errBanner.style.display = 'none';
+    const fileInput = document.getElementById('txFileInput');
 
-    // Check > 100 MB Limit
+    // Check > 100 MB Limit BEFORE mutating this.txFiles
     if (totalSize > 100 * 1024 * 1024) {
       const errText = i18n.t('errorOver100Mb', { size: AirgapUtilities.formatBytes(totalSize) });
-      errBanner.textContent = errText;
-      errBanner.style.display = 'block';
+      if (errBanner) {
+        const msgEl = errBanner.querySelector ? errBanner.querySelector('[data-banner-message]') : null;
+        if (msgEl) {
+          msgEl.textContent = errText;
+        } else {
+          errBanner.textContent = errText;
+        }
+        errBanner.style.display = 'flex';
+      }
+      if (fileInput) {
+        fileInput.value = '';
+      }
+      if (typeof AirgapA11y !== 'undefined') {
+        AirgapA11y.announceAssertive(errText, 'tx-size-error', { forceRepeat: true });
+      }
+      this.showToast(errText, 'error');
       Logger.error('TX', `Ingestion blocked: Total size (${AirgapUtilities.formatBytes(totalSize)}) exceeds 100 MB limit.`);
-      this.txState = 'IDLE';
-      this._updateTxUIState();
       return;
-    } else if (totalSize > 30 * 1024 * 1024) {
+    }
+
+    if (warnBanner) warnBanner.style.display = 'none';
+    if (errBanner) errBanner.style.display = 'none';
+
+    if (totalSize > 30 * 1024 * 1024) {
       const warnText = i18n.t('warnOver30Mb');
-      warnBanner.textContent = warnText;
-      warnBanner.style.display = 'block';
+      if (warnBanner) {
+        warnBanner.textContent = warnText;
+        warnBanner.style.display = 'block';
+      }
+      if (typeof AirgapA11y !== 'undefined') {
+        AirgapA11y.announcePolite(warnText, 'tx-size-warning');
+      }
       Logger.warn('TX', `Large file warning: ${AirgapUtilities.formatBytes(totalSize)} may take several minutes optically.`);
     }
+
+    this.txFiles = mergedList;
 
     this.txState = 'ENCODING';
     this._updateTxUIState();
@@ -466,6 +604,8 @@ class AirgapApp {
       case 'ENCODER_READY':
         this.txMeta = payload;
         this.txPacketIndex = 0;
+        this.txDataPacketIndex = 0;
+        this.txLastDataBlockIndex = -1;
         this.txState = 'IDLE';
         this._displayTxMetadata(payload);
         this._updateTxUIState();
@@ -490,19 +630,31 @@ class AirgapApp {
     const metaCard = document.getElementById('txFileMetaCard');
     const fileListEl = document.getElementById('txFileListContainer');
     
-    fileListEl.innerHTML = '';
+    fileListEl.replaceChildren();
     this.txFiles.forEach((f, idx) => {
       const row = document.createElement('div');
       row.className = 'file-list-item';
-      row.innerHTML = `
-        <span class="file-list-name" title="${f.name}">📄 ${f.name}</span>
-        <span class="file-list-size">${AirgapUtilities.formatBytes(f.size)}</span>
-        <button class="btn-remove-file" data-idx="${idx}" title="Remove file">✖</button>
-      `;
-      row.querySelector('.btn-remove-file').addEventListener('click', (e) => {
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'file-list-name';
+      nameSpan.title = f.name;
+      nameSpan.textContent = `📄 ${f.name}`;
+
+      const sizeSpan = document.createElement('span');
+      sizeSpan.className = 'file-list-size';
+      sizeSpan.textContent = AirgapUtilities.formatBytes(f.size);
+
+      const removeBtn = document.createElement('button');
+      removeBtn.className = 'btn-remove-file';
+      removeBtn.dataset.idx = String(idx);
+      removeBtn.title = 'Remove file';
+      removeBtn.textContent = '✖';
+      removeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this._removeFileAtIndex(idx);
       });
+
+      row.append(nameSpan, sizeSpan, removeBtn);
       fileListEl.appendChild(row);
     });
 
@@ -533,8 +685,12 @@ class AirgapApp {
     if (etaEl) etaEl.textContent = timeStr;
 
     if (totalSecs > 180 && durationWarn) {
-      durationWarn.textContent = i18n.t('warnHighDuration', { duration: timeStr });
+      const durationText = i18n.t('warnHighDuration', { duration: timeStr });
+      durationWarn.textContent = durationText;
       durationWarn.style.display = 'block';
+      if (typeof AirgapA11y !== 'undefined') {
+        AirgapA11y.announcePolite(durationText, 'tx-duration-warning');
+      }
       Logger.warn('TX', `Estimated transmission duration is high (${timeStr}). Consider increasing FPS or compression.`);
     } else if (durationWarn) {
       durationWarn.style.display = 'none';
@@ -552,14 +708,75 @@ class AirgapApp {
     Logger.info('TX', `Optical broadcast started at ${this.txFps} FPS.`);
   }
 
+  _getTxClosingManifestFrame(totalBlocksK) {
+    const K = Math.max(1, totalBlocksK);
+    const interval = this.txManifestInterval;
+    const lastSystematicFrame = K + Math.floor((K - 1) / interval);
+    return lastSystematicFrame + 1;
+  }
+
+  _getTxScheduleEntry(frameIndex, totalBlocksK) {
+    const K = Math.max(1, totalBlocksK);
+    const interval = this.txManifestInterval;
+    const groupSize = interval + 1;
+    const lastSystematicFrame = K + Math.floor((K - 1) / interval);
+    const closingManifestFrame = lastSystematicFrame + 1;
+
+    if (frameIndex <= lastSystematicFrame) {
+      if (frameIndex % groupSize === 0) {
+        return {
+          includeManifest: true,
+          packetIndex: 0xFFFFFFFF,
+          isClosingManifest: false
+        };
+      }
+      const dataBlockIndex = frameIndex - Math.floor(frameIndex / groupSize) - 1;
+      return {
+        includeManifest: false,
+        packetIndex: dataBlockIndex,
+        isClosingManifest: false
+      };
+    }
+
+    if (frameIndex === closingManifestFrame) {
+      return {
+        includeManifest: true,
+        packetIndex: 0xFFFFFFFF,
+        isClosingManifest: true
+      };
+    }
+
+    const repairPhaseOffset = frameIndex - closingManifestFrame;
+    if (repairPhaseOffset % groupSize === 0) {
+      return {
+        includeManifest: true,
+        packetIndex: 0xFFFFFFFF,
+        isClosingManifest: false
+      };
+    }
+
+    const repairOffset = repairPhaseOffset - Math.floor(repairPhaseOffset / groupSize) - 1;
+    return {
+      includeManifest: false,
+      packetIndex: K + repairOffset,
+      isClosingManifest: false
+    };
+  }
+
   _restartTxTimer() {
     if (this.txTimer) clearInterval(this.txTimer);
     const intervalMs = Math.max(16, Math.floor(1000 / this.txFps));
     this.txTimer = setInterval(() => {
-      if (this.txStopAt100 && this.txMeta && this.txPacketIndex >= this.txMeta.totalBlocksK) {
+      if (!this.txMeta) return;
+      const closingManifestFrame = this._getTxClosingManifestFrame(this.txMeta.totalBlocksK);
+      if (this.txStopAt100 && this.txPacketIndex > closingManifestFrame) {
         this._pauseTxStreaming();
         const statusText = document.getElementById('txStatusText');
-        if (statusText) statusText.textContent = i18n.t('txStatusComplete100');
+        const completeMsg = i18n.t('txStatusComplete100');
+        if (statusText) statusText.textContent = completeMsg;
+        if (typeof AirgapA11y !== 'undefined') {
+          AirgapA11y.announcePolite(completeMsg, 'tx-status');
+        }
         return;
       }
       this._requestNextTxPacket();
@@ -585,6 +802,8 @@ class AirgapApp {
       this.txTimer = null;
     }
     this.txPacketIndex = 0;
+    this.txDataPacketIndex = 0;
+    this.txLastDataBlockIndex = -1;
     this._releaseWakeLock();
     this._updateTxUIState();
     Logger.info('TX', 'Transmission stopped.');
@@ -608,6 +827,8 @@ class AirgapApp {
     this.txMeta = null;
     this.txState = 'IDLE';
     this.txPacketIndex = 0;
+    this.txDataPacketIndex = 0;
+    this.txLastDataBlockIndex = -1;
     this.txBytesStreamed = 0;
 
     document.getElementById('txFileMetaCard').style.display = 'none';
@@ -630,27 +851,19 @@ class AirgapApp {
 
   _requestNextTxPacket() {
     if (!this.txWorker || !this.txMeta) return;
-    
-    // Frame 0 is the Manifest descriptor frame
-    if (this.txPacketIndex === 0) {
-      this.txWorker.postMessage({
-        type: 'GET_PACKET',
-        payload: {
-          packetIndex: 0xFFFFFFFF,
-          includeManifest: true
-        }
-      });
-    } else {
-      // Frame 1..K are Systematic data blocks 0..K-1; Frame >K are Fountain repair droplets
-      const dataBlockIndex = this.txPacketIndex - 1;
-      this.txWorker.postMessage({
-        type: 'GET_PACKET',
-        payload: {
-          packetIndex: dataBlockIndex,
-          includeManifest: false
-        }
-      });
+
+    const schedule = this._getTxScheduleEntry(this.txPacketIndex, this.txMeta.totalBlocksK);
+    if (!schedule.includeManifest) {
+      this.txDataPacketIndex = schedule.packetIndex + 1;
     }
+
+    this.txWorker.postMessage({
+      type: 'GET_PACKET',
+      payload: {
+        packetIndex: schedule.packetIndex,
+        includeManifest: schedule.includeManifest
+      }
+    });
   }
 
   _renderTxPacket(packetPayload) {
@@ -673,24 +886,45 @@ class AirgapApp {
 
       const isManifest = (packetPayload.flags & FLAGS.MANIFEST) !== 0 || packetPayload.packetIndex === 0xFFFFFFFF;
       const K = this.txMeta.totalBlocksK;
+      let nextPhase = 'SYSTEMATIC';
 
       if (isManifest) {
+        nextPhase = 'MANIFEST';
         pktEl.textContent = 'MANIFEST';
-        progEl.textContent = `0% (0/${K})`;
-        fountainEl.textContent = '0';
+        const dataEmitted = this.txLastDataBlockIndex + 1;
+        if (dataEmitted <= 0) {
+          progEl.textContent = `0% (0/${K})`;
+          fountainEl.textContent = '0';
+        } else if (dataEmitted <= K) {
+          const pct = Math.min(100, Math.round((dataEmitted / K) * 100));
+          progEl.textContent = `${pct}% (${dataEmitted}/${K})`;
+          fountainEl.textContent = '0';
+        } else {
+          progEl.textContent = '100% (Completed)';
+          fountainEl.textContent = `+${dataEmitted - K}`;
+        }
       } else {
+        this.txLastDataBlockIndex = packetPayload.packetIndex;
         const frameNum = packetPayload.packetIndex + 1;
         if (frameNum <= K) {
+          nextPhase = 'SYSTEMATIC';
           pktEl.textContent = `#${frameNum}`;
           const pct = Math.min(100, Math.round((frameNum / K) * 100));
           progEl.textContent = `${pct}% (${frameNum}/${K})`;
           fountainEl.textContent = '0';
         } else {
+          nextPhase = 'FOUNTAIN';
           pktEl.textContent = `FOUNTAIN`;
           progEl.textContent = '100% (Completed)';
           const repairCount = frameNum - K;
           fountainEl.textContent = `+${repairCount}`;
         }
+      }
+
+      // Only update canvas description on phase transitions (never at 60 FPS)
+      if (nextPhase !== this._txCanvasPhase && typeof AirgapA11y !== 'undefined') {
+        this._txCanvasPhase = nextPhase;
+        this._updateTxCanvasA11y(nextPhase);
       }
 
       const elapsedSec = Math.max(0.1, (Date.now() - this.txStartTime) / 1000);
@@ -702,7 +936,41 @@ class AirgapApp {
     }
   }
 
-  _updateTxUIState() {
+  _updateTxCanvasA11y(phaseOverride) {
+    if (typeof AirgapA11y === 'undefined') return;
+    const canvas = document.getElementById('txQrCanvas');
+    if (!canvas) return;
+
+    const name = this.txMeta ? this.txMeta.fileName : '';
+    const blocks = this.txMeta ? this.txMeta.totalBlocksK : 0;
+    const phase = phaseOverride || this._txCanvasPhase || 'SYSTEMATIC';
+    let description;
+
+    if (!this.txMeta || this.txState === 'IDLE') {
+      description = i18n.t('txCanvasDescDemo', { ecc: this.txEcc, density: this.txChunkSize });
+    } else if (this.txState === 'PAUSED') {
+      description = i18n.t('txCanvasDescPaused', { name, frame: this.txPacketIndex });
+    } else if (this.txState === 'STOPPED') {
+      description = i18n.t('txCanvasDescStopped', { name });
+    } else if (phase === 'MANIFEST') {
+      description = i18n.t('txCanvasDescManifest', { name, blocks });
+    } else {
+      const phaseLabel = phase === 'FOUNTAIN'
+        ? i18n.t('txCanvasPhaseFountain')
+        : i18n.t('txCanvasPhaseSystematic');
+      description = i18n.t('txCanvasDescStreaming', { name, fps: this.txFps, phase: phaseLabel });
+    }
+
+    AirgapA11y.updateCanvasDescription(canvas, {
+      label: i18n.t('txCanvasLabel'),
+      descriptionId: 'txQrCanvasDesc',
+      description,
+      fallbackText: i18n.t('txCanvasFallback')
+    });
+  }
+
+  _updateTxUIState(options) {
+    const silent = options && options.silent;
     const btnStart = document.getElementById('btnStartTx');
     const btnPause = document.getElementById('btnPauseTx');
     const btnStop = document.getElementById('btnStopTx');
@@ -726,23 +994,31 @@ class AirgapApp {
     compressToggle.disabled = isStreamingOrPaused;
     stopAt100Toggle.disabled = isStreamingOrPaused;
 
+    let statusMsg = '';
     switch (this.txState) {
       case 'IDLE':
-        statusText.textContent = hasFile ? i18n.t('txStatusIdle') : i18n.t('txStatusIdle');
+        statusMsg = i18n.t('txStatusIdle');
         break;
       case 'ENCODING':
-        statusText.textContent = i18n.t('txStatusEncoding');
+        statusMsg = i18n.t('txStatusEncoding');
         break;
       case 'STREAMING':
-        statusText.textContent = i18n.t('txStatusStreaming');
+        statusMsg = i18n.t('txStatusStreaming');
         break;
       case 'PAUSED':
-        statusText.textContent = i18n.t('txStatusPaused');
+        statusMsg = i18n.t('txStatusPaused');
         break;
       case 'STOPPED':
-        statusText.textContent = i18n.t('txStatusStopped');
+        statusMsg = i18n.t('txStatusStopped');
         break;
     }
+    if (statusText && statusMsg) {
+      statusText.textContent = statusMsg;
+    }
+    if (!silent && statusMsg && typeof AirgapA11y !== 'undefined') {
+      AirgapA11y.announcePolite(statusMsg, 'tx-status');
+    }
+    this._updateTxCanvasA11y();
   }
 
   // ==========================================
@@ -758,28 +1034,56 @@ class AirgapApp {
     const camSelect = document.getElementById('rxCameraSelect');
     const fileUpload = document.getElementById('rxSnapshotInput');
     const btnDownload = document.getElementById('btnDownloadReconstructed');
+    const btnResetSession = document.getElementById('btnResetRxSession');
+    const btnNewTransfer = document.getElementById('btnRxNewTransfer');
+    const btnResetRx = document.getElementById('btnResetRx');
+    const btnNewTransferRx = document.getElementById('btnNewTransferRx');
 
     this.scanner = new QRScanner(video, canvas, (packetBuffer) => {
       this._onOpticalPacketDetected(packetBuffer);
     });
 
+    this._syncRxCameraControls(false);
     this._initConstellationResizeObserver();
+
+    const rxErrorBanner = document.getElementById('rxErrorBanner');
+    const rxBtnErrorSnapshot = document.getElementById('rxBtnErrorSnapshot');
+    if (rxBtnErrorSnapshot && fileUpload) {
+      rxBtnErrorSnapshot.addEventListener('click', () => {
+        this._vibrate(10);
+        fileUpload.click();
+      });
+    }
 
     btnStartCam.addEventListener('click', async () => {
       this._vibrate(15);
       try {
         const deviceId = camSelect.value || null;
         await this.scanner.startCamera(deviceId);
+        if (rxErrorBanner) rxErrorBanner.style.display = 'none';
         this.rxState = 'SCANNING';
+        const cameraWrapper = document.querySelector('.camera-wrapper');
+        if (cameraWrapper) cameraWrapper.classList.add('scanning');
         this._requestWakeLock();
+        this._syncRxCameraControls(true);
         this._updateRxUIState();
         btnStartCam.style.display = 'none';
         btnStopCam.style.display = 'inline-block';
         Logger.info('RX', 'Optical video scanner started.');
         this._refreshCameraList();
       } catch (err) {
+        this.rxState = 'ERROR';
+        this._syncRxCameraControls(false);
+        this._updateRxUIState();
         Logger.error('RX', 'Camera permission error: ' + err.message);
-        alert(i18n.t('errorCameraPermission'));
+        if (rxErrorBanner) {
+          const msgEl = rxErrorBanner.querySelector ? rxErrorBanner.querySelector('[data-banner-message]') : null;
+          if (msgEl) {
+            msgEl.textContent = i18n.t('errorCameraHttpsGuidance');
+          }
+          rxErrorBanner.style.display = 'flex';
+        }
+        this.showToast(i18n.t('errorCameraPermission'), 'error');
       }
     });
 
@@ -789,20 +1093,36 @@ class AirgapApp {
     });
 
     btnTorch.addEventListener('click', async () => {
+      if (!this.scanner.isScanning) return;
       this._vibrate(10);
       const active = await this.scanner.toggleTorch();
       btnTorch.classList.toggle('active', active);
       if (!active && !this.scanner.currentTrack?.getCapabilities?.()?.torch) {
         Logger.warn('RX', 'Torch/Flash not supported on this camera device.');
-        alert(i18n.t('torchNotAvailable'));
+        this.showToast(i18n.t('torchNotAvailable'), 'warn');
       }
     });
 
     btnInvert.addEventListener('click', () => {
+      if (!this.scanner.isScanning) return;
       this._vibrate(10);
       this.scanner.setInvertScanning(!this.scanner.isInverted);
       btnInvert.classList.toggle('active', this.scanner.isInverted);
     });
+
+    if (btnResetSession) {
+      btnResetSession.addEventListener('click', () => {
+        this._vibrate(15);
+        this._requestResetReceiverSession();
+      });
+    }
+
+    if (btnNewTransfer) {
+      btnNewTransfer.addEventListener('click', () => {
+        this._vibrate(15);
+        this._requestResetReceiverSession();
+      });
+    }
 
     camSelect.addEventListener('change', () => {
       if (this.scanner.isScanning) {
@@ -811,13 +1131,84 @@ class AirgapApp {
     });
 
     fileUpload.addEventListener('change', async (e) => {
-      if (e.target.files && e.target.files.length > 0) {
-        const success = await this.scanner.scanImageFile(e.target.files[0]);
-        if (!success) {
-          Logger.warn('RX', 'No valid QR code detected in uploaded snapshot.');
+      const files = Array.from(e.target.files || []);
+      if (files.length === 0) return;
+
+      let decodedCount = 0;
+      let failedCount = 0;
+
+      for (const file of files) {
+        try {
+          const success = await this.scanner.scanImageFile(file);
+          if (success) {
+            decodedCount++;
+          } else {
+            failedCount++;
+            Logger.warn('RX', `No valid QR code detected in uploaded snapshot: ${file.name}`);
+          }
+        } catch (err) {
+          failedCount++;
+          Logger.warn('RX', `Failed to read snapshot ${file.name}: ${err.message}`);
         }
       }
+
+      e.target.value = '';
+
+      const total = files.length;
+      if (failedCount === 0 && decodedCount > 0) {
+        this._setRxSnapshotFeedback(
+          i18n.t('rxSnapshotDecodedAll', { decoded: decodedCount, total }),
+          'success'
+        );
+      } else if (decodedCount > 0 && failedCount > 0) {
+        this._setRxSnapshotFeedback(
+          i18n.t('rxSnapshotDecodedPartial', { decoded: decodedCount, failed: failedCount, total }),
+          'warning'
+        );
+      } else {
+        this._setRxSnapshotFeedback(
+          i18n.t('rxSnapshotDecodedNone', { failed: failedCount, total }),
+          'warning'
+        );
+      }
+
+      const statusText = document.getElementById('rxStatusText');
+      if (decodedCount === 0) {
+        const msg = i18n.t('rxSnapshotBatchZero', { total });
+        if (statusText) {
+          statusText.textContent = msg;
+          statusText.classList.add('status-warn');
+        }
+        Logger.warn('RX', `No valid QR code detected in ${total} uploaded snapshot(s).`);
+      } else {
+        const msg = i18n.t('rxSnapshotBatchSummary', {
+          total,
+          decoded: decodedCount,
+          failed: failedCount
+        });
+        if (statusText) {
+          statusText.textContent = msg;
+          statusText.classList.remove('status-warn');
+        }
+        Logger.info('RX', msg);
+      }
     });
+
+    const triggerResetRx = () => {
+      this._vibrate(15);
+      if (this.rxWorker) {
+        this.rxWorker.postMessage({ type: 'RESET_DECODER' });
+      } else {
+        this._resetReceiverState();
+      }
+    };
+
+    if (btnResetRx) {
+      btnResetRx.addEventListener('click', triggerResetRx);
+    }
+    if (btnNewTransferRx) {
+      btnNewTransferRx.addEventListener('click', triggerResetRx);
+    }
 
     btnDownload.addEventListener('click', () => {
       this._vibrate([20, 40, 20]);
@@ -852,20 +1243,126 @@ class AirgapApp {
     }
   }
 
-  _stopReceiverCamera() {
+  _syncRxCameraControls(isScanning) {
+    const wrapper = typeof document.querySelector === 'function'
+      ? document.querySelector('#panel-rx .camera-wrapper')
+      : null;
+    if (wrapper) {
+      wrapper.classList.toggle('scanning', Boolean(isScanning));
+    }
+    const btnTorch = document.getElementById('btnTorchToggle');
+    const btnInvert = document.getElementById('btnInvertToggle');
+    if (btnTorch) {
+      btnTorch.disabled = !isScanning;
+      btnTorch.setAttribute('aria-disabled', String(!isScanning));
+      if (!isScanning) btnTorch.classList.remove('active');
+    }
+    if (btnInvert) {
+      btnInvert.disabled = !isScanning;
+      btnInvert.setAttribute('aria-disabled', String(!isScanning));
+      if (!isScanning) btnInvert.classList.remove('active');
+    }
+  }
+
+  _setRxSnapshotFeedback(message, variant) {
+    const el = document.getElementById('rxSnapshotFeedback');
+    if (!el) return;
+    if (!message || !variant) {
+      el.textContent = '';
+      el.className = 'snapshot-feedback';
+      return;
+    }
+    el.textContent = message;
+    el.className = `snapshot-feedback visible ${variant}`;
+  }
+
+  _requestResetReceiverSession() {
+    if (this.rxWorker) {
+      this.rxWorker.postMessage({ type: 'RESET_DECODER' });
+    } else {
+      this._onDecoderResetDone();
+    }
+  }
+
+  _onDecoderResetDone() {
+    this._resetReceiverState();
+    this._setRxSnapshotFeedback('', null);
+  }
+
+  _stopReceiverCamera(nextState = 'STANDBY') {
     if (this.scanner) {
       this.scanner.stopCamera();
     }
-    this.rxState = 'STANDBY';
+    this._syncRxCameraControls(false);
+    this.rxState = nextState;
+    const cameraWrapper = typeof document.querySelector === 'function'
+      ? document.querySelector('.camera-wrapper')
+      : null;
+    if (cameraWrapper) cameraWrapper.classList.remove('scanning');
     this._releaseWakeLock();
     this._updateRxUIState();
-    document.getElementById('btnStartCam').style.display = 'inline-block';
-    document.getElementById('btnStopCam').style.display = 'none';
+    const btnStart = document.getElementById('btnStartCam');
+    const btnStop = document.getElementById('btnStopCam');
+    if (btnStart) btnStart.style.display = 'inline-block';
+    if (btnStop) btnStop.style.display = 'none';
     Logger.info('RX', 'Optical scanner stopped.');
+  }
+
+  _resetReceiverState() {
+    this._cancelPendingRxTelemetry();
+    if (this.scanner && this.scanner.isScanning) {
+      this._stopReceiverCamera('STANDBY');
+    } else {
+      this.rxState = 'STANDBY';
+      this._releaseWakeLock();
+      this._updateRxUIState();
+    }
+
+    this.rxMeta = null;
+    this.rxStartTime = 0;
+    this.rxPacketsHistory = [];
+    this.rxCompletedBlob = null;
+    this.rxCompletedName = '';
+    this.rxDroppedCount = 0;
+    this.rxBlockMap = null;
+    this.rxLastMarkedCount = 0;
+    this.rxLastDrawnCount = 0;
+    if (this.rxDirtyIndices) this.rxDirtyIndices.length = 0;
+    else this.rxDirtyIndices = [];
+    this.rxCanvasDirty = true;
+
+    const banner = document.getElementById('rxCompletionBanner');
+    if (banner) banner.classList.remove('active');
+
+    const statusText = document.getElementById('rxStatusText');
+    if (statusText) statusText.classList.remove('status-warn');
+
+    const solvedEl = document.getElementById('rxTelemetrySolved');
+    const missingEl = document.getElementById('rxTelemetryMissing');
+    const speedEl = document.getElementById('rxTelemetrySpeed');
+    const etaEl = document.getElementById('rxTelemetryEta');
+    const elapsedEl = document.getElementById('rxTelemetryElapsed');
+    const droppedEl = document.getElementById('rxTelemetryDropped');
+
+    if (solvedEl) solvedEl.textContent = '0 / 0 (0%)';
+    if (missingEl) missingEl.textContent = '0';
+    if (speedEl) speedEl.textContent = '0.0 KB/s';
+    if (etaEl) etaEl.textContent = '0:00';
+    if (elapsedEl) elapsedEl.textContent = '0:00';
+    if (droppedEl) droppedEl.textContent = '0';
+
+    const canvas = document.getElementById('rxConstellationCanvas');
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+
+    Logger.info('RX', 'Receiver session reset to standby.');
   }
 
   _onOpticalPacketDetected(rawUint8Array) {
     if (!this.rxWorker) return;
+    if (this.rxState === 'COMPLETED') return;
 
     if (this.rxState === 'STANDBY' || this.rxState === 'SCANNING') {
       this.rxState = 'RECEIVING';
@@ -882,6 +1379,12 @@ class AirgapApp {
       type: 'PROCESS_PACKET',
       payload: { rawBuffer: rawUint8Array.buffer }
     }, [rawUint8Array.buffer]);
+  }
+
+  _isValidTotalBlocksK(totalBlocksK) {
+    const minK = typeof MIN_BLOCKS_K !== 'undefined' ? MIN_BLOCKS_K : 1;
+    const maxK = typeof MAX_BLOCKS_K !== 'undefined' ? MAX_BLOCKS_K : 65536;
+    return Number.isInteger(totalBlocksK) && totalBlocksK >= minK && totalBlocksK <= maxK;
   }
 
   _initConstellationResizeObserver() {
@@ -929,7 +1432,7 @@ class AirgapApp {
   }
 
   _cancelPendingRxTelemetry() {
-    if (this.rxRafId !== null) {
+    if (this.rxRafId !== null && this.rxRafId !== undefined) {
       if (typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(this.rxRafId);
       } else {
@@ -942,7 +1445,7 @@ class AirgapApp {
 
   _scheduleRxTelemetryUpdate(progress) {
     this.rxPendingProgress = progress;
-    if (this.rxRafId !== null) return;
+    if (this.rxRafId !== null && this.rxRafId !== undefined) return;
 
     const schedule = typeof requestAnimationFrame === 'function'
       ? requestAnimationFrame
@@ -962,20 +1465,44 @@ class AirgapApp {
     const { type, payload } = msg;
 
     switch (type) {
+      case 'DECODER_RESET_DONE':
+        this._resetReceiverState();
+        break;
+
       case 'MANIFEST_ACQUIRED':
-        this._cancelPendingRxTelemetry();
+        if (!payload || !this._isValidTotalBlocksK(payload.totalBlocksK)) {
+          Logger.warn('RX', `Rejected manifest with invalid totalBlocksK: ${payload ? payload.totalBlocksK : payload}`);
+          break;
+        }
         this.rxMeta = payload;
-        this.rxBlockMap = new Uint8Array(payload.totalBlocksK);
-        this.rxLastMarkedCount = 0;
-        this.rxLastDrawnCount = 0;
-        this.rxCanvasDirty = true;
+        if (!this.rxBlockMap || this.rxBlockMap.length !== payload.totalBlocksK) {
+          this._cancelPendingRxTelemetry();
+          this.rxBlockMap = new Uint8Array(payload.totalBlocksK);
+          this.rxLastMarkedCount = 0;
+          this.rxLastDrawnCount = 0;
+          if (this.rxDirtyIndices) this.rxDirtyIndices.length = 0;
+          else this.rxDirtyIndices = [];
+          this.rxCanvasDirty = true;
+          this._renderConstellation(true);
+        }
         Logger.success('RX', `Manifest received: ${payload.fileName} (${AirgapUtilities.formatBytes(payload.fileSize)}, K=${payload.totalBlocksK})`);
-        this._renderConstellation(true);
         break;
 
       case 'DECODER_PROGRESS':
         this._scheduleRxTelemetryUpdate(payload);
         break;
+
+      case 'WAITING_FOR_MANIFEST': {
+        const pending = this.rxPendingProgress;
+        this._cancelPendingRxTelemetry();
+        if (pending) {
+          this._updateRxTelemetry(pending);
+        }
+        this.rxState = 'WAITING_FOR_MANIFEST';
+        this._updateRxUIState();
+        Logger.info('RX', `All ${payload.totalBlocksK} blocks solved. Waiting for interleaved manifest to verify SHA-256...`);
+        break;
+      }
 
       case 'DECODING_COMPLETE': {
         const pending = this.rxPendingProgress;
@@ -993,35 +1520,69 @@ class AirgapApp {
         Logger.warn('RX', `Corrupted optical frame dropped (#${this.rxDroppedCount}).`);
         break;
 
+      case 'DECODER_RESET_DONE':
+        this._onDecoderResetDone();
+        break;
+
       case 'DECODER_ERROR':
+        this.rxState = 'ERROR';
+        this._updateRxUIState();
         Logger.error('RX', 'Decoder error: ' + payload.error);
         break;
     }
   }
 
   _updateRxTelemetry(progress) {
-    const { resolvedCount, totalBlocksK, rank } = progress;
+    if (!progress || !this._isValidTotalBlocksK(progress.totalBlocksK)) {
+      Logger.warn('RX', `Ignored telemetry with invalid totalBlocksK: ${progress ? progress.totalBlocksK : progress}`);
+      return;
+    }
 
+    const { totalBlocksK, blockStates } = progress;
+    const resolvedCount = Math.max(
+      0,
+      Math.min(totalBlocksK, Number.isFinite(progress.resolvedCount) ? Math.floor(progress.resolvedCount) : 0)
+    );
+
+    if (!this.rxDirtyIndices) this.rxDirtyIndices = [];
     if (!this.rxBlockMap || this.rxBlockMap.length !== totalBlocksK) {
       this.rxBlockMap = new Uint8Array(totalBlocksK);
       this.rxLastMarkedCount = 0;
       this.rxLastDrawnCount = 0;
+      this.rxDirtyIndices.length = 0;
       this.rxCanvasDirty = true;
     } else if (resolvedCount < this.rxLastMarkedCount) {
       this.rxBlockMap.fill(0);
       this.rxLastMarkedCount = 0;
       this.rxLastDrawnCount = 0;
+      this.rxDirtyIndices.length = 0;
       this.rxCanvasDirty = true;
     }
 
     const clampedResolved = Math.min(resolvedCount, totalBlocksK);
-    for (let i = this.rxLastMarkedCount; i < clampedResolved; i++) {
-      this.rxBlockMap[i] = 1;
+    if (blockStates && blockStates.length === totalBlocksK) {
+      if (this.rxCanvasDirty) {
+        this.rxBlockMap.set(blockStates);
+      } else {
+        for (let i = 0; i < totalBlocksK; i++) {
+          const nextState = blockStates[i];
+          if (this.rxBlockMap[i] !== nextState) {
+            this.rxBlockMap[i] = nextState;
+            this.rxDirtyIndices.push(i);
+          }
+        }
+      }
+      if (clampedResolved > this.rxLastMarkedCount) {
+        this.rxLastMarkedCount = clampedResolved;
+      }
+    } else {
+      for (let i = this.rxLastMarkedCount; i < clampedResolved; i++) {
+        this.rxBlockMap[i] = 1;
+      }
+      if (clampedResolved > this.rxLastMarkedCount) {
+        this.rxLastMarkedCount = clampedResolved;
+      }
     }
-    if (clampedResolved > this.rxLastMarkedCount) {
-      this.rxLastMarkedCount = clampedResolved;
-    }
-
     const missing = totalBlocksK - resolvedCount;
     document.getElementById('rxTelemetrySolved').textContent = `${resolvedCount} / ${totalBlocksK} (${Math.round((resolvedCount / totalBlocksK) * 100)}%)`;
     document.getElementById('rxTelemetryMissing').textContent = missing;
@@ -1055,13 +1616,25 @@ class AirgapApp {
     this._renderConstellation();
   }
 
-  _renderConstellation(forceFullRedraw = false) {
+  _renderConstellation(forceFullRedraw = false, forceA11yUpdate = forceFullRedraw) {
     const canvas = document.getElementById('rxConstellationCanvas');
-    if (!canvas || !this.rxBlockMap) return;
+    if (!canvas) return;
+    if (!this.rxBlockMap || this.rxBlockMap.length === 0) {
+      if (typeof AirgapA11y !== 'undefined') {
+        AirgapA11y.updateCanvasDescription(canvas, {
+          label: i18n.t('rxConstellationLabel'),
+          descriptionId: 'rxConstellationDesc',
+          description: i18n.t('rxConstellationDescEmpty'),
+          fallbackText: i18n.t('rxConstellationFallback'),
+          force: true
+        });
+      }
+      return;
+    }
 
-    if (this.rxCanvasWidth <= 0 || this.rxCanvasHeight <= 0) {
-      this.rxCanvasWidth = canvas.clientWidth;
-      this.rxCanvasHeight = canvas.clientHeight;
+    if (!this.rxCanvasWidth || !this.rxCanvasHeight) {
+      this.rxCanvasWidth = canvas.clientWidth || canvas.width || 0;
+      this.rxCanvasHeight = canvas.clientHeight || canvas.height || 0;
     }
 
     const width = this.rxCanvasWidth;
@@ -1080,98 +1653,261 @@ class AirgapApp {
     const K = this.rxBlockMap.length;
     if (K === 0) return;
 
-    const cols = Math.ceil(Math.sqrt(K * (width / height)));
-    const rows = Math.ceil(K / cols);
+    const MAX_CONSTELLATION_CELLS = 4096;
+    const cellCount = Math.min(K, MAX_CONSTELLATION_CELLS);
+    const cols = Math.max(1, Math.ceil(Math.sqrt(cellCount * (width / height))));
+    const rows = Math.ceil(cellCount / cols);
     const cellW = width / cols;
     const cellH = height / rows;
     const drawW = Math.max(1, cellW - 2);
     const drawH = Math.max(1, cellH - 2);
 
+    const computedAccent = (typeof getComputedStyle === 'function' && document.body)
+      ? getComputedStyle(document.body).getPropertyValue('--neon-cyan').trim()
+      : '';
+    const fountainColor = computedAccent || '#00f0ff';
+
+    const drawCell = (b) => {
+      const col = b % cols;
+      const row = Math.floor(b / cols);
+      const x = col * cellW;
+      const y = row * cellH;
+
+      let state = 0;
+      if (K === cellCount) {
+        state = this.rxBlockMap[b];
+      } else {
+        const start = Math.floor((b * K) / cellCount);
+        const end = Math.max(start + 1, Math.floor(((b + 1) * K) / cellCount));
+        let allResolved = true;
+        let anyActive = false;
+        for (let i = start; i < end; i++) {
+          const s = this.rxBlockMap[i];
+          if (s !== 1) allResolved = false;
+          if (s === 1 || s === 2) anyActive = true;
+        }
+        state = allResolved ? 1 : (anyActive ? 2 : 0);
+      }
+
+      if (state === 1) {
+        ctx.fillStyle = '#39ff14';
+      } else if (state === 2) {
+        ctx.fillStyle = fountainColor;
+      } else {
+        ctx.fillStyle = '#1c2128';
+      }
+
+      ctx.fillRect(x + 1, y + 1, drawW, drawH);
+    };
+
     if (fullRedraw) {
       ctx.clearRect(0, 0, width, height);
-      for (let i = 0; i < K; i++) {
-        const col = i % cols;
-        const row = Math.floor(i / cols);
-        const x = col * cellW;
-        const y = row * cellH;
-
-        const state = this.rxBlockMap[i];
-        if (state === 1) {
-          ctx.fillStyle = '#39ff14';
-        } else if (state === 2) {
-          ctx.fillStyle = '#00f0ff';
-        } else {
-          ctx.fillStyle = '#1c2128';
-        }
-
-        ctx.fillRect(x + 1, y + 1, drawW, drawH);
+      for (let b = 0; b < cellCount; b++) {
+        drawCell(b);
       }
       this.rxCanvasDirty = false;
+      this.rxLastDrawnCount = Math.min(this.rxLastMarkedCount, K);
+      if (this.rxDirtyIndices) this.rxDirtyIndices.length = 0;
+    } else if (this.rxDirtyIndices && this.rxDirtyIndices.length > 0) {
+      if (K === cellCount) {
+        for (let d = 0; d < this.rxDirtyIndices.length; d++) {
+          drawCell(this.rxDirtyIndices[d]);
+        }
+      } else {
+        const drawnBuckets = new Set();
+        for (let d = 0; d < this.rxDirtyIndices.length; d++) {
+          const bucket = Math.floor((this.rxDirtyIndices[d] * cellCount) / K);
+          if (!drawnBuckets.has(bucket)) {
+            drawnBuckets.add(bucket);
+            drawCell(bucket);
+          }
+        }
+      }
+      this.rxDirtyIndices.length = 0;
       this.rxLastDrawnCount = Math.min(this.rxLastMarkedCount, K);
     } else {
       const targetCount = Math.min(this.rxLastMarkedCount, K);
       if (targetCount > this.rxLastDrawnCount) {
-        for (let i = this.rxLastDrawnCount; i < targetCount; i++) {
-          const col = i % cols;
-          const row = Math.floor(i / cols);
-          const x = col * cellW;
-          const y = row * cellH;
-
-          const state = this.rxBlockMap[i];
-          if (state === 1) {
-            ctx.fillStyle = '#39ff14';
-          } else if (state === 2) {
-            ctx.fillStyle = '#00f0ff';
-          } else {
-            ctx.fillStyle = '#1c2128';
-          }
-
-          ctx.fillRect(x + 1, y + 1, drawW, drawH);
+        const startCell = K === cellCount
+          ? this.rxLastDrawnCount
+          : Math.floor((this.rxLastDrawnCount * cellCount) / K);
+        const endCell = K === cellCount
+          ? targetCount - 1
+          : Math.min(cellCount - 1, Math.floor(((targetCount - 1) * cellCount) / K));
+        for (let b = startCell; b <= endCell; b++) {
+          drawCell(b);
         }
         this.rxLastDrawnCount = targetCount;
       }
     }
+
+    if (typeof AirgapA11y !== 'undefined') {
+      let systematicCount = 0;
+      let fountainCount = 0;
+      for (let i = 0; i < K; i++) {
+        const state = this.rxBlockMap[i];
+        if (state === 1) systematicCount++;
+        else if (state === 2) fountainCount++;
+      }
+      this.rxSystematicCount = systematicCount;
+      this.rxFountainCount = fountainCount;
+      const solved = systematicCount + fountainCount;
+      const pendingCount = Math.max(0, K - solved);
+      const percent = Math.round((solved / K) * 100);
+      AirgapA11y.updateCanvasDescription(canvas, {
+        label: i18n.t('rxConstellationLabel'),
+        descriptionId: 'rxConstellationDesc',
+        description: i18n.t('rxConstellationDescActive', {
+          percent,
+          systematic: systematicCount,
+          fountain: fountainCount,
+          pending: pendingCount,
+          total: K
+        }),
+        fallbackText: i18n.t('rxConstellationFallback'),
+        throttleMs: 1000,
+        throttleKey: 'rx-constellation',
+        force: Boolean(forceA11yUpdate) || percent === 0 || percent === 100
+      });
+    }
   }
 
   _onDecodingComplete(result) {
-    this.rxState = 'COMPLETED';
-    this._releaseWakeLock();
-    this._updateRxUIState();
-    this._playChimeSuccess();
-
-    this.rxCompletedBlob = new Blob([result.reconstructedBuffer], { type: result.mimeType });
-    this.rxCompletedName = result.fileName;
+    const isVerified = result.hashMatched === true;
+    this._stopReceiverCamera(isVerified ? 'COMPLETED' : 'VERIFICATION_FAILED');
 
     const banner = document.getElementById('rxCompletionBanner');
     const title = document.getElementById('rxCompletionTitle');
     const shaText = document.getElementById('rxCompletionSha');
+    const btnDownload = document.getElementById('btnDownloadReconstructed');
 
-    title.textContent = i18n.t('rxStatusComplete');
-    shaText.textContent = `SHA-256: ${result.sha256} ${result.hashMatched ? '✓ (Bit-Exact)' : '⚠️ (Mismatch)'}`;
-    banner.classList.add('active');
+    const statusMsg = isVerified
+      ? i18n.t('rxStatusComplete')
+      : i18n.t('rxVerificationFailed');
 
-    Logger.success('RX', `100% RECOVERY COMPLETE in ${(result.durationMs / 1000).toFixed(2)}s! SHA-256: ${result.sha256}`);
+    if (isVerified) {
+      this._playChimeSuccess();
+      this.rxCompletedBlob = new Blob([result.reconstructedBuffer], { type: result.mimeType });
+      this.rxCompletedName = result.fileName;
+
+      if (title) title.textContent = statusMsg;
+      if (shaText) shaText.textContent = `SHA-256: ${result.sha256} ✓ (Bit-Exact)`;
+      if (btnDownload) {
+        btnDownload.disabled = false;
+        if (btnDownload.classList) btnDownload.classList.remove('btn-danger');
+      }
+      if (banner) {
+        banner.classList.remove('verification-failed', 'mismatch');
+        banner.classList.add('active');
+      }
+
+      Logger.success('RX', `100% RECOVERY COMPLETE in ${(result.durationMs / 1000).toFixed(2)}s! SHA-256: ${result.sha256}`);
+    } else {
+      if (typeof this._playErrorTone === 'function') {
+        this._playErrorTone();
+      }
+      this.rxCompletedBlob = null;
+      this.rxCompletedName = '';
+
+      if (title) title.textContent = statusMsg;
+      if (shaText) {
+        const expected = result.expectedSha256 ? ` | Expected: ${result.expectedSha256}` : '';
+        shaText.textContent = `⚠️ ${i18n.t('rxVerificationFailed')} SHA-256: ${result.sha256}${expected}`;
+      }
+      if (btnDownload) btnDownload.disabled = true;
+      if (banner) {
+        banner.classList.add('active', 'verification-failed');
+      }
+
+      Logger.error('RX', `SHA-256 verification failed! Computed: ${result.sha256}, Expected: ${result.expectedSha256 || 'none'}`);
+    }
+
+    if (typeof AirgapA11y !== 'undefined') {
+      const verification = isVerified
+        ? i18n.t('rxVerificationPassed')
+        : i18n.t('rxVerificationFailed');
+      const announceText = i18n.t('rxCompletionAnnounce', {
+        status: statusMsg,
+        name: result.fileName,
+        verification
+      });
+      if (isVerified) {
+        AirgapA11y.announcePolite(announceText, 'rx-complete');
+      } else {
+        AirgapA11y.announceAssertive(announceText, 'rx-complete', { forceRepeat: true });
+      }
+    }
   }
 
-  _updateRxUIState() {
+  _updateRxUIState(options) {
+    const silent = options && options.silent;
     const statusText = document.getElementById('rxStatusText');
+    let statusMsg = '';
     switch (this.rxState) {
       case 'STANDBY':
       case 'SCANNING':
-        statusText.textContent = i18n.t('rxStatusWaiting');
+        statusMsg = i18n.t('rxStatusWaiting');
         break;
       case 'RECEIVING':
-        statusText.textContent = i18n.t('rxStatusReceiving');
+        statusMsg = i18n.t('rxStatusReceiving');
+        break;
+      case 'WAITING_FOR_MANIFEST':
+        statusMsg = i18n.t('rxStatusWaitingManifest');
         break;
       case 'COMPLETED':
-        statusText.textContent = i18n.t('rxStatusComplete');
+      case 'COMPLETED_VERIFIED':
+        statusMsg = i18n.t('rxStatusComplete');
         break;
+      case 'VERIFICATION_FAILED':
+      case 'COMPLETED_MISMATCH':
+        statusMsg = i18n.t('rxStatusHashMismatch');
+        break;
+      case 'ERROR':
+        statusMsg = i18n.t('rxStatusError');
+        break;
+    }
+    if (statusText && statusMsg) {
+      statusText.textContent = statusMsg;
+    }
+    if (!silent && statusMsg && typeof AirgapA11y !== 'undefined') {
+      AirgapA11y.announcePolite(statusMsg, 'rx-status');
     }
   }
 
   // ==========================================
   // UTILITY SUITE
   // ==========================================
+  _bindUtilityFilePicker({ inputEl, browseBtn, nameDisplayEl, clearBtn, resultsEl, formatLabel, onClear }) {
+    if (browseBtn) {
+      browseBtn.addEventListener('click', () => {
+        this._vibrate(10);
+        inputEl.click();
+      });
+    }
+
+    inputEl.addEventListener('change', () => {
+      if (inputEl.files && inputEl.files.length > 0) {
+        nameDisplayEl.textContent = formatLabel(inputEl.files);
+        nameDisplayEl.style.display = 'block';
+        if (clearBtn) clearBtn.style.display = 'inline-flex';
+      }
+    });
+
+    if (clearBtn) {
+      clearBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this._vibrate(10);
+        inputEl.value = '';
+        nameDisplayEl.textContent = '';
+        nameDisplayEl.style.display = 'none';
+        clearBtn.style.display = 'none';
+        resultsEl.replaceChildren();
+        if (onClear) onClear();
+      });
+    }
+  }
+
   _bindUtilitiesUI() {
     // 1. File Splitter
     const splitInput = document.getElementById('splitFileInput');
@@ -1189,12 +1925,15 @@ class AirgapApp {
 
     let currentSplitParts = [];
 
-    if (btnBrowseSplit) {
-      btnBrowseSplit.addEventListener('click', () => {
-        this._vibrate(10);
-        splitInput.click();
-      });
-    }
+    this._bindUtilityFilePicker({
+      inputEl: splitInput,
+      browseBtn: btnBrowseSplit,
+      nameDisplayEl: splitFileNameDisplay,
+      clearBtn: btnClearSplit,
+      resultsEl: splitResults,
+      formatLabel: (files) => `📄 ${files[0].name} (${AirgapUtilities.formatBytes(files[0].size)})`,
+      onClear: () => { currentSplitParts = []; }
+    });
 
     if (splitModeSelect) {
       splitModeSelect.addEventListener('change', () => {
@@ -1208,32 +1947,10 @@ class AirgapApp {
       });
     }
 
-    splitInput.addEventListener('change', () => {
-      if (splitInput.files && splitInput.files.length > 0) {
-        splitFileNameDisplay.textContent = `📄 ${splitInput.files[0].name} (${AirgapUtilities.formatBytes(splitInput.files[0].size)})`;
-        splitFileNameDisplay.style.display = 'block';
-        if (btnClearSplit) btnClearSplit.style.display = 'inline-flex';
-      }
-    });
-
-    if (btnClearSplit) {
-      btnClearSplit.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this._vibrate(10);
-        splitInput.value = '';
-        splitFileNameDisplay.textContent = '';
-        splitFileNameDisplay.style.display = 'none';
-        btnClearSplit.style.display = 'none';
-        splitResults.innerHTML = '';
-        currentSplitParts = [];
-      });
-    }
-
     btnSplit.addEventListener('click', async () => {
       this._vibrate(15);
       if (!splitInput.files || splitInput.files.length === 0) {
-        alert(i18n.t('browseSingle'));
+        this.showToast(i18n.t('browseSingle'), 'warn');
         return;
       }
       const file = splitInput.files[0];
@@ -1245,7 +1962,7 @@ class AirgapApp {
           const countVal = parseInt(splitCount.value, 10);
           if (isNaN(countVal) || countVal < 1 || countVal > 100) {
             Logger.error('TOOLS', 'Smart Split failed: count must be between 1 and 100.');
-            alert(i18n.t('errorSplitCountRange'));
+            this.showToast(i18n.t('errorSplitCountRange'), 'error');
             return;
           }
           Logger.info('TOOLS', `Splitting ${file.name} into ${countVal} equal parts...`);
@@ -1254,7 +1971,7 @@ class AirgapApp {
           const val = parseFloat(splitSize.value);
           if (isNaN(val) || val < 1 || val > 1024) {
             Logger.error('TOOLS', 'Split failed: part size must be between 1 and 1024.');
-            alert(i18n.t('errorSplitRange'));
+            this.showToast(i18n.t('errorSplitRange'), 'error');
             return;
           }
           const unit = splitUnit.value;
@@ -1306,14 +2023,24 @@ class AirgapApp {
         splitResults.appendChild(hintDiv);
         splitResults.appendChild(listEl);
 
+        if (typeof AirgapA11y !== 'undefined') {
+          AirgapA11y.announcePolite(
+            i18n.t('splitResultAnnounce', {
+              parts: res.totalParts,
+              size: AirgapUtilities.formatBytes(zipBlob.size)
+            }),
+            'util-split'
+          );
+        }
+
         Logger.success('TOOLS', `File split successfully into ${res.totalParts} parts.`);
       } catch (err) {
         if (err.message === 'MAX_PARTS_EXCEEDED') {
           Logger.error('TOOLS', `Split failed: generated ${err.partCount} parts (exceeds max 100 limit).`);
-          alert(i18n.t('errorSplitMaxParts', { count: err.partCount }));
+          this.showToast(i18n.t('errorSplitMaxParts', { count: err.partCount }), 'error');
         } else {
           Logger.error('TOOLS', 'Split error: ' + err.message);
-          alert(i18n.t('errorSplitRange'));
+          this.showToast(i18n.t('errorSplitRange'), 'error');
         }
       }
     });
@@ -1326,38 +2053,19 @@ class AirgapApp {
     const btnClearMerge = document.getElementById('btnClearMergeFiles');
     const mergeFileNamesDisplay = document.getElementById('mergeFileNamesDisplay');
 
-    if (btnBrowseMerge) {
-      btnBrowseMerge.addEventListener('click', () => {
-        this._vibrate(10);
-        mergeInput.click();
-      });
-    }
-
-    mergeInput.addEventListener('change', () => {
-      if (mergeInput.files && mergeInput.files.length > 0) {
-        mergeFileNamesDisplay.textContent = `📁 ${mergeInput.files.length} part files selected`;
-        mergeFileNamesDisplay.style.display = 'block';
-        if (btnClearMerge) btnClearMerge.style.display = 'inline-flex';
-      }
+    this._bindUtilityFilePicker({
+      inputEl: mergeInput,
+      browseBtn: btnBrowseMerge,
+      nameDisplayEl: mergeFileNamesDisplay,
+      clearBtn: btnClearMerge,
+      resultsEl: mergeResults,
+      formatLabel: (files) => `📁 ${files.length} part files selected`
     });
-
-    if (btnClearMerge) {
-      btnClearMerge.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this._vibrate(10);
-        mergeInput.value = '';
-        mergeFileNamesDisplay.textContent = '';
-        mergeFileNamesDisplay.style.display = 'none';
-        btnClearMerge.style.display = 'none';
-        mergeResults.replaceChildren();
-      });
-    }
 
     btnMerge.addEventListener('click', async () => {
       this._vibrate(15);
       if (!mergeInput.files || mergeInput.files.length === 0) {
-        alert(i18n.t('browseMultiple'));
+        this.showToast(i18n.t('browseMultiple'), 'warn');
         return;
       }
       try {
@@ -1382,14 +2090,25 @@ class AirgapApp {
           Logger.warn('TOOLS', 'Merged files without .part1, .part2 naming.');
         }
 
+        if (typeof AirgapA11y !== 'undefined') {
+          const mergeKey = merged.hasUnnumberedFiles ? 'mergeResultUnnumberedAnnounce' : 'mergeResultAnnounce';
+          AirgapA11y.announcePolite(
+            i18n.t(mergeKey, {
+              name: merged.name,
+              size: AirgapUtilities.formatBytes(merged.size)
+            }),
+            'util-merge'
+          );
+        }
+
         Logger.success('TOOLS', `Assembled unified file: ${merged.name}`);
       } catch (err) {
         if (err.message === 'MAX_100_PARTS') {
           Logger.error('TOOLS', 'Merge failed: exceeds 100 parts limit.');
-          alert(i18n.t('errorMergerMax100'));
+          this.showToast(i18n.t('errorMergerMax100'), 'error');
         } else {
           Logger.error('TOOLS', 'Merge error: ' + err.message);
-          alert(err.message);
+          this.showToast(err.message, 'error');
         }
       }
     });
@@ -1404,45 +2123,26 @@ class AirgapApp {
     const btnClearOpt = document.getElementById('btnClearOptImage');
     const optImageNameDisplay = document.getElementById('optImageNameDisplay');
 
-    if (btnBrowseOpt) {
-      btnBrowseOpt.addEventListener('click', () => {
-        this._vibrate(10);
-        imgInput.click();
-      });
-    }
-
-    imgInput.addEventListener('change', () => {
-      if (imgInput.files && imgInput.files.length > 0) {
-        optImageNameDisplay.textContent = `🖼️ ${imgInput.files[0].name} (${AirgapUtilities.formatBytes(imgInput.files[0].size)})`;
-        optImageNameDisplay.style.display = 'block';
-        if (btnClearOpt) btnClearOpt.style.display = 'inline-flex';
-      }
+    this._bindUtilityFilePicker({
+      inputEl: imgInput,
+      browseBtn: btnBrowseOpt,
+      nameDisplayEl: optImageNameDisplay,
+      clearBtn: btnClearOpt,
+      resultsEl: optResults,
+      formatLabel: (files) => `🖼️ ${files[0].name} (${AirgapUtilities.formatBytes(files[0].size)})`
     });
-
-    if (btnClearOpt) {
-      btnClearOpt.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this._vibrate(10);
-        imgInput.value = '';
-        optImageNameDisplay.textContent = '';
-        optImageNameDisplay.style.display = 'none';
-        btnClearOpt.style.display = 'none';
-        optResults.replaceChildren();
-      });
-    }
 
     btnOpt.addEventListener('click', async () => {
       this._vibrate(15);
       if (!imgInput.files || imgInput.files.length === 0) {
-        alert(i18n.t('browseSingle'));
+        this.showToast(i18n.t('browseSingle'), 'warn');
         return;
       }
       const file = imgInput.files[0];
       const rawQ = parseInt(qualityInput.value, 10);
       if (isNaN(rawQ) || rawQ < 10 || rawQ > 100) {
         Logger.error('TOOLS', 'Image optimization failed: Quality must be an integer between 10 and 100.');
-        alert(i18n.t('errorQualityRange'));
+        this.showToast(i18n.t('errorQualityRange'), 'error');
         return;
       }
       const fmt = formatSelect.value;
@@ -1490,11 +2190,24 @@ class AirgapApp {
         optResults.appendChild(origRow);
         optResults.appendChild(optRow);
         optResults.appendChild(optLink);
+
+        if (typeof AirgapA11y !== 'undefined') {
+          const optKey = res.isReduced ? 'optResultAnnounceReduced' : 'optResultAnnounceLarger';
+          AirgapA11y.announcePolite(
+            i18n.t(optKey, {
+              name: res.name,
+              orig: AirgapUtilities.formatBytes(res.originalSize),
+              opt: AirgapUtilities.formatBytes(res.optimizedSize),
+              pct: res.percentChange
+            }),
+            'util-opt'
+          );
+        }
         
         Logger.success('TOOLS', `Image processed: ${percentText}`);
       } catch (err) {
         Logger.error('TOOLS', 'Image optimization error: ' + err.message);
-        alert(i18n.t('errorQualityRange'));
+        this.showToast(i18n.t('errorQualityRange'), 'error');
       }
     });
   }
@@ -1502,49 +2215,209 @@ class AirgapApp {
   // ==========================================
   // SETTINGS & LOGS
   // ==========================================
+  _loadPreferences() {
+    let storedTheme = null;
+    let storedSound = null;
+    let storedVolume = null;
+
+    try {
+      storedTheme = localStorage.getItem(this.storageKeys.theme);
+      storedSound = localStorage.getItem(this.storageKeys.sound);
+      storedVolume = localStorage.getItem(this.storageKeys.volume);
+    } catch (e) {
+      // Restricted browser mode: fall back to safe defaults
+    }
+
+    this.theme = (typeof storedTheme === 'string' && this.allowedThemes.includes(storedTheme))
+      ? storedTheme
+      : 'default';
+
+    if (storedSound === 'true') {
+      this.audioEnabled = true;
+    } else if (storedSound === 'false') {
+      this.audioEnabled = false;
+    } else {
+      this.audioEnabled = false;
+    }
+
+    let volumePercent = 30;
+    if (typeof storedVolume === 'string' && storedVolume.trim() !== '') {
+      const parsed = Number(storedVolume);
+      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 100) {
+        volumePercent = Math.round(parsed);
+      }
+    }
+    this.audioVolume = volumePercent / 100;
+
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.setAttribute('data-theme', this.theme);
+    }
+  }
+
+  _savePreference(key, value) {
+    try {
+      localStorage.setItem(key, String(value));
+    } catch (e) {
+      // Ignore storage errors in restricted browser modes
+    }
+  }
+
   _bindSettingsAndLogs() {
     const themeSelect = document.getElementById('prefThemeSelect');
     const soundToggle = document.getElementById('prefSoundToggle');
+    const reducedMotionToggle = document.getElementById('prefReducedMotionToggle');
+    const motionToggleBtn = document.getElementById('motionToggleBtn');
     const volumeSlider = document.getElementById('prefVolumeSlider');
     const volumeVal = document.getElementById('prefVolumeVal');
     const btnClearLogs = document.getElementById('btnClearLogs');
     const btnExportLogs = document.getElementById('btnExportLogs');
     const logFilter = document.getElementById('logsFilterSelect');
 
-    themeSelect.addEventListener('change', (e) => {
-      this._vibrate(10);
-      document.body.setAttribute('data-theme', e.target.value);
-    });
+    let hasReducedMotionOverride = false;
+    let isReducedMotion = false;
+    try {
+      const storedMotion = localStorage.getItem('airgap_reduced_motion');
+      if (storedMotion === 'true' || storedMotion === 'false') {
+        hasReducedMotionOverride = true;
+        isReducedMotion = storedMotion === 'true';
+      } else if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        isReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      }
+    } catch (e) {
+      if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        isReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      }
+    }
 
-    soundToggle.addEventListener('change', (e) => {
-      this._vibrate(10);
-      this.audioEnabled = e.target.checked;
-    });
+    const applyReducedMotionState = (reduced, persist = false) => {
+      isReducedMotion = Boolean(reduced);
+      if (document.body) {
+        if (document.body.dataset) {
+          document.body.dataset.reducedMotion = String(isReducedMotion);
+        } else if (typeof document.body.setAttribute === 'function') {
+          document.body.setAttribute('data-reduced-motion', String(isReducedMotion));
+        }
+      }
+      if (persist) {
+        hasReducedMotionOverride = true;
+        try {
+          localStorage.setItem('airgap_reduced_motion', String(isReducedMotion));
+        } catch (e) {}
+      }
+      if (reducedMotionToggle) {
+        reducedMotionToggle.checked = isReducedMotion;
+      }
+      if (motionToggleBtn) {
+        motionToggleBtn.setAttribute('aria-pressed', String(isReducedMotion));
+        motionToggleBtn.textContent =
+          typeof i18n !== 'undefined' && typeof i18n.t === 'function'
+            ? i18n.t(isReducedMotion ? 'motionToggleOff' : 'motionToggleOn')
+            : isReducedMotion
+              ? 'MOTION: OFF'
+              : 'MOTION: ON';
+      }
+    };
 
-    if (volumeSlider) {
-      volumeSlider.addEventListener('input', (e) => {
-        this.audioVolume = parseInt(e.target.value, 10) / 100;
-        if (volumeVal) volumeVal.textContent = `${e.target.value}%`;
+    applyReducedMotionState(isReducedMotion, false);
+
+    if (motionToggleBtn) {
+      motionToggleBtn.addEventListener('click', () => {
+        this._vibrate(10);
+        applyReducedMotionState(!isReducedMotion, true);
       });
     }
 
-    btnClearLogs.addEventListener('click', () => {
-      this._vibrate(15);
-      if (confirm(i18n.t('confirmClearLogs'))) {
-        Logger.clear();
+    if (reducedMotionToggle) {
+      reducedMotionToggle.addEventListener('change', (e) => {
+        this._vibrate(10);
+        applyReducedMotionState(e.target.checked, true);
+      });
+    }
+
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+      if (typeof mql.addEventListener === 'function') {
+        mql.addEventListener('change', (event) => {
+          if (!hasReducedMotionOverride) {
+            applyReducedMotionState(event.matches, false);
+          }
+        });
       }
-    });
+    }
 
-    btnExportLogs.addEventListener('click', () => {
-      this._vibrate(15);
-      const details = Logger.downloadLogFile();
-      alert(i18n.t('exportLogSuccess', { lines: details.linesCount, sizeKB: details.sizeKB, format: details.format }));
-    });
+    if (typeof i18n !== 'undefined' && typeof i18n.onLanguageChange === 'function') {
+      i18n.onLanguageChange(() => {
+        if (motionToggleBtn) {
+          motionToggleBtn.textContent = i18n.t(isReducedMotion ? 'motionToggleOff' : 'motionToggleOn');
+        }
+      });
+    }
 
-    logFilter.addEventListener('change', () => {
-      this._vibrate(10);
-      this._refreshLogViewer();
-    });
+    // Sync DOM controls with loaded preferences
+    const volumePercent = Math.round(this.audioVolume * 100);
+    if (themeSelect) {
+      themeSelect.value = this.theme;
+      themeSelect.addEventListener('change', (e) => {
+        this._vibrate(10);
+        const nextTheme = this.allowedThemes.includes(e.target.value) ? e.target.value : 'default';
+        this.theme = nextTheme;
+        if (document.body) {
+          document.body.setAttribute('data-theme', nextTheme);
+        }
+        this._savePreference(this.storageKeys.theme, nextTheme);
+        if (this.rxBlockMap) {
+          this._renderConstellation(true);
+        }
+      });
+    }
+
+    if (soundToggle) {
+      soundToggle.checked = this.audioEnabled;
+      soundToggle.addEventListener('change', (e) => {
+        this._vibrate(10);
+        this.audioEnabled = Boolean(e.target.checked);
+        this._savePreference(this.storageKeys.sound, this.audioEnabled);
+      });
+    }
+
+    if (volumeVal) {
+      volumeVal.textContent = `${volumePercent}%`;
+    }
+
+    if (volumeSlider) {
+      volumeSlider.value = String(volumePercent);
+      volumeSlider.addEventListener('input', (e) => {
+        const parsed = parseInt(e.target.value, 10);
+        const safePercent = (Number.isFinite(parsed) && parsed >= 0 && parsed <= 100) ? parsed : 30;
+        this.audioVolume = safePercent / 100;
+        if (volumeVal) volumeVal.textContent = `${safePercent}%`;
+        this._savePreference(this.storageKeys.volume, safePercent);
+      });
+    }
+
+    if (btnClearLogs) {
+      btnClearLogs.addEventListener('click', () => {
+        this._vibrate(15);
+        if (confirm(i18n.t('confirmClearLogs'))) {
+          Logger.clear();
+        }
+      });
+    }
+
+    if (btnExportLogs) {
+      btnExportLogs.addEventListener('click', () => {
+        this._vibrate(15);
+        const details = Logger.downloadLogFile();
+        this.showToast(i18n.t('exportLogSuccess', { lines: details.linesCount, sizeKB: details.sizeKB, format: details.format }), 'success');
+      });
+    }
+
+    if (logFilter) {
+      logFilter.addEventListener('change', () => {
+        this._vibrate(10);
+        this._refreshLogViewer();
+      });
+    }
   }
 
   _initLogViewer() {
@@ -1580,13 +2453,11 @@ class AirgapApp {
   }
 }
 
-if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { AirgapApp };
+} else if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('DOMContentLoaded', () => {
     window.app = new AirgapApp();
     window.app.init();
   });
-}
-
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { AirgapApp };
 }

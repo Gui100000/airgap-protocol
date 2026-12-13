@@ -5,6 +5,13 @@
 
 const OPTX_MAGIC = 0x5854504F; // "OPTX" in Little-Endian ('O'=0x4F, 'P'=0x50, 'T'=0x54, 'X'=0x58)
 const HEADER_SIZE = 20;
+const MAX_DECOMPRESSED_BYTES = 100 * 1024 * 1024; // 100 MB hard ceiling
+
+const MIN_BLOCKS_K = 1;
+const MAX_BLOCKS_K = 65536;
+const MIN_CHUNK_SIZE = 1;
+const MAX_CHUNK_SIZE = 4096;
+const MAX_TRANSFER_BYTES = 64 * 1024 * 1024; // 64 MiB
 
 const FLAGS = {
   SYSTEMATIC: 0x0001,
@@ -15,6 +22,31 @@ const FLAGS = {
 };
 
 class ProtocolEngine {
+  static get LIMITS() {
+    return {
+      MIN_BLOCKS_K,
+      MAX_BLOCKS_K,
+      MIN_CHUNK_SIZE,
+      MAX_CHUNK_SIZE,
+      MAX_TRANSFER_BYTES
+    };
+  }
+
+  static isValidBlocksK(totalBlocksK) {
+    return Number.isInteger(totalBlocksK) && totalBlocksK >= MIN_BLOCKS_K && totalBlocksK <= MAX_BLOCKS_K;
+  }
+
+  static isValidChunkSize(chunkSize) {
+    return Number.isInteger(chunkSize) && chunkSize >= MIN_CHUNK_SIZE && chunkSize <= MAX_CHUNK_SIZE;
+  }
+
+  static isValidTransferBounds(totalBlocksK, chunkSize) {
+    return (
+      ProtocolEngine.isValidBlocksK(totalBlocksK) &&
+      ProtocolEngine.isValidChunkSize(chunkSize) &&
+      totalBlocksK * chunkSize <= MAX_TRANSFER_BYTES
+    );
+  }
   /**
    * Generates a deterministic 32-bit File ID from file name, size and timestamp/hash.
    */
@@ -79,6 +111,18 @@ class ProtocolEngine {
     const payloadLen = view.getUint16(16, true);
     const flags = view.getUint16(18, true);
 
+    if (!ProtocolEngine.isValidBlocksK(totalBlocksK)) {
+      return null; // Out-of-bounds totalBlocksK
+    }
+
+    if (flags & FLAGS.MANIFEST) {
+      if (payloadLen < 1 || payloadLen > MAX_CHUNK_SIZE) {
+        return null; // Invalid manifest payload length
+      }
+    } else if (!ProtocolEngine.isValidTransferBounds(totalBlocksK, payloadLen)) {
+      return null; // Out-of-bounds chunk size or transfer size
+    }
+
     if (uint8.byteLength < HEADER_SIZE + payloadLen) {
       return null; // Incomplete packet frame
     }
@@ -123,6 +167,22 @@ class ProtocolEngine {
       const decoder = new TextDecoder();
       const jsonStr = decoder.decode(payloadUint8);
       const m = JSON.parse(jsonStr);
+
+      if (!m || typeof m !== 'object' || Array.isArray(m)) {
+        return null;
+      }
+
+      if (!ProtocolEngine.isValidTransferBounds(m.k, m.c)) {
+        return null;
+      }
+
+      if (
+        !Number.isInteger(m.s) || m.s < 1 || m.s > MAX_TRANSFER_BYTES ||
+        !Number.isInteger(m.o) || m.o < 1 || m.o > MAX_TRANSFER_BYTES
+      ) {
+        return null;
+      }
+
       return {
         fileName: m.n,
         fileSize: m.s,
@@ -235,6 +295,43 @@ class ProtocolEngine {
   }
 
   /**
+   * Pipes a Uint8Array through a TransformStream and concatenates output chunks.
+   * When maxBytes is provided, enforces a hard streaming byte ceiling before buffering.
+   */
+  static async _runTransformStream(stream, uint8, maxBytes = null) {
+    const writer = stream.writable.getWriter();
+    const writePromise = Promise.resolve(writer.write(uint8)).catch(() => {});
+    const closePromise = Promise.resolve(writer.close()).catch(() => {});
+    const reader = stream.readable.getReader();
+    const chunks = [];
+    let totalLen = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (maxBytes !== null && totalLen + value.byteLength > maxBytes) {
+        const limitError = new Error(
+          `Decompressed payload exceeds maximum allowed size (${maxBytes} bytes)`
+        );
+        await Promise.allSettled([
+          typeof reader.cancel === 'function' ? reader.cancel(limitError) : Promise.resolve(),
+          typeof writer.abort === 'function' ? writer.abort(limitError) : Promise.resolve()
+        ]);
+        throw limitError;
+      }
+      chunks.push(value);
+      totalLen += value.byteLength;
+    }
+    await Promise.allSettled([writePromise, closePromise]);
+    const result = new Uint8Array(totalLen);
+    let offset = 0;
+    for (const chunk of chunks) {
+      result.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return result;
+  }
+
+  /**
    * Compresses an ArrayBuffer using native CompressionStream ('deflate-raw').
    */
   static async compress(dataBuffer) {
@@ -242,25 +339,7 @@ class ProtocolEngine {
     if (typeof CompressionStream !== 'undefined') {
       try {
         const cs = new CompressionStream('deflate-raw');
-        const writer = cs.writable.getWriter();
-        writer.write(uint8);
-        writer.close();
-        const reader = cs.readable.getReader();
-        const chunks = [];
-        let totalLen = 0;
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          chunks.push(value);
-          totalLen += value.byteLength;
-        }
-        const result = new Uint8Array(totalLen);
-        let offset = 0;
-        for (const chunk of chunks) {
-          result.set(chunk, offset);
-          offset += chunk.byteLength;
-        }
-        return result;
+        return await ProtocolEngine._runTransformStream(cs, uint8);
       } catch (e) {
         console.warn('CompressionStream failed, returning uncompressed:', e);
       }
@@ -269,46 +348,57 @@ class ProtocolEngine {
   }
 
   /**
-   * Decompresses an ArrayBuffer using native DecompressionStream ('deflate-raw').
+   * Decompresses an ArrayBuffer using native DecompressionStream ('deflate-raw')
+   * while enforcing a hard streaming byte ceiling.
    */
-  static async decompress(compressedBuffer) {
+  static async decompress(compressedBuffer, maxBytes = MAX_DECOMPRESSED_BYTES) {
+    let effectiveMaxBytes = MAX_DECOMPRESSED_BYTES;
+    if (maxBytes !== undefined && maxBytes !== null) {
+      if (typeof maxBytes !== 'number' || Number.isNaN(maxBytes) || maxBytes < 0) {
+        throw new Error(`Invalid decompression size limit: ${maxBytes}`);
+      }
+      effectiveMaxBytes = Math.min(Math.floor(maxBytes), MAX_DECOMPRESSED_BYTES);
+    }
+
     const uint8 = compressedBuffer instanceof Uint8Array ? compressedBuffer : new Uint8Array(compressedBuffer);
     if (typeof DecompressionStream !== 'undefined') {
       try {
         const ds = new DecompressionStream('deflate-raw');
-        const writer = ds.writable.getWriter();
-        writer.write(uint8);
-        writer.close();
-        const reader = ds.readable.getReader();
-        const chunks = [];
-        let totalLen = 0;
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          chunks.push(value);
-          totalLen += value.byteLength;
-        }
-        const result = new Uint8Array(totalLen);
-        let offset = 0;
-        for (const chunk of chunks) {
-          result.set(chunk, offset);
-          offset += chunk.byteLength;
-        }
-        return result;
+        return await ProtocolEngine._runTransformStream(ds, uint8, effectiveMaxBytes);
       } catch (e) {
         console.error('DecompressionStream failed:', e);
         throw e;
       }
     }
-    return new Uint8Array(compressedBuffer);
+    if (uint8.byteLength > effectiveMaxBytes) {
+      throw new Error(`Decompressed payload exceeds maximum allowed size (${effectiveMaxBytes} bytes)`);
+    }
+    return new Uint8Array(uint8);
   }
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { OPTX_MAGIC, HEADER_SIZE, FLAGS, ProtocolEngine };
+  module.exports = {
+    OPTX_MAGIC,
+    HEADER_SIZE,
+    MAX_DECOMPRESSED_BYTES,
+    MIN_BLOCKS_K,
+    MAX_BLOCKS_K,
+    MIN_CHUNK_SIZE,
+    MAX_CHUNK_SIZE,
+    MAX_TRANSFER_BYTES,
+    FLAGS,
+    ProtocolEngine
+  };
 } else if (typeof window !== 'undefined') {
   window.OPTX_MAGIC = OPTX_MAGIC;
   window.HEADER_SIZE = HEADER_SIZE;
+  window.MAX_DECOMPRESSED_BYTES = MAX_DECOMPRESSED_BYTES;
+  window.MIN_BLOCKS_K = MIN_BLOCKS_K;
+  window.MAX_BLOCKS_K = MAX_BLOCKS_K;
+  window.MIN_CHUNK_SIZE = MIN_CHUNK_SIZE;
+  window.MAX_CHUNK_SIZE = MAX_CHUNK_SIZE;
+  window.MAX_TRANSFER_BYTES = MAX_TRANSFER_BYTES;
   window.FLAGS = FLAGS;
   window.ProtocolEngine = ProtocolEngine;
 }

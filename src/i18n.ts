@@ -1,21 +1,23 @@
 export type Lang = 'en' | 'it';
 
-const DICTIONARY = {
+const DICTIONARY: Record<Lang, Record<string, string>> = {
   en: {
     // Header & Navigation
     brandTitle: 'AIRGAP PROTOCOL',
     offlineAirgapped: '100% AIR-GAPPED (OFFLINE)',
     offlineReady: '100% OFFLINE READY',
-    offlineCaching: 'PREPARING OFFLINE...',
+    offlineCaching: 'CACHING ASSETS...',
     tabTransmitter: 'Transmitter (TX)',
     tabReceiver: 'Receiver (RX)',
+    tabTx: 'Transmitter (TX)',
+    tabRx: 'Receiver (RX)',
     footerText: 'AirGap Protocol · 100% Offline · Zero External Network Requests',
 
     // Transmitter Header & Dropzone
     txTitle: 'Optical Transmitter',
     txSubtitle: 'Send files offline using animated QR codes.',
     dropzonePrompt: 'Drag & Drop file(s) here, paste clipboard (Ctrl+V), or browse',
-    dropzoneHint: 'Up to 30 MB recommended (max 100 MB)',
+    dropzoneHint: 'Single or multiple files (auto-packed as .zip) · up to 30 MB recommended (max 100 MB)',
 
     // File Metadata
     metaFilename: 'Filename',
@@ -47,6 +49,7 @@ const DICTIONARY = {
     // Advanced Settings
     advancedSettings: 'Advanced Settings',
     fpsLabel: 'Frame Rate (FPS)',
+    txHighFpsWarning: 'Warning: >25 FPS is not recommended on smartphones with slower cameras.',
     chunkLabel: 'Data per QR Frame',
     chunkOpt500: '500 B / frame (Easy scan)',
     chunkOpt650: '650 B / frame (Balanced)',
@@ -85,7 +88,10 @@ const DICTIONARY = {
     statFrameReady: 'READY',
     statFrameRecovery: 'Recovery #{num}',
 
-    // Inline Oversized File Recovery
+    // Size Validation & Inline Oversized File Recovery
+    warnOver30Mb: 'Notice: Files over 30 MB may take several minutes to transfer optically. Consider splitting.',
+    errorOver100Mb: 'Error: Total file size ({size}) exceeds 100 MB limit. Drop a smaller file to continue.',
+    toastUploadSkipped: 'Upload skipped: {size} exceeds the 100 MB limit. Previous selection preserved.',
     recoveryWarnTitle: 'Large file detected ({size})',
     recoveryWarnDesc: 'Files over 30 MB take longer to scan optically. Split into 25 MB parts or compress right here for a faster transfer.',
     recoveryErrTitle: 'File exceeds 100 MB limit ({size})',
@@ -109,14 +115,28 @@ const DICTIONARY = {
     rxSubtitle: 'Scan animated QR codes with your camera or uploaded photos. Join at any point — missed frames are recovered automatically.',
     rxCameraSelectLabel: 'Select camera',
     rxDecoderLabel: 'Scanner Engine',
+    rxBackendLabel: 'Scanner Engine',
     rxDecoderAuto: 'Automatic (Hardware + Offline Fallback)',
     rxDecoderWasm: 'Offline Software Scanner',
     rxBtnStartCam: 'START CAMERA SCANNER',
+    rxStartCam: 'START CAMERA SCANNER',
     rxBtnStopCam: 'STOP CAMERA',
+    rxStopCam: 'STOP CAMERA',
     rxBtnTorch: 'TORCH',
+    rxTorch: 'TORCH',
     rxBtnTorchOn: 'TORCH: ON',
+    rxTorchOn: 'TORCH: ON',
     rxBtnReset: 'RESET SESSION',
+    rxResetBtn: 'RESET SESSION',
+    rxNewTransferBtn: 'NEW TRANSFER',
     rxBtnSnapshot: 'Decode QR Photo(s)',
+    rxUploadSnapshot: 'Decode QR Photo(s)',
+    rxSnapshotHint: 'Select one or more QR photos to decode without a camera',
+    rxCameraAutoStopped: 'Camera auto-stopped at 100%',
+    errorCameraPermission: 'Camera access was denied or not available. Use snapshot upload or grant camera permissions.',
+    errorCameraHttpsGuidance: 'Camera unavailable or permission denied. Ensure this page is served over HTTPS (or localhost) and camera access is allowed, or upload a QR snapshot image instead.',
+    btnUseSnapshotFallback: 'Upload QR Snapshot Instead',
+    torchNotAvailable: 'Torch/Flash not supported on this device or front camera.',
     rxStatusWaiting: 'Ready to scan QR frames...',
     rxStatusRequestingCam: 'Requesting camera access (autofocus enabled)...',
     rxStatusScanning: 'Scanning — align the QR code inside the frame.',
@@ -126,24 +146,39 @@ const DICTIONARY = {
     rxStatusComplete: 'Transfer complete and file integrity verified!',
     rxStatusFailed: 'Could not save file: {error}',
     rxStatusCleared: 'Session cleared. Ready to scan QR frames...',
+    rxStatusReset: 'Session cleared. Ready to scan QR frames...',
+    rxSnapshotBatchSummary: 'Scanned {total} images: {decoded} QR decoded, {failed} unreadable',
+    rxSnapshotBatchZero: 'Warning: Scanned {total} image(s) — 0 valid AirGap QR codes detected.',
 
     // Receiver Telemetry
     rxTelemetryTitle: 'Transfer Progress',
     rxTelemetrySubtitle: 'Live scan progress and automatic file verification.',
     rxActiveEngine: 'Scanner:',
+    rxActiveDecoder: 'Scanner:',
     rxEngineInit: 'Ready',
     rxEngineNative: 'Hardware Scanner',
     rxEngineOffline: 'Offline Scanner',
     rxProgressTitle: 'Transfer Progress',
+    rxProgressHeading: 'Transfer Progress',
     rxStatScanRate: 'Scan Rate',
     rxStatPartsReceived: 'Parts Received',
+    rxStatUnique: 'Parts Received',
     rxStatDuplicates: 'Duplicates Skipped',
     rxStatTransferId: 'Transfer ID',
+    rxStatSession: 'Transfer ID',
+    rxConstellationTitle: 'Received Parts Map',
+    legendSystematic: 'Direct Parts',
+    legendFountain: 'Recovered Parts',
+    legendMissing: 'Pending',
 
     // Receiver Completion Card
     rxCompletionHeader: 'FILE VERIFIED — READY TO SAVE',
     rxCompletionSize: 'Exact Size',
     rxBtnDownload: 'SAVE VERIFIED FILE',
+    rxDownloadBtn: 'SAVE VERIFIED FILE',
+    rxExtractedFilesHeading: 'Extracted Files ({count})',
+    btnSaveFile: 'SAVE',
+    btnSaveAllZip: 'SAVE ALL (.ZIP)',
   },
   it: {
     // Header & Navigation
@@ -153,13 +188,15 @@ const DICTIONARY = {
     offlineCaching: 'PREPARAZIONE OFFLINE...',
     tabTransmitter: 'Trasmettitore (TX)',
     tabReceiver: 'Ricevitore (RX)',
+    tabTx: 'Trasmettitore (TX)',
+    tabRx: 'Ricevitore (RX)',
     footerText: 'AirGap Protocol · 100% Offline · Zero Richieste di Rete Esterne',
 
     // Transmitter Header & Dropzone
     txTitle: 'Trasmettitore Ottico',
     txSubtitle: 'Invia file offline tramite codici QR animati.',
     dropzonePrompt: 'Trascina qui i file, incolla da appunti (Ctrl+V) o sfoglia',
-    dropzoneHint: 'Consigliato fino a 30 MB (massimo 100 MB)',
+    dropzoneHint: 'File singolo o multipli (archiviati in .zip) · consigliato fino a 30 MB (massimo 100 MB)',
 
     // File Metadata
     metaFilename: 'Nome File',
@@ -191,6 +228,7 @@ const DICTIONARY = {
     // Advanced Settings
     advancedSettings: 'Impostazioni Avanzate',
     fpsLabel: 'Frequenza Frame (FPS)',
+    txHighFpsWarning: 'Avviso: >25 FPS non è consigliato su smartphone con fotocamere più lente.',
     chunkLabel: 'Dati per Frame QR',
     chunkOpt500: '500 B / frame (Scansione facile)',
     chunkOpt650: '650 B / frame (Bilanciato)',
@@ -229,7 +267,10 @@ const DICTIONARY = {
     statFrameReady: 'PRONTO',
     statFrameRecovery: 'Recupero #{num}',
 
-    // Inline Oversized File Recovery
+    // Size Validation & Inline Oversized File Recovery
+    warnOver30Mb: 'Avviso: File superiori a 30 MB possono richiedere diversi minuti. Considera di dividere il file.',
+    errorOver100Mb: 'Errore: La dimensione totale ({size}) supera il limite massimo di 100 MB. Seleziona un file più piccolo.',
+    toastUploadSkipped: 'Caricamento ignorato: {size} supera il limite di 100 MB. Selezione precedente mantenuta.',
     recoveryWarnTitle: 'File di grandi dimensioni ({size})',
     recoveryWarnDesc: 'I file oltre 30 MB richiedono più tempo per la scansione ottica. Dividi in parti da 25 MB o comprimi direttamente qui.',
     recoveryErrTitle: 'Il file supera il limite di 100 MB ({size})',
@@ -253,14 +294,28 @@ const DICTIONARY = {
     rxSubtitle: 'Scansiona codici QR animati con la fotocamera o foto caricate. Inizia in qualsiasi momento — i frame persi vengono recuperati automaticamente.',
     rxCameraSelectLabel: 'Seleziona fotocamera',
     rxDecoderLabel: 'Motore Scansione',
+    rxBackendLabel: 'Motore Scansione',
     rxDecoderAuto: 'Automatico (Hardware + Fallback Offline)',
     rxDecoderWasm: 'Scanner Software Offline',
     rxBtnStartCam: 'AVVIA FOTOCAMERA',
+    rxStartCam: 'AVVIA FOTOCAMERA',
     rxBtnStopCam: 'FERMA FOTOCAMERA',
+    rxStopCam: 'FERMA FOTOCAMERA',
     rxBtnTorch: 'TORCIA',
+    rxTorch: 'TORCIA',
     rxBtnTorchOn: 'TORCIA: ON',
+    rxTorchOn: 'TORCIA: ON',
     rxBtnReset: 'AZZERA SESSIONE',
+    rxResetBtn: 'AZZERA SESSIONE',
+    rxNewTransferBtn: 'NUOVO TRASFERIMENTO',
     rxBtnSnapshot: 'Decodifica Foto QR',
+    rxUploadSnapshot: 'Decodifica Foto QR',
+    rxSnapshotHint: 'Seleziona una o più foto QR da decodificare senza fotocamera',
+    rxCameraAutoStopped: 'Fotocamera fermata automaticamente al 100%',
+    errorCameraPermission: 'Accesso alla fotocamera negato o non disponibile. Usa il caricamento immagine o concedi l\'autorizzazione.',
+    errorCameraHttpsGuidance: 'Fotocamera non disponibile o autorizzazione negata. Verifica di usare HTTPS (o localhost) e consenti l\'accesso alla fotocamera, oppure carica una foto del QR.',
+    btnUseSnapshotFallback: 'Carica Foto QR in Alternativa',
+    torchNotAvailable: 'Torcia/Flash non disponibile su questo dispositivo o fotocamera frontale.',
     rxStatusWaiting: 'Pronto a scansionare i frame QR...',
     rxStatusRequestingCam: 'Richiesta accesso alla fotocamera (autofocus attivo)...',
     rxStatusScanning: 'Scansione attiva — allinea il codice QR nel riquadro.',
@@ -270,91 +325,86 @@ const DICTIONARY = {
     rxStatusComplete: 'Trasferimento completato e integrità file verificata!',
     rxStatusFailed: 'Impossibile ricostruire il file: {error}',
     rxStatusCleared: 'Sessione azzerata. Pronto a scansionare i frame QR...',
+    rxStatusReset: 'Sessione azzerata. Pronto a scansionare i frame QR...',
+    rxSnapshotBatchSummary: 'Scansionate {total} immagini: {decoded} QR decodificati, {failed} illeggibili',
+    rxSnapshotBatchZero: 'Avviso: Scansionate {total} immagini — 0 codici QR AirGap validi rilevati.',
 
     // Receiver Telemetry
     rxTelemetryTitle: 'Avanzamento Trasferimento',
     rxTelemetrySubtitle: 'Avanzamento in tempo reale e verifica automatica del file.',
     rxActiveEngine: 'Scanner:',
+    rxActiveDecoder: 'Scanner:',
     rxEngineInit: 'Pronto',
     rxEngineNative: 'Scanner Hardware',
     rxEngineOffline: 'Scanner Offline',
     rxProgressTitle: 'Avanzamento Trasferimento',
+    rxProgressHeading: 'Avanzamento Trasferimento',
     rxStatScanRate: 'Frequenza Scansione',
     rxStatPartsReceived: 'Parti Ricevute',
+    rxStatUnique: 'Parti Ricevute',
     rxStatDuplicates: 'Duplicati Ignorati',
     rxStatTransferId: 'ID Trasferimento',
+    rxStatSession: 'ID Trasferimento',
+    rxConstellationTitle: 'Mappa Parti Ricevute',
+    legendSystematic: 'Parti Dirette',
+    legendFountain: 'Parti Recuperate',
+    legendMissing: 'In Attesa',
 
     // Receiver Completion Card
     rxCompletionHeader: 'FILE VERIFICATO — PRONTO AL SALVATAGGIO',
     rxCompletionSize: 'Dimensione Esatta',
     rxBtnDownload: 'SALVA FILE VERIFICATO',
+    rxDownloadBtn: 'SALVA FILE VERIFICATO',
+    rxExtractedFilesHeading: 'File Estratti ({count})',
+    btnSaveFile: 'SALVA',
+    btnSaveAllZip: 'SALVA TUTTI (.ZIP)',
   },
-} as const;
+};
 
-export type I18nKey = keyof typeof DICTIONARY.en;
+class AppI18n {
+  currentLang: Lang = 'en';
 
-class I18nManager {
-  private lang: Lang = 'en';
-  private listeners: Array<(lang: Lang) => void> = [];
-
-  constructor() {
+  init(): void {
     try {
-      const saved = localStorage.getItem('airgap_lang');
-      if (saved === 'en' || saved === 'it') {
-        this.lang = saved;
+      const stored = localStorage.getItem('airgap_lang');
+      if (stored === 'en' || stored === 'it') {
+        this.currentLang = stored;
       }
     } catch {
-      // Ignore storage errors in restricted contexts
+      this.currentLang = 'en';
     }
+    this.applyTranslations();
   }
 
-  getLang(): Lang {
-    return this.lang;
-  }
-
-  setLang(lang: Lang): void {
-    this.lang = lang;
+  setLanguage(lang: Lang): void {
+    this.currentLang = lang;
     try {
       localStorage.setItem('airgap_lang', lang);
     } catch {
-      // Ignore storage errors
+      // Ignore storage failures in restricted contexts
     }
-    document.documentElement.lang = lang;
-    this.applyToDom();
-    for (const cb of this.listeners) {
-      cb(lang);
-    }
+    this.applyTranslations();
   }
 
-  toggle(): Lang {
-    const next: Lang = this.lang === 'en' ? 'it' : 'en';
-    this.setLang(next);
-    return next;
-  }
-
-  t(key: I18nKey, params?: Record<string, string | number>): string {
-    let text: string = DICTIONARY[this.lang][key] ?? DICTIONARY.en[key] ?? key;
-    if (params) {
-      for (const [k, v] of Object.entries(params)) {
-        text = text.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v));
-      }
+  t(key: string, params: Record<string, string | number> = {}): string {
+    const dict = DICTIONARY[this.currentLang] || DICTIONARY.en;
+    let text = dict[key] || DICTIONARY.en[key] || key;
+    for (const [k, v] of Object.entries(params)) {
+      text = text.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v));
     }
     return text;
   }
 
-  applyToDom(): void {
-    const nodes = document.querySelectorAll<HTMLElement>('[data-i18n]');
-    nodes.forEach((el) => {
-      const key = el.dataset.i18n as I18nKey | undefined;
-      if (key && key in DICTIONARY.en) {
+  applyTranslations(root: ParentNode = document): void {
+    const elements = root.querySelectorAll<HTMLElement>('[data-i18n]');
+    elements.forEach((el) => {
+      const key = el.getAttribute('data-i18n');
+      if (key) {
         el.textContent = this.t(key);
       }
     });
-  }
-
-  onChange(cb: (lang: Lang) => void): void {
-    this.listeners.push(cb);
+    document.documentElement.lang = this.currentLang;
   }
 }
 
-export const i18n = new I18nManager();
+export const appI18n = new AppI18n();
