@@ -11,6 +11,11 @@
   --neon-amber: #ffb703;
   --neon-crimson: #ff3b5c;
 
+  --danger-text: #ff6b81;
+  --danger-border: #ff6b81;
+  --danger-bg-hover: rgba(255, 107, 129, 0.12);
+  --tab-active-glow: rgba(0, 240, 255, 0.35);
+
   --text-main: #f0f6fc;
   --text-muted: #8b949e;
   --font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace;
@@ -29,6 +34,7 @@
 body[data-theme="matrix"] {
   --border-glow: rgba(57, 255, 20, 0.32);
   --neon-cyan: #39ff14;
+  --tab-active-glow: rgba(57, 255, 20, 0.35);
   --focus-ring-color: #39ff14;
   --focus-ring-glow: rgba(57, 255, 20, 0.45);
 }
@@ -36,6 +42,7 @@ body[data-theme="matrix"] {
 body[data-theme="amber"] {
   --border-glow: rgba(255, 183, 3, 0.32);
   --neon-cyan: #ffb703;
+  --tab-active-glow: rgba(255, 183, 3, 0.35);
   --focus-ring-color: #ffb703;
   --focus-ring-glow: rgba(255, 183, 3, 0.45);
 }
@@ -43,6 +50,7 @@ body[data-theme="amber"] {
 body[data-theme="crimson"] {
   --border-glow: rgba(255, 0, 127, 0.32);
   --neon-cyan: #ff007f;
+  --tab-active-glow: rgba(255, 0, 127, 0.35);
   --focus-ring-color: #ff4da6;
   --focus-ring-glow: rgba(255, 77, 166, 0.45);
 }
@@ -275,7 +283,7 @@ body {
   color: var(--bg-primary);
   background: var(--neon-cyan);
   border-color: var(--neon-cyan);
-  box-shadow: 0 0 18px rgba(0, 240, 255, 0.35);
+  box-shadow: 0 0 18px var(--tab-active-glow);
 }
 
 .tab-btn:focus-visible {
@@ -643,10 +651,20 @@ body {
   border-color: var(--neon-amber);
 }
 
+.btn-danger,
 .btn-primary.btn-danger {
-  background: var(--neon-crimson);
-  border-color: var(--neon-crimson);
-  color: #ffffff;
+  background: var(--bg-tertiary);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+
+.btn-danger:hover:not(:disabled),
+.btn-primary.btn-danger:hover:not(:disabled) {
+  background: linear-gradient(var(--danger-bg-hover), var(--danger-bg-hover)), var(--bg-tertiary);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+  filter: none;
+  box-shadow: 0 0 12px rgba(255, 107, 129, 0.4);
 }
 
 .btn-primary.btn-success {
@@ -1216,7 +1234,7 @@ body {
 .btn-remove-file {
   background: transparent;
   border: 1px solid transparent;
-  color: var(--neon-crimson);
+  color: var(--danger-text);
   font-family: var(--font-mono);
   font-size: 0.75rem;
   cursor: pointer;
@@ -1227,8 +1245,8 @@ body {
 }
 
 .btn-remove-file:hover {
-  background: rgba(255, 59, 92, 0.16);
-  border-color: rgba(255, 59, 92, 0.45);
+  background: var(--danger-bg-hover);
+  border-color: var(--danger-border);
 }
 
 /* Receiver Extracted ZIP Files List */
