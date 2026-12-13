@@ -287,10 +287,15 @@ body {
 .tab-bar {
   display: flex;
   justify-content: center;
-  gap: 10px;
   padding: 12px 20px;
   background: var(--bg-secondary);
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.tab-list {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
 }
 
 .tab-btn {
@@ -473,8 +478,17 @@ body {
   display: none;
 }
 
+.tab-panel[hidden] {
+  display: none;
+}
+
 .tab-panel.active {
   display: block;
+}
+
+.tab-panel:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .hud-grid {
@@ -721,9 +735,12 @@ body {
   cursor: not-allowed;
 }
 
-.btn-secondary.active-toggle {
+.btn-secondary.active-toggle,
+.btn-secondary[aria-pressed='true'] {
   border-color: var(--neon-amber);
   color: var(--neon-amber);
+  background: rgba(255, 183, 3, 0.12);
+  box-shadow: 0 0 12px rgba(255, 183, 3, 0.25);
 }
 
 .lang-toggle-btn:focus-visible,
@@ -746,6 +763,7 @@ body {
   .lang-toggle-btn:focus-visible,
   .lang-toggle:focus-visible,
   .tab-btn:focus-visible,
+  .tab-panel:focus-visible,
   .dropzone:focus-within,
   .dropzone:has(input[type='file']:focus-visible),
   .range-slider:focus-visible,
