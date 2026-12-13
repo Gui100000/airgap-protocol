@@ -1,6 +1,9 @@
 use airgap_wasm::base45;
 use airgap_wasm::fountain::{FountainReceiver, FountainTransmitter};
-use airgap_wasm::framing::{pack_file, sha256_hex, unpack_file};
+use airgap_wasm::framing::{
+    pack_file, sha256_hex, unpack_file, FileMetadata, CONTAINER_MAGIC, FLAG_LZ4_COMPRESSED,
+    MAX_UNCOMPRESSED_SIZE,
+};
 use airgap_wasm::qr::{encode_qr_matrix, parse_ec_level, render_matrix_to_luma, QrFrameDecoder};
 
 fn pseudo_random_bytes(len: usize, seed: u64) -> Vec<u8> {
@@ -72,6 +75,170 @@ fn framing_detects_sha256_corruption() {
 
     let err = unpack_file(&packed.container).expect_err("corrupted payload must fail SHA-256");
     assert!(err.contains("SHA-256"), "unexpected error: {err}");
+}
+
+fn build_raw_container(flags: u8, metadata: &FileMetadata, payload: &[u8]) -> Vec<u8> {
+    let meta_json = serde_json::to_vec(metadata).expect("serialize metadata");
+    let mut container = Vec::with_capacity(4 + 1 + 4 + meta_json.len() + 4 + payload.len());
+    container.extend_from_slice(CONTAINER_MAGIC);
+    container.push(flags);
+    container.extend_from_slice(&(meta_json.len() as u32).to_le_bytes());
+    container.extend_from_slice(&meta_json);
+    container.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    container.extend_from_slice(payload);
+    container
+}
+
+#[test]
+fn framing_rejects_oversized_lz4_size_prefix_mismatch() {
+    let metadata = FileMetadata {
+        filename: "bomb.bin".to_string(),
+        mime_type: "application/octet-stream".to_string(),
+        original_size: 16,
+        sha256: sha256_hex(&[0u8; 16]),
+    };
+    let mut payload = Vec::with_capacity(5);
+    payload.extend_from_slice(&(256u32 * 1024 * 1024).to_le_bytes());
+    payload.push(0x00);
+
+    let container = build_raw_container(FLAG_LZ4_COMPRESSED, &metadata, &payload);
+    let err = unpack_file(&container).expect_err("mismatched 256 MiB LZ4 prefix must fail");
+    assert!(
+        err.contains("size prefix mismatch"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn framing_rejects_metadata_original_size_exceeding_max() {
+    let oversized = (MAX_UNCOMPRESSED_SIZE as u64) + 1;
+    let metadata = FileMetadata {
+        filename: "huge.bin".to_string(),
+        mime_type: "application/octet-stream".to_string(),
+        original_size: oversized,
+        sha256: "0".repeat(64),
+    };
+    let mut payload = Vec::with_capacity(5);
+    payload.extend_from_slice(&(oversized as u32).to_le_bytes());
+    payload.push(0x00);
+
+    let container = build_raw_container(FLAG_LZ4_COMPRESSED, &metadata, &payload);
+    let err = unpack_file(&container).expect_err("original_size above MAX_UNCOMPRESSED_SIZE must fail");
+    assert!(
+        err.contains("exceeds maximum allowed size"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn framing_rejects_truncated_compressed_payload() {
+    let metadata = FileMetadata {
+        filename: "short.bin".to_string(),
+        mime_type: "application/octet-stream".to_string(),
+        original_size: 4,
+        sha256: sha256_hex(&[0u8; 4]),
+    };
+    for payload in [&[][..], &[0x04][..], &[0x04, 0x00, 0x00][..]] {
+        let container = build_raw_container(FLAG_LZ4_COMPRESSED, &metadata, payload);
+        let err = unpack_file(&container).expect_err("payload < 4 bytes must fail");
+        assert!(err.contains("truncated"), "unexpected error: {err}");
+    }
+}
+
+#[test]
+fn framing_rejects_lz4_stream_overflowing_or_underflowing_declared_size() {
+    // 1. LZ4 stream trying to emit 32 bytes when declared_size & original_size are 16
+    let actual_32 = vec![b'A'; 32];
+    let compressed_32 = lz4_flex::compress(&actual_32);
+    let mut overflow_payload = Vec::with_capacity(4 + compressed_32.len());
+    overflow_payload.extend_from_slice(&16u32.to_le_bytes());
+    overflow_payload.extend_from_slice(&compressed_32);
+
+    let metadata_16 = FileMetadata {
+        filename: "overflow.bin".to_string(),
+        mime_type: "application/octet-stream".to_string(),
+        original_size: 16,
+        sha256: sha256_hex(&actual_32[..16]),
+    };
+    let container = build_raw_container(FLAG_LZ4_COMPRESSED, &metadata_16, &overflow_payload);
+    let err = unpack_file(&container).expect_err("LZ4 stream exceeding declared_size must fail");
+    assert!(
+        err.contains("LZ4 decompression failed"),
+        "unexpected error: {err}"
+    );
+
+    // 2. LZ4 stream emitting only 8 bytes when declared_size & original_size are 16
+    let actual_8 = vec![b'B'; 8];
+    let compressed_8 = lz4_flex::compress(&actual_8);
+    let mut underflow_payload = Vec::with_capacity(4 + compressed_8.len());
+    underflow_payload.extend_from_slice(&16u32.to_le_bytes());
+    underflow_payload.extend_from_slice(&compressed_8);
+
+    let container_short = build_raw_container(FLAG_LZ4_COMPRESSED, &metadata_16, &underflow_payload);
+    let err_short =
+        unpack_file(&container_short).expect_err("LZ4 stream shorter than declared_size must fail");
+    assert!(
+        err_short.contains("decompressed size mismatch"),
+        "unexpected error: {err_short}"
+    );
+}
+
+#[test]
+fn framing_handles_empty_compressed_and_uncompressed_size_mismatch() {
+    // 1. Empty compressed container (original_size == 0, declared_size == 0)
+    let metadata_empty = FileMetadata {
+        filename: "empty.bin".to_string(),
+        mime_type: "application/octet-stream".to_string(),
+        original_size: 0,
+        sha256: sha256_hex(&[]),
+    };
+    let empty_lz4_payload = 0u32.to_le_bytes();
+    let container_empty =
+        build_raw_container(FLAG_LZ4_COMPRESSED, &metadata_empty, &empty_lz4_payload);
+    let unpacked = unpack_file(&container_empty).expect("empty compressed container should unpack");
+    assert!(unpacked.verified);
+    assert!(unpacked.compressed);
+    assert!(unpacked.data.is_empty());
+
+    // 2. Uncompressed container whose payload length does not match original_size
+    let metadata_mismatch = FileMetadata {
+        filename: "raw.bin".to_string(),
+        mime_type: "application/octet-stream".to_string(),
+        original_size: 16,
+        sha256: sha256_hex(&[1u8; 4]),
+    };
+    let container_raw = build_raw_container(0, &metadata_mismatch, &[1u8; 4]);
+    let err = unpack_file(&container_raw).expect_err("uncompressed size mismatch must fail");
+    assert!(err.contains("Size mismatch"), "unexpected error: {err}");
+}
+
+#[test]
+fn framing_rejects_overflowing_meta_len() {
+    // Cover meta_len from u32::MAX - 13 (0xFFFFFFF2, just below 32-bit meta_end + 4 overflow)
+    // through u32::MAX - 12..=u32::MAX - 9 (0xFFFFFFF3..=0xFFFFFFF6, where 9 + meta_len fits
+    // in 32-bit usize but meta_end + 4 wraps) and u32::MAX - 8..=u32::MAX (where 9 + meta_len
+    // overflows 32-bit usize).
+    for meta_len in (u32::MAX - 13)..=u32::MAX {
+        let mut container = Vec::with_capacity(13);
+        container.extend_from_slice(b"AGP1");
+        container.push(0x00); // flags = uncompressed
+        container.extend_from_slice(&meta_len.to_le_bytes());
+        container.extend_from_slice(&0u32.to_le_bytes()); // 4 trailing bytes (total length 13)
+
+        let err = unpack_file(&container)
+            .expect_err(&format!("meta_len=0x{meta_len:08X} must return Err"));
+        if usize::BITS == 32 && meta_len >= u32::MAX - 12 {
+            assert!(
+                err.contains("Metadata length overflow"),
+                "expected overflow error for meta_len=0x{meta_len:08X}, got: {err}"
+            );
+        } else {
+            assert!(
+                err.contains("Container truncated in metadata section"),
+                "expected truncation error for meta_len=0x{meta_len:08X}, got: {err}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -215,4 +382,119 @@ fn full_end_to_end_qr_encode_render_rqrr_decode_reconstruct() {
     assert_eq!(unpacked.metadata.filename, "optical_test.txt");
     assert_eq!(unpacked.metadata.mime_type, "text/plain");
     assert_eq!(unpacked.data, original);
+}
+
+#[test]
+fn ingest_status_serializes_with_expected_camelcase_keys() {
+    let original = pseudo_random_bytes(4096, 2026);
+    let packaged = pack_file(&original, "contract.bin", "application/octet-stream").expect("pack");
+    let mut tx = FountainTransmitter::new(&packaged.container, packaged.session_id, 500);
+    let mut rx = FountainReceiver::new();
+
+    let first_pkt = tx.next_packet();
+    let status = rx.ingest_qr_text(&first_pkt.qr_text).expect("ingest first");
+
+    let json = serde_json::to_value(&status).expect("serialize IngestStatus to JSON");
+    let obj = json.as_object().expect("IngestStatus must serialize to JSON object");
+
+    let expected_keys = [
+        "accepted",
+        "duplicate",
+        "sessionChanged",
+        "sessionId",
+        "uniquePackets",
+        "duplicatePackets",
+        "estimatedTotal",
+        "progress",
+        "complete",
+        "isRepair",
+    ];
+    assert_eq!(obj.len(), expected_keys.len(), "unexpected key count: {obj:?}");
+    for key in expected_keys {
+        assert!(obj.contains_key(key), "missing expected camelCase key `{key}` in {obj:?}");
+    }
+
+    assert_eq!(obj["accepted"], serde_json::json!(true));
+    assert_eq!(obj["duplicate"], serde_json::json!(false));
+    assert_eq!(obj["sessionChanged"], serde_json::json!(true));
+    assert_eq!(obj["sessionId"], serde_json::json!(packaged.session_id));
+    assert_eq!(obj["uniquePackets"], serde_json::json!(1));
+    assert_eq!(obj["duplicatePackets"], serde_json::json!(0));
+    assert_eq!(obj["estimatedTotal"], serde_json::json!(status.estimated_total));
+    assert_eq!(obj["progress"], serde_json::json!(status.progress));
+    assert_eq!(obj["complete"], serde_json::json!(false));
+    assert_eq!(obj["isRepair"], serde_json::json!(false));
+}
+
+#[test]
+fn ingest_status_tracks_accepted_duplicate_and_post_completion_states() {
+    let original = pseudo_random_bytes(4096, 4242);
+    let packaged = pack_file(&original, "status.bin", "application/octet-stream").expect("pack");
+    let tx = FountainTransmitter::new(&packaged.container, packaged.session_id, 500);
+    let k = tx.total_source_packets();
+    assert!(k >= 5, "expected multiple packets, got {k}");
+
+    let mut rx = FountainReceiver::new();
+
+    // 1. First accepted packet
+    let pkt0 = tx.packet_at(0);
+    let st_accepted = rx.ingest_qr_text(&pkt0.qr_text).expect("ingest pkt0");
+    assert!(st_accepted.accepted);
+    assert!(!st_accepted.duplicate);
+    assert!(st_accepted.session_changed);
+    assert_eq!(st_accepted.session_id, packaged.session_id);
+    assert_eq!(st_accepted.unique_packets, 1);
+    assert_eq!(st_accepted.duplicate_packets, 0);
+    assert!(!st_accepted.complete);
+    assert!(!st_accepted.is_repair);
+    assert!(st_accepted.progress > 0.0 && st_accepted.progress <= 0.99);
+
+    // 2. Pre-completion duplicate increments duplicate_packets and stays incomplete
+    let st_dup = rx.ingest_qr_text(&pkt0.qr_text).expect("ingest dup pkt0");
+    assert!(!st_dup.accepted);
+    assert!(st_dup.duplicate);
+    assert!(!st_dup.session_changed);
+    assert_eq!(st_dup.unique_packets, 1);
+    assert_eq!(st_dup.duplicate_packets, 1);
+    assert!(!st_dup.complete);
+    assert_eq!(st_dup.progress, st_accepted.progress);
+
+    // 3. Feed packets until reconstruction completes
+    let mut idx = 1u32;
+    let mut last_status = st_dup;
+    while !last_status.complete && idx < k * 3 {
+        let pkt = tx.packet_at(idx);
+        last_status = rx.ingest_qr_text(&pkt.qr_text).expect("ingest packet");
+        if !last_status.complete {
+            assert!(last_status.accepted);
+            assert!(!last_status.duplicate);
+            assert!(last_status.progress <= 0.99);
+        }
+        idx += 1;
+    }
+
+    assert!(last_status.complete, "receiver should complete");
+    assert!(last_status.accepted);
+    assert!(!last_status.duplicate);
+    assert_eq!(last_status.progress, 1.0);
+    let final_unique = last_status.unique_packets;
+    let final_dups = last_status.duplicate_packets;
+    assert_eq!(final_dups, 1);
+
+    // 4. Post-completion packet returns complete=true, progress=1.0, and does NOT increment duplicate_packets
+    let repair_pkt = tx.packet_at(k + 2);
+    let st_post = rx
+        .ingest_qr_text(&repair_pkt.qr_text)
+        .expect("ingest post-completion repair packet");
+    assert!(!st_post.accepted);
+    assert!(st_post.duplicate);
+    assert!(!st_post.session_changed);
+    assert!(st_post.complete);
+    assert_eq!(st_post.progress, 1.0);
+    assert_eq!(st_post.unique_packets, final_unique);
+    assert_eq!(
+        st_post.duplicate_packets, final_dups,
+        "post-completion packets must not increment duplicate_packets"
+    );
+    assert!(st_post.is_repair);
 }
