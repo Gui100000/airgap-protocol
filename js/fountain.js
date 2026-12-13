@@ -104,16 +104,23 @@ class FountainCodec {
     const prng = new SplitMix32(seed);
     const degree = soliton ? soliton.sampleDegree(prng) : 2;
 
-    const neighbors = [];
-    // Reservoir sampling / Knuth shuffle for degree distinct indices
-    const available = new Uint32Array(totalBlocksK);
-    for (let i = 0; i < totalBlocksK; i++) available[i] = i;
+    if (degree === 1) {
+      return [prng.nextInt(totalBlocksK)];
+    }
 
+    const neighbors = [];
+    // Sparse partial Fisher-Yates shuffle for degree distinct indices
+    const swaps = new Map();
     let remaining = totalBlocksK;
     for (let i = 0; i < degree; i++) {
       const idx = prng.nextInt(remaining);
-      neighbors.push(available[idx]);
-      available[idx] = available[remaining - 1];
+      const picked = swaps.has(idx) ? swaps.get(idx) : idx;
+      neighbors.push(picked);
+      const last = remaining - 1;
+      if (idx !== last) {
+        const tailVal = swaps.has(last) ? swaps.get(last) : last;
+        swaps.set(idx, tailVal);
+      }
       remaining--;
     }
 
