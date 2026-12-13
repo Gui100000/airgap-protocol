@@ -188,7 +188,9 @@ function createTransmitterHarness() {
   };
 
   const sourcePath = path.join(__dirname, '../src/transmitter.ts');
-  const tsSource = fs.readFileSync(sourcePath, 'utf8');
+  const tsSource = fs
+    .readFileSync(sourcePath, 'utf8')
+    .replace(/import\.meta\.url/g, "'file:///src/transmitter.ts'");
   const transpiled = ts.transpileModule(tsSource, {
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
@@ -202,20 +204,6 @@ function createTransmitterHarness() {
     module: moduleObj,
     exports: moduleObj.exports,
     require(specifier) {
-      if (specifier === './wasm-bridge.ts') {
-        return {
-          ensureWasmReady: async () => undefined,
-          WasmTransmitter: class MockWasmTransmitter {
-            free() {}
-            metadata() {
-              return {};
-            }
-            frame_at() {
-              return null;
-            }
-          },
-        };
-      }
       throw new Error(`Unexpected require in transmitter.ts: ${specifier}`);
     },
     document: {
@@ -244,7 +232,13 @@ function createTransmitterHarness() {
 
   vm.runInNewContext(transpiled, sandbox, { filename: 'src/transmitter.ts' });
   const { TransmitterController } = moduleObj.exports;
-  const controller = new TransmitterController();
+  const mockWorker = {
+    onmessage: null,
+    onerror: null,
+    postMessage() {},
+    terminate() {},
+  };
+  const controller = new TransmitterController({ createWorker: () => mockWorker });
 
   function resetStats() {
     stats.createImageDataCalls = 0;
