@@ -1976,16 +1976,13 @@ class AirgapApp {
     const btnClearSplit = document.getElementById('btnClearSplitFile');
     const splitFileNameDisplay = document.getElementById('splitFileNameDisplay');
 
-    let currentSplitParts = [];
-
     this._bindUtilityFilePicker({
       inputEl: splitInput,
       browseBtn: btnBrowseSplit,
       nameDisplayEl: splitFileNameDisplay,
       clearBtn: btnClearSplit,
       resultsEl: splitResults,
-      formatLabel: (files) => `📄 ${files[0].name} (${AirgapUtilities.formatBytes(files[0].size)})`,
-      onClear: () => { currentSplitParts = []; }
+      formatLabel: (files) => `📄 ${files[0].name} (${AirgapUtilities.formatBytes(files[0].size)})`
     });
 
     if (splitModeSelect) {
@@ -2031,8 +2028,6 @@ class AirgapApp {
           Logger.info('TOOLS', `Splitting ${file.name} into ${val} ${unit} parts...`);
           res = await AirgapUtilities.splitFile(file, val, unit);
         }
-
-        currentSplitParts = res.parts;
 
         // Generate instant 1-click ZIP package
         const zipBlob = await AirgapUtilities.createZipBundle(res.parts);
