@@ -13,6 +13,7 @@
 use std::collections::HashSet;
 
 use raptorq::{Decoder, Encoder, EncodingPacket, ObjectTransmissionInformation};
+use serde::Serialize;
 
 use crate::base45;
 
@@ -190,7 +191,8 @@ impl FountainTransmitter {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct IngestStatus {
     pub accepted: bool,
     pub duplicate: bool,
@@ -255,6 +257,38 @@ impl FountainReceiver {
         self.reconstructed.as_deref()
     }
 
+    fn build_status(
+        &self,
+        accepted: bool,
+        duplicate: bool,
+        session_changed: bool,
+        session_id: u32,
+        esi: u32,
+    ) -> IngestStatus {
+        let complete = self.reconstructed.is_some();
+        let unique_packets = self.seen_packets.len() as u32;
+        let progress = if complete {
+            1.0
+        } else if self.estimated_total > 0 {
+            (unique_packets as f64 / self.estimated_total as f64).min(0.99)
+        } else {
+            0.0
+        };
+
+        IngestStatus {
+            accepted,
+            duplicate,
+            session_changed,
+            session_id,
+            unique_packets,
+            duplicate_packets: self.duplicate_count,
+            estimated_total: self.estimated_total,
+            progress,
+            complete,
+            is_repair: esi >= self.estimated_total,
+        }
+    }
+
     /// Parses an `"AG1:..."` QR payload and feeds it into the RaptorQ decoder.
     pub fn ingest_qr_text(&mut self, qr_text: &str) -> Result<IngestStatus, String> {
         let trimmed = qr_text.trim();
@@ -309,40 +343,12 @@ impl FountainReceiver {
 
         // If already complete for this session, return completed status without reprocessing.
         if self.reconstructed.is_some() {
-            return Ok(IngestStatus {
-                accepted: false,
-                duplicate: true,
-                session_changed,
-                session_id,
-                unique_packets: self.seen_packets.len() as u32,
-                duplicate_packets: self.duplicate_count,
-                estimated_total: self.estimated_total,
-                progress: 1.0,
-                complete: true,
-                is_repair: esi >= self.estimated_total,
-            });
+            return Ok(self.build_status(false, true, session_changed, session_id, esi));
         }
 
         if !self.seen_packets.insert((sbn, esi)) {
             self.duplicate_count = self.duplicate_count.saturating_add(1);
-            let unique = self.seen_packets.len() as u32;
-            let progress = if self.estimated_total > 0 {
-                (unique as f64 / self.estimated_total as f64).min(0.99)
-            } else {
-                0.0
-            };
-            return Ok(IngestStatus {
-                accepted: false,
-                duplicate: true,
-                session_changed,
-                session_id,
-                unique_packets: unique,
-                duplicate_packets: self.duplicate_count,
-                estimated_total: self.estimated_total,
-                progress,
-                complete: false,
-                is_repair: esi >= self.estimated_total,
-            });
+            return Ok(self.build_status(false, true, session_changed, session_id, esi));
         }
 
         if let Some(decoder) = self.decoder.as_mut() {
@@ -351,27 +357,6 @@ impl FountainReceiver {
             }
         }
 
-        let complete = self.reconstructed.is_some();
-        let unique = self.seen_packets.len() as u32;
-        let progress = if complete {
-            1.0
-        } else if self.estimated_total > 0 {
-            (unique as f64 / self.estimated_total as f64).min(0.99)
-        } else {
-            0.0
-        };
-
-        Ok(IngestStatus {
-            accepted: true,
-            duplicate: false,
-            session_changed,
-            session_id,
-            unique_packets: unique,
-            duplicate_packets: self.duplicate_count,
-            estimated_total: self.estimated_total,
-            progress,
-            complete,
-            is_repair: esi >= self.estimated_total,
-        })
+        Ok(self.build_status(true, false, session_changed, session_id, esi))
     }
 }
