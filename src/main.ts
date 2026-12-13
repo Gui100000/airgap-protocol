@@ -1,5 +1,5 @@
 import { registerSW } from 'virtual:pwa-register';
-import { setupRovingTablist } from './a11y.ts';
+import { announcePolite, setupRovingTablist } from './a11y.ts';
 import { appI18n } from './i18n.ts';
 import { ReceiverController } from './receiver.ts';
 import './styles.css';
@@ -34,6 +34,7 @@ function setupOfflineBadge(): void {
   const badgeIcon = badge.querySelector<HTMLElement>('.offline-badge-icon');
   const badgeLabel = badge.querySelector<HTMLElement>('.offline-badge-label');
   const tooltip = document.getElementById('pwaOfflineTooltip');
+  let prevState: BadgeState = (badge.dataset.state as BadgeState) || 'loading';
 
   const setTooltipOpen = (open: boolean) => {
     if (!tooltip) return;
@@ -48,6 +49,7 @@ function setupOfflineBadge(): void {
     label: string,
     tooltipText = '',
     openTooltip = false,
+    announce = false,
   ) => {
     badge.dataset.state = state;
     if (badgeLabel) {
@@ -69,6 +71,15 @@ function setupOfflineBadge(): void {
       tooltip.textContent = tooltipText;
       setTooltipOpen(openTooltip);
     }
+
+    if (announce && state !== prevState) {
+      if (state === 'offline') {
+        announcePolite('Air-gapped offline mode active.', 'pwa-network');
+      } else if (state === 'ready') {
+        announcePolite('Offline assets cached. Application ready for air-gapped use.', 'pwa-network');
+      }
+    }
+    prevState = state;
   };
 
   if (tooltip) {
@@ -93,34 +104,34 @@ function setupOfflineBadge(): void {
   }
 
   if (!window.isSecureContext) {
-    applyBadge('insecure', 'HTTPS REQUIRED', INSECURE_GUIDANCE, true);
+    applyBadge('insecure', 'HTTPS REQUIRED', INSECURE_GUIDANCE, true, false);
     return;
   }
 
   if (!('serviceWorker' in navigator)) {
-    applyBadge('error', 'OFFLINE CACHE FAILED', SW_UNSUPPORTED_GUIDANCE, false);
+    applyBadge('error', 'OFFLINE CACHE FAILED', SW_UNSUPPORTED_GUIDANCE, false, false);
     return;
   }
 
   let isSwReady = Boolean(navigator.serviceWorker.controller);
   let swFailed = false;
 
-  const updateNetworkLabel = () => {
+  const updateNetworkLabel = (announce = true) => {
     if (!navigator.onLine) {
-      applyBadge('offline', 'AIR-GAPPED (OFFLINE)');
+      applyBadge('offline', 'AIR-GAPPED (OFFLINE)', '', false, announce);
     } else if (swFailed) {
-      applyBadge('error', 'OFFLINE CACHE FAILED', SW_ERROR_GUIDANCE);
+      applyBadge('error', 'OFFLINE CACHE FAILED', SW_ERROR_GUIDANCE, false, announce);
     } else if (isSwReady) {
-      applyBadge('ready', '100% OFFLINE READY');
+      applyBadge('ready', '100% OFFLINE READY', '', false, announce);
     } else {
-      applyBadge('loading', 'CACHING ASSETS...');
+      applyBadge('loading', 'CACHING ASSETS...', '', false, announce);
     }
   };
 
-  updateNetworkLabel();
+  updateNetworkLabel(false);
 
-  window.addEventListener('online', updateNetworkLabel);
-  window.addEventListener('offline', updateNetworkLabel);
+  window.addEventListener('online', () => updateNetworkLabel(true));
+  window.addEventListener('offline', () => updateNetworkLabel(true));
 
   try {
     registerSW({
@@ -128,18 +139,18 @@ function setupOfflineBadge(): void {
       onOfflineReady() {
         isSwReady = true;
         swFailed = false;
-        updateNetworkLabel();
+        updateNetworkLabel(true);
       },
       onRegisterError(error) {
         console.error('[AirGap] Service Worker registration failed:', error);
         swFailed = true;
-        updateNetworkLabel();
+        updateNetworkLabel(true);
       },
     });
   } catch (error) {
     console.error('[AirGap] Service Worker registration failed:', error);
     swFailed = true;
-    updateNetworkLabel();
+    updateNetworkLabel(true);
   }
 }
 

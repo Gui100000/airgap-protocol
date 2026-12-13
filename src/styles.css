@@ -1435,6 +1435,20 @@ body {
   border-top: 1px solid var(--border-subtle);
 }
 
+/* Visually hidden live regions and canvas descriptions (WCAG 4.1.3 & 1.1.1) */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* Header Actions & Language Toggle */
 .header-actions {
   display: flex;
@@ -1626,4 +1640,3 @@ body {
     max-width: none;
   }
 }
-

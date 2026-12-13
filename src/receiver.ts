@@ -1,4 +1,4 @@
-import { StatusAnnouncer, swapVisibleButtonFocus } from './a11y.ts';
+import { announceAssertive, announcePolite, swapVisibleButtonFocus } from './a11y.ts';
 import {
   formatCameraSwitchFallbackMessage,
   mapCameraError,
@@ -67,7 +67,6 @@ export class ReceiverController {
   private btnErrorSnapshot: HTMLButtonElement | null;
 
   private statusText: HTMLElement;
-  private statusAnnouncer: StatusAnnouncer;
   private backendBadge: HTMLElement;
   private statScanFps: HTMLElement;
   private statUnique: HTMLElement;
@@ -135,7 +134,6 @@ export class ReceiverController {
     this.btnErrorSnapshot = document.getElementById('rxBtnErrorSnapshot') as HTMLButtonElement | null;
 
     this.statusText = document.getElementById('rxStatusText') as HTMLElement;
-    this.statusAnnouncer = new StatusAnnouncer(this.statusText);
     this.backendBadge = document.getElementById('rxBackendBadge') as HTMLElement;
     this.statScanFps = document.getElementById('rxStatScanFps') as HTMLElement;
     this.statUnique = document.getElementById('rxStatUnique') as HTMLElement;
@@ -179,8 +177,10 @@ export class ReceiverController {
         this.statScanFps.textContent = `${scanFps} FPS (${lastDecodeMs.toFixed(1)} ms)`;
       },
       onError: () => {
-        this.statusAnnouncer.announceImmediate(
+        this.setStatus(
           'QR decoder encountered an issue. Retry scanning or upload a QR snapshot image.',
+          'assertive',
+          'rx-error',
         );
       },
     });
@@ -194,7 +194,7 @@ export class ReceiverController {
 
   private reportEngineError(prefix: string, err: unknown): void {
     const message = err instanceof Error ? err.message : String(err);
-    this.statusAnnouncer.announceImmediate(`${prefix}: ${message}`);
+    this.setStatus(`${prefix}: ${message}`, 'assertive', 'rx-error');
   }
 
   private async initWasmReceiver(): Promise<void> {
@@ -210,7 +210,7 @@ export class ReceiverController {
       const pref = this.backendSelect.value as DecoderPreference;
       this.scanner.retryWorkerInit(pref);
       if (this.cameraState.status === 'idle' && !this.reconstructed) {
-        this.statusAnnouncer.announceImmediate(IDLE_STATUS_TEXT);
+        this.setStatus(IDLE_STATUS_TEXT, 'polite', 'rx-status');
       }
     } catch (err) {
       this.reportEngineError('WebAssembly engine unavailable', err);
@@ -242,7 +242,7 @@ export class ReceiverController {
         this.scanline.classList.remove('active');
         this.statScanFps.textContent = '0 FPS';
         if (!this.reconstructed) {
-          this.statusAnnouncer.announceImmediate(IDLE_STATUS_TEXT);
+          this.setStatus(IDLE_STATUS_TEXT, 'polite', 'rx-status');
         }
         break;
       }
@@ -269,8 +269,10 @@ export class ReceiverController {
         if (!state.switchingFromActive) {
           this.statScanFps.textContent = '0 FPS';
         }
-        this.statusAnnouncer.announceImmediate(
+        this.setStatus(
           state.switchingFromActive ? SWITCHING_STATUS_TEXT : REQUESTING_STATUS_TEXT,
+          'polite',
+          'rx-status',
         );
         break;
       }
@@ -294,7 +296,7 @@ export class ReceiverController {
           this.btnTorch.setAttribute('aria-pressed', 'false');
         }
 
-        this.statusAnnouncer.announceImmediate(state.notice ?? ACTIVE_STATUS_TEXT);
+        this.setStatus(state.notice ?? ACTIVE_STATUS_TEXT, 'polite', 'rx-status');
         break;
       }
       case 'error': {
@@ -310,7 +312,7 @@ export class ReceiverController {
         this.cameraSelect.disabled = false;
         this.scanline.classList.remove('active');
         this.statScanFps.textContent = '0 FPS';
-        this.statusAnnouncer.announceImmediate(state.error.statusMessage);
+        this.setStatus(state.error.statusMessage, 'assertive', 'rx-error');
         break;
       }
     }
@@ -414,6 +416,20 @@ export class ReceiverController {
     });
   }
 
+  private setStatus(
+    message: string,
+    politeness: 'polite' | 'assertive' | 'silent' = 'polite',
+    key = 'rx-status',
+    throttleMs?: number,
+  ): void {
+    this.statusText.textContent = message;
+    if (politeness === 'assertive') {
+      announceAssertive(message, key, { throttleMs });
+    } else if (politeness === 'polite') {
+      announcePolite(message, key, { throttleMs });
+    }
+  }
+
   private refreshLocalizedDynamicText(): void {
     if (this.lastBatchStats) {
       const { total, decoded, failed } = this.lastBatchStats;
@@ -428,12 +444,12 @@ export class ReceiverController {
       }
     }
     if (this.rxState === 'COMPLETED') {
-      this.statusAnnouncer.announceImmediate(appI18n.t('rxStatusComplete'));
+      this.setStatus(appI18n.t('rxStatusComplete'), 'polite', 'rx-status');
       if (this.reconstructed && this.extractedEntries.length > 0) {
         this.renderExtractedZipIfApplicable(this.reconstructed);
       }
     } else if (this.rxState === 'STANDBY' && !this.lastBatchStats) {
-      this.statusAnnouncer.announceImmediate(appI18n.t('rxStatusWaiting'));
+      this.setStatus(appI18n.t('rxStatusWaiting'), 'polite', 'rx-status');
     }
   }
 
@@ -597,8 +613,8 @@ export class ReceiverController {
           failed: failedCount,
         });
         this.snapshotSummary.classList.add('warn');
-        this.statusAnnouncer.announceImmediate(warnMsg);
         this.statusText.classList.add('warn');
+        this.setStatus(warnMsg, 'assertive', 'rx-error');
       } else {
         const summary = appI18n.t('rxSnapshotBatchSummary', {
           total: files.length,
@@ -671,9 +687,11 @@ export class ReceiverController {
       } else if (status.accepted) {
         const kind = status.isRepair ? 'repair' : 'source';
         this.statusText.classList.remove('warn');
-        this.statusAnnouncer.announceThrottled(
-          `Receiving ${kind} packets via ${backend} (${durationMs.toFixed(1)} ms)...`,
-          kind,
+        this.statusText.textContent = `Receiving ${kind} packets via ${backend} (${durationMs.toFixed(1)} ms)...`;
+        announcePolite(
+          `Receiving optical stream: ${pct}% complete, ${status.uniquePackets} of ${status.estimatedTotal} packets.`,
+          'rx-progress',
+          { throttleMs: 2000 },
         );
       }
 
@@ -752,10 +770,16 @@ export class ReceiverController {
       this.renderInlineTextPreview(file);
       this.renderExtractedZipIfApplicable(file);
       this.statusText.classList.remove('warn');
-      this.statusAnnouncer.announceImmediate(appI18n.t('rxStatusComplete'));
+      this.statusText.textContent = appI18n.t('rxStatusComplete');
+      announcePolite(
+        `Reconstruction complete for ${file.filename} (${formatBytes(file.originalSize)}). SHA-256 integrity verified bit-exact.`,
+        'rx-complete',
+      );
     } catch (err) {
-      this.statusAnnouncer.announceImmediate(
+      this.setStatus(
         `Reconstruction failed: ${err instanceof Error ? err.message : String(err)}`,
+        'assertive',
+        'rx-error',
       );
     }
   }
@@ -920,7 +944,7 @@ export class ReceiverController {
     const copied = await copyTextToClipboard(this.decodedText);
     if (copied) {
       this.btnCopyLabel.textContent = 'COPIED';
-      this.statusAnnouncer.announceImmediate('Copied decoded UTF-8 text to clipboard.');
+      this.setStatus('Copied decoded UTF-8 text to clipboard.', 'polite', 'rx-status');
       if (this.copyFeedbackTimer !== null) {
         window.clearTimeout(this.copyFeedbackTimer);
       }
@@ -930,8 +954,10 @@ export class ReceiverController {
       }, 1500);
     } else {
       this.btnCopyLabel.textContent = 'COPY TEXT';
-      this.statusAnnouncer.announceImmediate(
+      this.setStatus(
         'Clipboard access unavailable — select and copy the text manually from the preview.',
+        'polite',
+        'rx-status',
       );
     }
   }
@@ -1013,7 +1039,7 @@ export class ReceiverController {
     this.snapshotSummary.textContent = appI18n.t('rxSnapshotHint');
     this.snapshotSummary.classList.remove('warn');
     this.statusText.classList.remove('warn');
-    this.statusAnnouncer.announceImmediate(appI18n.t('rxStatusReset'));
+    this.setStatus(appI18n.t('rxStatusReset'), 'polite', 'rx-status');
   }
 
   getReconstructedFile(): ReconstructedFile | null {

@@ -231,15 +231,27 @@
             <button id="txBtnReset" class="btn-secondary" disabled>RESET</button>
           </div>
 
-          <p id="txStatusText" class="status-line" role="status" aria-live="polite">
+          <p id="txStatusText" class="status-line">
             Select or drop any file to initialize the Rust/WASM RaptorQ fountain encoder.
           </p>
         </div>
 
         <div class="hud-card">
           <div class="qr-stage">
-            <canvas id="txQrCanvas" width="420" height="420"></canvas>
+            <canvas
+              id="txQrCanvas"
+              width="420"
+              height="420"
+              role="img"
+              aria-label="Optical transmitter QR code display"
+              aria-describedby="txQrCanvasDesc"
+            >
+              AirGap optical transmitter QR code viewport. Select a file to generate a RaptorQ QR stream.
+            </canvas>
           </div>
+          <p id="txQrCanvasDesc" class="sr-only">
+            Idle placeholder displayed. Select or drop a file to initialize the Rust/WASM RaptorQ fountain encoder.
+          </p>
 
           <div class="telemetry-grid">
             <div class="telemetry-box">
@@ -274,7 +286,7 @@
 
           <div id="rxCameraStage" class="camera-stage" data-camera-state="idle">
             <video id="rxVideo" playsinline autoplay muted></video>
-            <div class="camera-reticle-overlay">
+            <div class="camera-reticle-overlay" aria-hidden="true">
               <div id="rxCameraReticle" class="camera-reticle">
                 <div id="rxCameraStoppedOverlay" class="camera-stopped-overlay" data-i18n="rxCameraAutoStopped">
                   Camera auto-stopped at 100%
@@ -383,7 +395,7 @@
             Select one or more QR photos to decode without a camera
           </p>
 
-          <p id="rxStatusText" class="status-line" role="status" aria-live="polite" data-i18n="rxStatusWaiting">
+          <p id="rxStatusText" class="status-line" data-i18n="rxStatusWaiting">
             Camera ready. Start the camera scanner or decode QR snapshot images.
           </p>
         </div>
@@ -525,6 +537,9 @@
   <footer class="footer-bar">
     AirGap Protocol · Zero External Network Requests · 100% Client-Side Rust/WASM PWA
   </footer>
+
+  <div id="a11yLivePolite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="a11yLiveAssertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
 
   <script type="module" src="/src/main.ts"></script>
 </body>
