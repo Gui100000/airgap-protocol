@@ -2,8 +2,10 @@ import {
   formatCameraSwitchFallbackMessage,
   mapCameraError,
 } from './camera-errors.ts';
+import { appI18n } from './i18n.ts';
 import { OpticalScanner } from './scanner.ts';
 import { copyTextToClipboard, decodeInlineTextPreview } from './text-preview.ts';
+import { showToast } from './toast.ts';
 import type {
   ActiveDecoderBackend,
   CameraIdleReason,
@@ -53,6 +55,8 @@ export class ReceiverController {
   private btnTorch: HTMLButtonElement;
   private btnReset: HTMLButtonElement;
   private snapshotInput: HTMLInputElement;
+  private errorBanner: HTMLElement | null;
+  private btnErrorSnapshot: HTMLButtonElement | null;
 
   private statusText: HTMLElement;
   private backendBadge: HTMLElement;
@@ -105,6 +109,8 @@ export class ReceiverController {
     this.btnTorch = document.getElementById('rxBtnTorch') as HTMLButtonElement;
     this.btnReset = document.getElementById('rxBtnReset') as HTMLButtonElement;
     this.snapshotInput = document.getElementById('rxSnapshotInput') as HTMLInputElement;
+    this.errorBanner = document.getElementById('rxErrorBanner');
+    this.btnErrorSnapshot = document.getElementById('rxBtnErrorSnapshot') as HTMLButtonElement | null;
 
     this.statusText = document.getElementById('rxStatusText') as HTMLElement;
     this.backendBadge = document.getElementById('rxBackendBadge') as HTMLElement;
@@ -286,17 +292,31 @@ export class ReceiverController {
     });
 
     this.btnTorch.addEventListener('click', () => {
-      if (this.cameraState.status !== 'active' || !this.cameraState.torchSupported) {
+      if (this.cameraState.status !== 'active') {
         return;
       }
+      if (!this.cameraState.torchSupported) {
+        showToast(appI18n.t('torchNotAvailable'), 'warn');
+        return;
+      }
+      const wasOn = this.cameraState.torchOn;
       void this.scanner.toggleTorch().then((on) => {
         if (this.cameraState.status !== 'active') return;
         this.setCameraState({
           ...this.cameraState,
           torchOn: on,
         });
+        if (!on && !wasOn) {
+          showToast(appI18n.t('torchNotAvailable'), 'warn');
+        }
       });
     });
+
+    if (this.btnErrorSnapshot) {
+      this.btnErrorSnapshot.addEventListener('click', () => {
+        this.snapshotInput.click();
+      });
+    }
 
     this.btnReset.addEventListener('click', () => {
       this.resetSession();
@@ -339,6 +359,10 @@ export class ReceiverController {
       const meta = await this.scanner.startCamera(selectedDeviceId);
       if (reqId !== this.cameraRequestSeq) return;
 
+      if (this.errorBanner) {
+        this.errorBanner.style.display = 'none';
+      }
+
       this.setCameraState({
         status: 'active',
         deviceId: meta.deviceId,
@@ -356,13 +380,15 @@ export class ReceiverController {
         const currentMeta = this.scanner.getActiveCameraMetadata();
         const fallbackDeviceId = currentMeta.deviceId ?? prevMeta?.deviceId ?? null;
         this.syncCameraSelectValue(fallbackDeviceId);
+        const notice = formatCameraSwitchFallbackMessage(errorInfo);
         this.setCameraState({
           status: 'active',
           deviceId: fallbackDeviceId,
           torchSupported: currentMeta.torchSupported,
           torchOn: currentMeta.torchOn,
-          notice: formatCameraSwitchFallbackMessage(errorInfo),
+          notice,
         });
+        showToast(notice, 'warn');
         return;
       }
 
@@ -371,6 +397,14 @@ export class ReceiverController {
         status: 'error',
         error: errorInfo,
       });
+      if (this.errorBanner) {
+        const msgEl = this.errorBanner.querySelector<HTMLElement>('[data-banner-message]');
+        if (msgEl) {
+          msgEl.textContent = appI18n.t('errorCameraHttpsGuidance');
+        }
+        this.errorBanner.style.display = 'flex';
+      }
+      showToast(appI18n.t('errorCameraPermission'), 'error');
     }
   }
 

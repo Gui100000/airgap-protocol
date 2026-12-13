@@ -1,3 +1,4 @@
+import { showToast } from './toast.ts';
 import type {
   EccLevel,
   EncodeWorkerRequest,
@@ -96,6 +97,7 @@ export class TransmitterController {
 
   private fpsSlider: HTMLInputElement;
   private fpsValue: HTMLElement;
+  private fpsWarning: HTMLElement | null;
   private chunkSelect: HTMLSelectElement;
   private eccSelect: HTMLSelectElement;
 
@@ -180,6 +182,7 @@ export class TransmitterController {
 
     this.fpsSlider = document.getElementById('txFpsSlider') as HTMLInputElement;
     this.fpsValue = document.getElementById('txFpsValue') as HTMLElement;
+    this.fpsWarning = document.getElementById('txFpsWarning');
     this.chunkSelect = document.getElementById('txChunkSelect') as HTMLSelectElement;
     this.eccSelect = document.getElementById('txEccSelect') as HTMLSelectElement;
 
@@ -203,6 +206,7 @@ export class TransmitterController {
 
     this.targetFps = Number(this.fpsSlider.value) || 10;
     this.spawnWorker();
+    this.updateFpsWarning();
     this.bindEvents();
     this.drawIdlePlaceholder();
   }
@@ -303,6 +307,7 @@ export class TransmitterController {
     this.fpsSlider.addEventListener('input', () => {
       this.targetFps = Number(this.fpsSlider.value) || 10;
       this.fpsValue.textContent = `${this.targetFps} FPS`;
+      this.updateFpsWarning();
       if (this.pendingInput) {
         this.refreshSoftWarningBanner();
       }
@@ -369,6 +374,11 @@ export class TransmitterController {
     });
   }
 
+  private updateFpsWarning(): void {
+    if (!this.fpsWarning) return;
+    this.fpsWarning.style.display = this.targetFps > 25 ? 'block' : 'none';
+  }
+
   async loadFile(file: File): Promise<void> {
     if (file.size > HARD_LIMIT_BYTES) {
       this.rejectOversizedFile(file.name, file.size);
@@ -422,6 +432,7 @@ export class TransmitterController {
     this.statMode.textContent = 'SIZE LIMIT';
     this.statMode.dataset.mode = 'error';
     this.statusText.textContent = `Rejected "${filename}" (${sizeLabel}): exceeds ${limitLabel} hard limit.`;
+    showToast(`Upload skipped: ${sizeLabel} exceeds the ${limitLabel} limit.`, 'error');
   }
 
   private promptSoftSizeWarning(input: PendingInput): void {
