@@ -40,6 +40,7 @@ pub struct UnpackedFile {
     pub data: Vec<u8>,
     pub compressed: bool,
     pub verified: bool,
+    pub computed_sha256: String,
 }
 
 /// Computes lowercase hex-encoded SHA-256 digest of `data`.
@@ -112,8 +113,10 @@ pub fn pack_file(data: &[u8], filename: &str, mime_type: &str) -> Result<Package
     })
 }
 
-/// Unpacks a reconstructed container, decompresses if needed, and verifies SHA-256 bit-for-bit.
-pub fn unpack_file(container: &[u8]) -> Result<UnpackedFile, String> {
+/// Unpacks a reconstructed container, decompresses if needed, and computes SHA-256.
+/// Returns `Ok(UnpackedFile)` with `verified = false` if the hash does not match so the UI
+/// can display expected vs actual digests and let the user decide how to proceed.
+pub fn unpack_file_allow_mismatch(container: &[u8]) -> Result<UnpackedFile, String> {
     if container.len() < 13 {
         return Err("Container truncated (header shorter than 13 bytes)".to_string());
     }
@@ -223,19 +226,26 @@ pub fn unpack_file(container: &[u8]) -> Result<UnpackedFile, String> {
         ));
     }
 
-    let computed_sha = sha256_hex(&data);
-    let verified = computed_sha == metadata.sha256;
-    if !verified {
-        return Err(format!(
-            "SHA-256 verification failed: expected {}, got {}",
-            metadata.sha256, computed_sha
-        ));
-    }
+    let computed_sha256 = sha256_hex(&data);
+    let verified = computed_sha256 == metadata.sha256;
 
     Ok(UnpackedFile {
         metadata,
         data,
         compressed,
         verified,
+        computed_sha256,
     })
+}
+
+/// Unpacks a reconstructed container, decompresses if needed, and verifies SHA-256 bit-for-bit.
+pub fn unpack_file(container: &[u8]) -> Result<UnpackedFile, String> {
+    let unpacked = unpack_file_allow_mismatch(container)?;
+    if !unpacked.verified {
+        return Err(format!(
+            "SHA-256 verification failed: expected {}, got {}",
+            unpacked.metadata.sha256, unpacked.computed_sha256
+        ));
+    }
+    Ok(unpacked)
 }

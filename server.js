@@ -30,6 +30,24 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon'
 };
 
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "worker-src 'self' blob:",
+  "connect-src 'self'",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "object-src 'none'"
+].join('; ') + ';';
+
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': CONTENT_SECURITY_POLICY,
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY'
+};
+
 function requestHandler(req, res) {
   let reqPath = req.url.split('?')[0];
   if (reqPath === '/') reqPath = '/index.html';
@@ -40,14 +58,14 @@ function requestHandler(req, res) {
 
   // Strictly enforce that requested path is within PUBLIC_DIR boundary
   if (filePath !== PUBLIC_DIR && !filePath.startsWith(PUBLIC_DIR + path.sep)) {
-    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
     res.end('403 Forbidden');
     return;
   }
 
   const ext = path.extname(filePath).toLowerCase();
   if (BLOCKED_EXTENSIONS.has(ext)) {
-    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
     res.end('403 Forbidden');
     return;
   }
@@ -57,14 +75,15 @@ function requestHandler(req, res) {
   fs.readFile(filePath, (err, content) => {
     if (err) {
       if (err.code === 'ENOENT') {
-        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
         res.end('404 Not Found');
       } else {
-        res.writeHead(500, { 'Content-Type': 'text/plain' });
+        res.writeHead(500, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
         res.end('500 Internal Server Error');
       }
     } else {
       res.writeHead(200, {
+        ...SECURITY_HEADERS,
         'Content-Type': contentType,
         'Cache-Control': 'no-cache',
         'Cross-Origin-Opener-Policy': 'same-origin',
@@ -135,29 +154,38 @@ function loadHttpsServer() {
   return null;
 }
 
-// 1. Start HTTP Server
-const httpServer = http.createServer(requestHandler);
-httpServer.listen(HTTP_PORT, '0.0.0.0', () => {
-  console.log('\n======================================================');
-  console.log('📡 AIRGAP PROTOCOL - LOCAL HTTP SERVER ACTIVE');
-  console.log('======================================================');
-  console.log(`Local Access:    http://localhost:${HTTP_PORT}`);
-  const lanIps = getLanIps();
-  lanIps.forEach(ip => {
-    console.log(`LAN (${ip.name}): http://${ip.address}:${HTTP_PORT}`);
-  });
-});
-
-// 2. Start HTTPS Server (if self-signed PEM or PFX cert is present outside dist/)
-const httpsServer = loadHttpsServer();
-if (httpsServer) {
-  httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
-    console.log('\n🔒 HTTPS SERVER ACTIVE (Camera + Torch Enabled)');
-    console.log(`Local Access:    https://localhost:${HTTPS_PORT}`);
+if (require.main === module) {
+  // 1. Start HTTP Server
+  const httpServer = http.createServer(requestHandler);
+  httpServer.listen(HTTP_PORT, '0.0.0.0', () => {
+    console.log('\n======================================================');
+    console.log('📡 AIRGAP PROTOCOL - LOCAL HTTP SERVER ACTIVE');
+    console.log('======================================================');
+    console.log(`Local Access:    http://localhost:${HTTP_PORT}`);
     const lanIps = getLanIps();
     lanIps.forEach(ip => {
-      console.log(`LAN (${ip.name}): https://${ip.address}:${HTTPS_PORT}`);
+      console.log(`LAN (${ip.name}): http://${ip.address}:${HTTP_PORT}`);
     });
-    console.log('======================================================\n');
   });
+
+  // 2. Start HTTPS Server (if self-signed PEM or PFX cert is present outside dist/)
+  const httpsServer = loadHttpsServer();
+  if (httpsServer) {
+    httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
+      console.log('\n🔒 HTTPS SERVER ACTIVE (Camera + Torch Enabled)');
+      console.log(`Local Access:    https://localhost:${HTTPS_PORT}`);
+      const lanIps = getLanIps();
+      lanIps.forEach(ip => {
+        console.log(`LAN (${ip.name}): https://${ip.address}:${HTTPS_PORT}`);
+      });
+      console.log('======================================================\n');
+    });
+  }
 }
+
+module.exports = {
+  requestHandler,
+  SECURITY_HEADERS,
+  CONTENT_SECURITY_POLICY,
+  PUBLIC_DIR
+};
