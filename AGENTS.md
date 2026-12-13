@@ -56,7 +56,7 @@ Before pushing changes or opening a pull request, run the exact verification ste
 - **Zero-network policy**: Rejects `fetch(`, `XMLHttpRequest`, and `WebSocket` in first-party `src/` and `js/` runtime modules (and permits only `fetch(event.request)` if legacy `sw.js` is present).
 - **Content Security Policy**: Verifies `index.html` defines a `<meta http-equiv="Content-Security-Policy">` tag whose `connect-src` directive is strictly `'none'` or `'self'` (no external origins or wildcards).
 - **PWA / Service Worker cache integrity**: Verifies every asset listed in `vite.config.ts` `includeAssets` exists under `public/` (or validates `ASSETS_TO_CACHE` if legacy `sw.js` is present).
-- **i18n integrity**: If `js/i18n.js` is present, enforces exact EN/IT key parity and validates `data-i18n*` attributes in `index.html`; otherwise ensures `index.html` has no dangling `data-i18n*` references.
+- **i18n integrity**: Enforces exact EN/IT key parity in `src/i18n.ts` (or legacy `js/i18n.js`) and validates every `data-i18n*` attribute in `index.html` exists in both locales.
 - **Git hygiene**: Runs `git ls-files -i -c --exclude-standard` and fails if any `.gitignore`-matched file (such as `cert.pfx` or `key.key`) is tracked in the Git index.
 
 ## 4. Lockfile Maintenance

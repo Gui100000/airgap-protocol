@@ -354,9 +354,92 @@ function checkSwCacheAssets() {
   };
 }
 
+function extractBalancedObjectLiteral(source, startIndex) {
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = startIndex; i < source.length; i += 1) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (ch === '\\') {
+        i += 1;
+      } else if (ch === "'") {
+        inSingle = false;
+      }
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '\\') {
+        i += 1;
+      } else if (ch === '"') {
+        inDouble = false;
+      }
+      continue;
+    }
+    if (inTemplate) {
+      if (ch === '\\') {
+        i += 1;
+      } else if (ch === '`') {
+        inTemplate = false;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      continue;
+    }
+    if (ch === '`') {
+      inTemplate = true;
+      continue;
+    }
+
+    if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return source.slice(startIndex, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
 /**
- * Check 5: Verify i18n dictionary parity (if js/i18n.js exists) and ensure index.html
- * has no unresolved or dangling data-i18n* attributes.
+ * Check 5: Verify i18n dictionary parity (src/i18n.ts or legacy js/i18n.js) and ensure
+ * index.html has no unresolved or dangling data-i18n* attributes.
  */
 function checkI18nParity() {
   const errors = [];
@@ -371,10 +454,58 @@ function checkI18nParity() {
     }
   }
 
-  const i18nPath = path.join(ROOT_DIR, 'js', 'i18n.js');
-  if (!fs.existsSync(i18nPath)) {
+  const tsI18nPath = path.join(ROOT_DIR, 'src', 'i18n.ts');
+  const jsI18nPath = path.join(ROOT_DIR, 'js', 'i18n.js');
+
+  let dict = null;
+  let sourceLabel = null;
+
+  if (fs.existsSync(tsI18nPath)) {
+    sourceLabel = 'src/i18n.ts';
+    const tsSource = fs.readFileSync(tsI18nPath, 'utf8');
+    const declMatch = /\bconst\s+DICTIONARY\b[^=]*=\s*\{/.exec(tsSource);
+    if (!declMatch) {
+      errors.push('src/i18n.ts does not define a DICTIONARY object.');
+      return { name: 'i18n Dictionary Parity (src/i18n.ts & index.html)', errors };
+    }
+    const braceIndex = declMatch.index + declMatch[0].length - 1;
+    const objLiteral = extractBalancedObjectLiteral(tsSource, braceIndex);
+    if (!objLiteral) {
+      errors.push('Failed to parse DICTIONARY object literal in src/i18n.ts.');
+      return { name: 'i18n Dictionary Parity (src/i18n.ts & index.html)', errors };
+    }
+    try {
+      dict = vm.runInNewContext(`(${objLiteral})`, Object.create(null), {
+        filename: 'src/i18n.ts',
+      });
+    } catch (err) {
+      errors.push(`Failed to evaluate DICTIONARY in src/i18n.ts: ${err.message}`);
+      return { name: 'i18n Dictionary Parity (src/i18n.ts & index.html)', errors };
+    }
+  } else if (fs.existsSync(jsI18nPath)) {
+    sourceLabel = 'js/i18n.js';
+    const i18nSource = fs.readFileSync(jsI18nPath, 'utf8');
+
+    const sandbox = {
+      module: { exports: {} },
+      exports: {},
+      console,
+    };
+    sandbox.exports = sandbox.module.exports;
+
+    try {
+      vm.runInNewContext(i18nSource, sandbox, { filename: 'js/i18n.js' });
+    } catch (err) {
+      errors.push(`Failed to load js/i18n.js: ${err.message}`);
+      return { name: 'i18n Dictionary Parity (js/i18n.js & index.html)', errors };
+    }
+
+    dict = sandbox.module.exports && sandbox.module.exports.I18N_DICTIONARY;
+  } else {
     for (const key of htmlKeys) {
-      errors.push(`index.html references data-i18n key "${key}" but js/i18n.js is not present.`);
+      errors.push(
+        `index.html references data-i18n key "${key}" but neither src/i18n.ts nor js/i18n.js is present.`
+      );
     }
     return {
       name: `i18n Integrity (${htmlKeys.size} data-i18n refs in index.html)`,
@@ -382,26 +513,9 @@ function checkI18nParity() {
     };
   }
 
-  const i18nSource = fs.readFileSync(i18nPath, 'utf8');
-
-  const sandbox = {
-    module: { exports: {} },
-    exports: {},
-    console,
-  };
-  sandbox.exports = sandbox.module.exports;
-
-  try {
-    vm.runInNewContext(i18nSource, sandbox, { filename: 'js/i18n.js' });
-  } catch (err) {
-    errors.push(`Failed to load js/i18n.js: ${err.message}`);
-    return { name: 'i18n Dictionary Parity (js/i18n.js & index.html)', errors };
-  }
-
-  const dict = sandbox.module.exports && sandbox.module.exports.I18N_DICTIONARY;
   if (!dict || typeof dict.en !== 'object' || typeof dict.it !== 'object') {
-    errors.push('js/i18n.js does not export I18N_DICTIONARY with "en" and "it" locales.');
-    return { name: 'i18n Dictionary Parity (js/i18n.js & index.html)', errors };
+    errors.push(`${sourceLabel} does not define a dictionary with "en" and "it" locales.`);
+    return { name: `i18n Dictionary Parity (${sourceLabel} & index.html)`, errors };
   }
 
   const enKeys = Object.keys(dict.en);
@@ -410,7 +524,7 @@ function checkI18nParity() {
   const itSet = new Set(itKeys);
 
   if (enKeys.length === 0 || itKeys.length === 0) {
-    errors.push('I18N_DICTIONARY locales "en" and "it" must both be non-empty.');
+    errors.push(`${sourceLabel} locales "en" and "it" must both be non-empty.`);
   }
 
   for (const key of enKeys) {
@@ -433,15 +547,15 @@ function checkI18nParity() {
 
   for (const key of htmlKeys) {
     if (!enSet.has(key)) {
-      errors.push(`index.html references data-i18n key "${key}" missing from I18N_DICTIONARY.en.`);
+      errors.push(`index.html references data-i18n key "${key}" missing from ${sourceLabel} (en).`);
     }
     if (!itSet.has(key)) {
-      errors.push(`index.html references data-i18n key "${key}" missing from I18N_DICTIONARY.it.`);
+      errors.push(`index.html references data-i18n key "${key}" missing from ${sourceLabel} (it).`);
     }
   }
 
   return {
-    name: `i18n Parity (${enKeys.length} EN / ${itKeys.length} IT keys, ${htmlKeys.size} index.html refs)`,
+    name: `i18n Parity (${enKeys.length} EN / ${itKeys.length} IT keys in ${sourceLabel}, ${htmlKeys.size} index.html refs)`,
     errors,
   };
 }
