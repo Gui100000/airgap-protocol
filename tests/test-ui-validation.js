@@ -178,9 +178,34 @@ function createMockDom() {
   return { document, byId, register };
 }
 
+function loadAppI18n(dom) {
+  const tsSource = fs.readFileSync(path.join(ROOT, 'src', 'i18n.ts'), 'utf8');
+  const jsSource = tsSource
+    .replace(/^export\s+type\s+[^;]+;\s*$/gm, '')
+    .replace(/const DICTIONARY:\s*[^=]+=/, 'const DICTIONARY =')
+    .replace(/currentLang:\s*Lang\s*=/, 'currentLang =')
+    .replace(/init\(\):\s*void\s*\{/, 'init() {')
+    .replace(/setLanguage\(lang:\s*Lang\):\s*void\s*\{/, 'setLanguage(lang) {')
+    .replace(/t\(key:\s*string,\s*params:\s*Record<string,\s*string\s*\|\s*number>\s*=\s*\{\}\):\s*string\s*\{/, 't(key, params = {}) {')
+    .replace(/applyTranslations\(root:\s*ParentNode\s*=\s*document\):\s*void\s*\{/, 'applyTranslations(root = document) {')
+    .replace(/querySelectorAll<HTMLElement>/g, 'querySelectorAll')
+    .replace(/export\s+const\s+appI18n\s*=\s*new\s+AppI18n\(\);/, 'const appI18n = new AppI18n();');
+
+  const sandbox = {
+    document: dom.document,
+    localStorage: { getItem: () => null, setItem: () => {} },
+    RegExp,
+    Object,
+    String,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(jsSource + '\nthis.__AppI18n = AppI18n; this.__appI18n = appI18n;', sandbox);
+  return { AppI18n: sandbox.__AppI18n, appI18n: sandbox.__appI18n };
+}
+
 function loadAirgapApp(dom, { onCameraStart } = {}) {
-  const i18nModule = require(path.join(ROOT, 'js', 'i18n.js'));
-  const i18nInstance = new i18nModule.I18nManager();
+  const { AppI18n } = loadAppI18n(dom);
+  const i18nInstance = new AppI18n();
   i18nInstance.currentLang = 'en';
 
   const logs = [];
@@ -395,7 +420,7 @@ async function runTests() {
     passed++;
   }
 
-  // Test 6: #txFpsWarning in index.html + EN/IT switching in js/i18n.js
+  // Test 6: #txFpsWarning in index.html + EN/IT switching in src/i18n.ts
   {
     const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     assert.ok(
@@ -415,15 +440,12 @@ async function runTests() {
       '#rxErrorBanner and #rxBtnErrorSnapshot must exist in index.html',
     );
 
-    const { I18nManager } = require(path.join(ROOT, 'js', 'i18n.js'));
     const dom = createMockDom();
     const fpsEl = dom.register('txFpsWarning', 'P');
     fpsEl.setAttribute('data-i18n', 'txHighFpsWarning');
 
-    global.document = dom.document;
-    global.localStorage = { getItem: () => null, setItem: () => {} };
-
-    const manager = new I18nManager();
+    const { AppI18n } = loadAppI18n(dom);
+    const manager = new AppI18n();
     manager.setLanguage('en');
     assert.strictEqual(
       fpsEl.textContent,
