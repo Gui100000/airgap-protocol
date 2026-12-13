@@ -174,9 +174,10 @@ export class TransmitterController {
 
   private bindEvents(): void {
     this.fileInput.addEventListener('change', () => {
-      const files = this.fileInput.files;
-      if (files && files.length > 0) {
-        void this.loadFiles(Array.from(files));
+      const files = this.fileInput.files ? Array.from(this.fileInput.files) : [];
+      this.fileInput.value = '';
+      if (files.length > 0) {
+        void this.loadFiles(files);
       }
     });
 
@@ -191,15 +192,23 @@ export class TransmitterController {
       e.preventDefault();
       this.dropzone.classList.remove('dragover');
       const files = e.dataTransfer?.files;
-      if (files && files.length > 0) {
-        void this.loadFiles(Array.from(files));
+      if (!files || files.length === 0) {
+        this.statusText.textContent =
+          'No file detected in drop. Drop file(s), click to browse, or paste (Ctrl+V).';
+        return;
       }
+      void this.loadFiles(Array.from(files));
     });
 
     // Support Ctrl+V / Cmd+V clipboard paste when TX tab is active
     window.addEventListener('paste', (e) => {
       const txPanel = document.getElementById('panel-tx');
       if (!txPanel || !txPanel.classList.contains('active')) return;
+      if (this.isPlaying) {
+        this.statusText.textContent =
+          'Stream is active — pause the QR stream before pasting new content.';
+        return;
+      }
       const itemFiles = e.clipboardData?.files;
       if (itemFiles && itemFiles.length > 0) {
         void this.loadFiles(Array.from(itemFiles));
@@ -210,7 +219,10 @@ export class TransmitterController {
         this.selectedFiles = [];
         const bytes = new TextEncoder().encode(text);
         void this.loadBytes(bytes, 'clipboard.txt', 'text/plain');
+        return;
       }
+      this.statusText.textContent =
+        'Clipboard does not contain a supported file or plain text.';
     });
 
     this.fpsSlider.addEventListener('input', () => {
