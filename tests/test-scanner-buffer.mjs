@@ -136,7 +136,8 @@ async function runTests() {
       return { width: w, height: h, data };
     });
 
-    // Trigger frame 1
+    // Simulate active camera scanning state before triggering live frame 1
+    env.scanner.scanning = true;
     env.scanner.captureAndSendFrame();
     const frame1Call = env.postedMessages.find((m) => m.msg.type === 'decode-frame');
     assert.ok(frame1Call, 'Expected decode-frame message to be posted');
