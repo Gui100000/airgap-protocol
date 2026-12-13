@@ -204,6 +204,34 @@ function createTransmitterHarness() {
     module: moduleObj,
     exports: moduleObj.exports,
     require(specifier) {
+      if (specifier === './a11y.ts') {
+        return {
+          announceAssertive() {},
+          announcePolite() {},
+          updateCanvasDescription() {},
+        };
+      }
+      if (specifier === './i18n.ts') {
+        return {
+          appI18n: {
+            t(key) {
+              return key;
+            },
+          },
+        };
+      }
+      if (specifier === './toast.ts') {
+        return {
+          showToast() {},
+        };
+      }
+      if (specifier === './zip.ts') {
+        return {
+          async createZipBundle() {
+            return new Uint8Array(0);
+          },
+        };
+      }
       throw new Error(`Unexpected require in transmitter.ts: ${specifier}`);
     },
     document: {
