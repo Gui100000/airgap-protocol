@@ -18,6 +18,7 @@ declare global {
       utilities: UtilitiesController;
       activateTab: (tab: string) => void;
       reducedMotion: ReducedMotionController;
+      i18n: typeof i18n;
     };
   }
 }
@@ -170,6 +171,10 @@ function setupLanguageAndSettings(): void {
   const syncLangControls = (lang: Lang) => {
     if (langToggleBtn) {
       langToggleBtn.textContent = lang.toUpperCase();
+      langToggleBtn.setAttribute(
+        'aria-label',
+        lang === 'en' ? 'Switch language to Italian' : 'Passa la lingua a Inglese',
+      );
     }
     if (langSelect) {
       langSelect.value = lang;
@@ -264,7 +269,10 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): (tab: str
   const tablist = document.querySelector<HTMLElement>('.tab-bar [role="tablist"]');
   const controller = new AriaTablist(tablist, {
     onChange: (tab) => {
-      if (tab !== 'tx') tx.pause();
+      if (tab !== 'tx') {
+        tx.closeFocusModal();
+        tx.pause();
+      }
       if (
         tab !== 'rx' &&
         rx.getRxState() !== 'COMPLETED_VERIFIED' &&
@@ -413,7 +421,7 @@ function bootstrap(): void {
     logger.success('TX', `Direct handoff loaded "${file.name}" (${file.size} bytes) into Transmitter.`);
   });
 
-  window.__AIRGAP_APP__ = { tx, rx, utilities, activateTab, reducedMotion };
+  window.__AIRGAP_APP__ = { tx, rx, utilities, activateTab, reducedMotion, i18n };
 
   setupEngineStatusBanner(tx, rx);
 }
