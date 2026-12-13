@@ -213,6 +213,35 @@ fn framing_handles_empty_compressed_and_uncompressed_size_mismatch() {
 }
 
 #[test]
+fn framing_rejects_overflowing_meta_len() {
+    // Cover meta_len from u32::MAX - 13 (0xFFFFFFF2, just below 32-bit meta_end + 4 overflow)
+    // through u32::MAX - 12..=u32::MAX - 9 (0xFFFFFFF3..=0xFFFFFFF6, where 9 + meta_len fits
+    // in 32-bit usize but meta_end + 4 wraps) and u32::MAX - 8..=u32::MAX (where 9 + meta_len
+    // overflows 32-bit usize).
+    for meta_len in (u32::MAX - 13)..=u32::MAX {
+        let mut container = Vec::with_capacity(13);
+        container.extend_from_slice(b"AGP1");
+        container.push(0x00); // flags = uncompressed
+        container.extend_from_slice(&meta_len.to_le_bytes());
+        container.extend_from_slice(&0u32.to_le_bytes()); // 4 trailing bytes (total length 13)
+
+        let err = unpack_file(&container)
+            .expect_err(&format!("meta_len=0x{meta_len:08X} must return Err"));
+        if usize::BITS == 32 && meta_len >= u32::MAX - 12 {
+            assert!(
+                err.contains("Metadata length overflow"),
+                "expected overflow error for meta_len=0x{meta_len:08X}, got: {err}"
+            );
+        } else {
+            assert!(
+                err.contains("Container truncated in metadata section"),
+                "expected truncation error for meta_len=0x{meta_len:08X}, got: {err}"
+            );
+        }
+    }
+}
+
+#[test]
 fn fountain_round_trip_with_40_percent_packet_loss_and_duplicates() {
     let original = pseudo_random_bytes(16 * 1024, 1337);
     let packaged = pack_file(&original, "firmware.bin", "application/octet-stream").expect("pack");
@@ -230,7 +259,7 @@ fn fountain_round_trip_with_40_percent_packet_loss_and_duplicates() {
         sent += 1;
 
         // Simulate 40% packet drop
-        if sent % 5 == 0 || sent % 5 == 2 {
+        if sent.is_multiple_of(5) || sent % 5 == 2 {
             dropped += 1;
             continue;
         }
@@ -355,6 +384,98 @@ fn full_end_to_end_qr_encode_render_rqrr_decode_reconstruct() {
     assert_eq!(unpacked.data, original);
 }
 
+fn luma_to_rgba(luma: &[u8]) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(luma.len() * 4);
+    for &px in luma {
+        rgba.extend_from_slice(&[px, px, px, 255]);
+    }
+    rgba
+}
+
+#[test]
+fn decode_rgba_gates_inverted_qr_pass() {
+    let payload = "AG1:TEST-INVERTED-GATING-PAYLOAD";
+    let matrix = encode_qr_matrix(payload, parse_ec_level("L")).expect("qr encode");
+    let (dim, normal_luma) = render_matrix_to_luma(&matrix, 4, 4);
+    let normal_rgba = luma_to_rgba(&normal_luma);
+    let inverted_luma: Vec<u8> = normal_luma.iter().map(|&px| 255 - px).collect();
+    let inverted_rgba = luma_to_rgba(&inverted_luma);
+
+    let mut decoder = QrFrameDecoder::new();
+
+    // 1. Normal dark-on-light QR decodes with try_inverted = false
+    let decoded_normal = decoder.decode_rgba(&normal_rgba, dim, dim, false);
+    assert_eq!(
+        decoded_normal.as_deref(),
+        Some(payload),
+        "normal QR frame should decode with try_inverted = false"
+    );
+
+    // 2. Inverted light-on-dark QR is skipped when try_inverted = false
+    let skipped_inverted = decoder.decode_rgba(&inverted_rgba, dim, dim, false);
+    assert_eq!(
+        skipped_inverted, None,
+        "inverted QR frame should be skipped when try_inverted = false"
+    );
+
+    // 3. Inverted light-on-dark QR decodes when try_inverted = true
+    let decoded_inverted = decoder.decode_rgba(&inverted_rgba, dim, dim, true);
+    assert_eq!(
+        decoded_inverted.as_deref(),
+        Some(payload),
+        "inverted QR frame should decode when try_inverted = true"
+    );
+}
+
+#[test]
+fn fountain_block_states_track_exact_systematic_and_repaired_indices() {
+    let original = pseudo_random_bytes(8192, 2026);
+    let packaged = pack_file(&original, "constellation.bin", "application/octet-stream").expect("pack");
+
+    let tx = FountainTransmitter::new(&packaged.container, packaged.session_id, 500);
+    let k = tx.total_source_packets();
+    assert!(k >= 10, "expected at least 10 blocks, got {k}");
+    let mut rx = FountainReceiver::new();
+
+    // Deliver out-of-order systematic packets while dropping indices 0, 2, 5
+    let dropped_indices = [0u32, 2u32, 5u32];
+    let mut last_status = None;
+    for idx in (0..k).rev() {
+        if dropped_indices.contains(&idx) {
+            continue;
+        }
+        let pkt = tx.packet_at(idx);
+        let st = rx.ingest_qr_text(&pkt.qr_text).expect("ingest systematic");
+        assert_eq!(st.block_states.len(), k as usize);
+        assert_eq!(st.block_states[idx as usize], 1, "block {idx} must be systematic (1)");
+        for &d in &dropped_indices {
+            assert_eq!(st.block_states[d as usize], 0, "dropped block {d} must stay pending (0)");
+        }
+        last_status = Some(st);
+    }
+    assert!(!last_status.unwrap().complete);
+
+    // Feed fountain repair packets until completion
+    let mut repair_idx = k;
+    let mut final_status = None;
+    while !rx.is_complete() && repair_idx < k * 3 {
+        let pkt = tx.packet_at(repair_idx);
+        let st = rx.ingest_qr_text(&pkt.qr_text).expect("ingest repair");
+        final_status = Some(st);
+        repair_idx += 1;
+    }
+
+    let done = final_status.expect("final status");
+    assert!(done.complete);
+    for idx in 0..k {
+        if dropped_indices.contains(&idx) {
+            assert_eq!(done.block_states[idx as usize], 2, "repaired block {idx} must be state 2");
+        } else {
+            assert_eq!(done.block_states[idx as usize], 1, "systematic block {idx} must stay state 1");
+        }
+    }
+}
+
 #[test]
 fn ingest_status_serializes_with_expected_camelcase_keys() {
     let original = pseudo_random_bytes(4096, 2026);
@@ -379,6 +500,7 @@ fn ingest_status_serializes_with_expected_camelcase_keys() {
         "progress",
         "complete",
         "isRepair",
+        "blockStates",
     ];
     assert_eq!(obj.len(), expected_keys.len(), "unexpected key count: {obj:?}");
     for key in expected_keys {
@@ -395,6 +517,7 @@ fn ingest_status_serializes_with_expected_camelcase_keys() {
     assert_eq!(obj["progress"], serde_json::json!(status.progress));
     assert_eq!(obj["complete"], serde_json::json!(false));
     assert_eq!(obj["isRepair"], serde_json::json!(false));
+    assert_eq!(obj["blockStates"], serde_json::json!(status.block_states));
 }
 
 #[test]

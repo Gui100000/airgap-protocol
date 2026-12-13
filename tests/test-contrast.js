@@ -187,12 +187,14 @@ function main() {
     }
   });
 
-  runTest(':focus-visible outline uses high-contrast --neon-cyan (>= 3.0:1)', () => {
-    const ratio = contrastRatio(neonCyan, bgSecondary);
-    assert(ratio >= 3.0, `Focus ring --neon-cyan contrast is ${ratio.toFixed(2)}:1 (< 3.0:1)`);
+  const focusRingColor = rootTokens['--focus-ring-color'] || neonCyan;
+
+  runTest(':focus-visible outline uses high-contrast focus ring token (>= 3.0:1)', () => {
+    const ratio = contrastRatio(focusRingColor, bgSecondary);
+    assert(ratio >= 3.0, `Focus ring color (${focusRingColor}) contrast is ${ratio.toFixed(2)}:1 (< 3.0:1)`);
     assert(
-      /:focus-visible[\s\S]*?outline\s*:\s*2px\s+solid\s+var\(--neon-cyan\)/.test(css),
-      'Expected explicit :focus-visible outline: 2px solid var(--neon-cyan)'
+      /:focus-visible[\s\S]*?outline\s*:\s*(?:var\(--focus-ring-width\)|2px)\s+solid\s+var\(--(?:focus-ring-color|neon-cyan)\)/.test(css),
+      'Expected explicit :focus-visible outline using --focus-ring-color or --neon-cyan'
     );
   });
 
