@@ -35,6 +35,9 @@ jobs:
     - name: Run Standalone QR Matrix Generator Test Suite
       run: node tests/test-qr.js
 
+    - name: Run Receiver Manifest & SHA-256 Verification Test Suite
+      run: node tests/test-rx-verification.js
+
     - name: Run Continuous Fountain & Manifest Interleaving Test Suite
       run: node tests/test-manifest-interleaving.js
 
@@ -50,8 +53,14 @@ jobs:
     - name: Run UI Validation, Toast & i18n Regression Suite
       run: node tests/test-ui-validation.js
 
+    - name: Run WCAG 2.2 Interactive Border Contrast Verification
+      run: node tests/test-contrast.js
+
     - name: Run CSP & HTTP Security Headers Test Suite
       run: node tests/test-security-headers.js
+
+    - name: Run Server Security & Public Asset Allowlist Test Suite
+      run: node tests/test-server-security.js
 
   verify-rust-wasm-pwa:
     name: Rust/WASM Core Tests & Vite PWA Build
