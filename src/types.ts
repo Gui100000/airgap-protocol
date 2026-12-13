@@ -114,6 +114,7 @@ export interface DecodeWorkerFrameMsg {
   width: number;
   height: number;
   rgbaBuffer: ArrayBuffer;
+  tryInverted?: boolean;
 }
 
 export type DecodeWorkerRequest =

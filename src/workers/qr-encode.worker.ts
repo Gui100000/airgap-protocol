@@ -18,7 +18,13 @@ let activeGeneration = 0;
 
 function ensureWorkerWasmReady(): Promise<void> {
   if (!wasmReadyPromise) {
-    wasmReadyPromise = initWasm().then(() => undefined);
+    wasmReadyPromise = Promise.resolve()
+      .then(() => initWasm())
+      .then(() => undefined)
+      .catch((err) => {
+        wasmReadyPromise = null;
+        throw err;
+      });
   }
   return wasmReadyPromise;
 }
