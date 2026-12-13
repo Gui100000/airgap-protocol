@@ -49,6 +49,75 @@ class AirgapApp {
     this.audioEnabled = false;
     this.audioVolume = 0.30;
     this.audioCtx = null;
+
+    // Toast stack config
+    this.maxVisibleToasts = 3;
+  }
+
+  /**
+   * Displays a non-blocking, accessible toast notification using textContent.
+   * Caps visible stacked toasts so notifications never cover mobile controls.
+   */
+  showToast(message, type = 'info', options = {}) {
+    const validTypes = ['info', 'success', 'warn', 'error'];
+    const level = validTypes.includes(type) ? type : 'info';
+    const duration = typeof options.duration === 'number' ? options.duration : 4500;
+    const maxVisible = typeof options.maxVisible === 'number' ? options.maxVisible : this.maxVisibleToasts;
+
+    let container = document.getElementById('toastContainer');
+    if (!container) {
+      container = document.createElement('div');
+      container.id = 'toastContainer';
+      container.className = 'toast-container';
+      container.setAttribute('aria-live', 'polite');
+      container.setAttribute('aria-atomic', 'false');
+      if (document.body) {
+        document.body.appendChild(container);
+      }
+    }
+
+    while (container.children.length >= maxVisible) {
+      const oldest = container.firstElementChild || container.children[0];
+      if (!oldest) break;
+      oldest.remove();
+    }
+
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${level}`;
+    toast.setAttribute('role', level === 'error' ? 'alert' : 'status');
+
+    const textEl = document.createElement('span');
+    textEl.className = 'toast-message';
+    textEl.textContent = String(message || '');
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'toast-close';
+    closeBtn.setAttribute('aria-label', 'Close notification');
+    closeBtn.textContent = '×';
+
+    let timerId = null;
+    const dismiss = () => {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      if (toast.parentNode) {
+        toast.remove();
+      }
+    };
+
+    closeBtn.addEventListener('click', dismiss);
+
+    toast.appendChild(textEl);
+    toast.appendChild(closeBtn);
+    container.appendChild(toast);
+
+    if (duration > 0) {
+      timerId = setTimeout(dismiss, duration);
+    }
+
+    return toast;
   }
 
   async init() {
@@ -155,7 +224,7 @@ class AirgapApp {
     if (!this.audioEnabled || this.audioVolume <= 0) return;
     try {
       if (!this.audioCtx) {
-        this.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        this.audioCtx = new window.AudioContext();
       }
       if (this.audioCtx.state === 'suspended') {
         this.audioCtx.resume();
@@ -279,7 +348,7 @@ class AirgapApp {
       lockedContainer.addEventListener('click', (e) => {
         if (this.txState === 'STREAMING' || this.txState === 'PAUSED') {
           if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.closest('.toggle-switch')) {
-            alert(i18n.t('settingsLockedToast'));
+            this.showToast(i18n.t('settingsLockedToast'), 'warn');
           }
         }
       });
@@ -372,32 +441,47 @@ class AirgapApp {
 
   async _loadTxFiles(fileList) {
     if (!fileList || fileList.length === 0) return;
-    
-    const mergedList = [...this.txFiles, ...fileList];
-    this.txFiles = mergedList;
 
-    let totalSize = this.txFiles.reduce((acc, f) => acc + f.size, 0);
+    const mergedList = [...this.txFiles, ...fileList];
+    let totalSize = mergedList.reduce((acc, f) => acc + f.size, 0);
 
     const warnBanner = document.getElementById('txSizeWarningBanner');
     const errBanner = document.getElementById('txSizeErrorBanner');
-    warnBanner.style.display = 'none';
-    errBanner.style.display = 'none';
+    const fileInput = document.getElementById('txFileInput');
 
-    // Check > 100 MB Limit
+    // Check > 100 MB Limit BEFORE mutating this.txFiles
     if (totalSize > 100 * 1024 * 1024) {
       const errText = i18n.t('errorOver100Mb', { size: AirgapUtilities.formatBytes(totalSize) });
-      errBanner.textContent = errText;
-      errBanner.style.display = 'block';
+      if (errBanner) {
+        const msgEl = errBanner.querySelector ? errBanner.querySelector('[data-banner-message]') : null;
+        if (msgEl) {
+          msgEl.textContent = errText;
+        } else {
+          errBanner.textContent = errText;
+        }
+        errBanner.style.display = 'flex';
+      }
+      if (fileInput) {
+        fileInput.value = '';
+      }
+      this.showToast(errText, 'error');
       Logger.error('TX', `Ingestion blocked: Total size (${AirgapUtilities.formatBytes(totalSize)}) exceeds 100 MB limit.`);
-      this.txState = 'IDLE';
-      this._updateTxUIState();
       return;
-    } else if (totalSize > 30 * 1024 * 1024) {
+    }
+
+    if (warnBanner) warnBanner.style.display = 'none';
+    if (errBanner) errBanner.style.display = 'none';
+
+    if (totalSize > 30 * 1024 * 1024) {
       const warnText = i18n.t('warnOver30Mb');
-      warnBanner.textContent = warnText;
-      warnBanner.style.display = 'block';
+      if (warnBanner) {
+        warnBanner.textContent = warnText;
+        warnBanner.style.display = 'block';
+      }
       Logger.warn('TX', `Large file warning: ${AirgapUtilities.formatBytes(totalSize)} may take several minutes optically.`);
     }
+
+    this.txFiles = mergedList;
 
     this.txState = 'ENCODING';
     this._updateTxUIState();
@@ -491,19 +575,31 @@ class AirgapApp {
     const metaCard = document.getElementById('txFileMetaCard');
     const fileListEl = document.getElementById('txFileListContainer');
     
-    fileListEl.innerHTML = '';
+    fileListEl.replaceChildren();
     this.txFiles.forEach((f, idx) => {
       const row = document.createElement('div');
       row.className = 'file-list-item';
-      row.innerHTML = `
-        <span class="file-list-name" title="${f.name}">📄 ${f.name}</span>
-        <span class="file-list-size">${AirgapUtilities.formatBytes(f.size)}</span>
-        <button class="btn-remove-file" data-idx="${idx}" title="Remove file">✖</button>
-      `;
-      row.querySelector('.btn-remove-file').addEventListener('click', (e) => {
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'file-list-name';
+      nameSpan.title = f.name;
+      nameSpan.textContent = `📄 ${f.name}`;
+
+      const sizeSpan = document.createElement('span');
+      sizeSpan.className = 'file-list-size';
+      sizeSpan.textContent = AirgapUtilities.formatBytes(f.size);
+
+      const removeBtn = document.createElement('button');
+      removeBtn.className = 'btn-remove-file';
+      removeBtn.dataset.idx = String(idx);
+      removeBtn.title = 'Remove file';
+      removeBtn.textContent = '✖';
+      removeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this._removeFileAtIndex(idx);
       });
+
+      row.append(nameSpan, sizeSpan, removeBtn);
       fileListEl.appendChild(row);
     });
 
@@ -768,11 +864,21 @@ class AirgapApp {
 
     this._initConstellationResizeObserver();
 
+    const rxErrorBanner = document.getElementById('rxErrorBanner');
+    const rxBtnErrorSnapshot = document.getElementById('rxBtnErrorSnapshot');
+    if (rxBtnErrorSnapshot && fileUpload) {
+      rxBtnErrorSnapshot.addEventListener('click', () => {
+        this._vibrate(10);
+        fileUpload.click();
+      });
+    }
+
     btnStartCam.addEventListener('click', async () => {
       this._vibrate(15);
       try {
         const deviceId = camSelect.value || null;
         await this.scanner.startCamera(deviceId);
+        if (rxErrorBanner) rxErrorBanner.style.display = 'none';
         this.rxState = 'SCANNING';
         this._requestWakeLock();
         this._updateRxUIState();
@@ -782,7 +888,14 @@ class AirgapApp {
         this._refreshCameraList();
       } catch (err) {
         Logger.error('RX', 'Camera permission error: ' + err.message);
-        alert(i18n.t('errorCameraPermission'));
+        if (rxErrorBanner) {
+          const msgEl = rxErrorBanner.querySelector ? rxErrorBanner.querySelector('[data-banner-message]') : null;
+          if (msgEl) {
+            msgEl.textContent = i18n.t('errorCameraHttpsGuidance');
+          }
+          rxErrorBanner.style.display = 'flex';
+        }
+        this.showToast(i18n.t('errorCameraPermission'), 'error');
       }
     });
 
@@ -797,7 +910,7 @@ class AirgapApp {
       btnTorch.classList.toggle('active', active);
       if (!active && !this.scanner.currentTrack?.getCapabilities?.()?.torch) {
         Logger.warn('RX', 'Torch/Flash not supported on this camera device.');
-        alert(i18n.t('torchNotAvailable'));
+        this.showToast(i18n.t('torchNotAvailable'), 'warn');
       }
     });
 
@@ -940,7 +1053,8 @@ class AirgapApp {
     this.rxBlockMap = null;
     this.rxLastMarkedCount = 0;
     this.rxLastDrawnCount = 0;
-    this.rxDirtyIndices.length = 0;
+    if (this.rxDirtyIndices) this.rxDirtyIndices.length = 0;
+    else this.rxDirtyIndices = [];
     this.rxCanvasDirty = true;
 
     const banner = document.getElementById('rxCompletionBanner');
@@ -993,6 +1107,12 @@ class AirgapApp {
     }, [rawUint8Array.buffer]);
   }
 
+  _isValidTotalBlocksK(totalBlocksK) {
+    const minK = typeof MIN_BLOCKS_K !== 'undefined' ? MIN_BLOCKS_K : 1;
+    const maxK = typeof MAX_BLOCKS_K !== 'undefined' ? MAX_BLOCKS_K : 65536;
+    return Number.isInteger(totalBlocksK) && totalBlocksK >= minK && totalBlocksK <= maxK;
+  }
+
   _initConstellationResizeObserver() {
     const constellationCanvas = document.getElementById('rxConstellationCanvas');
     if (!constellationCanvas) return;
@@ -1038,7 +1158,7 @@ class AirgapApp {
   }
 
   _cancelPendingRxTelemetry() {
-    if (this.rxRafId !== null) {
+    if (this.rxRafId !== null && this.rxRafId !== undefined) {
       if (typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(this.rxRafId);
       } else {
@@ -1051,7 +1171,7 @@ class AirgapApp {
 
   _scheduleRxTelemetryUpdate(progress) {
     this.rxPendingProgress = progress;
-    if (this.rxRafId !== null) return;
+    if (this.rxRafId !== null && this.rxRafId !== undefined) return;
 
     const schedule = typeof requestAnimationFrame === 'function'
       ? requestAnimationFrame
@@ -1076,12 +1196,17 @@ class AirgapApp {
         break;
 
       case 'MANIFEST_ACQUIRED':
+        if (!payload || !this._isValidTotalBlocksK(payload.totalBlocksK)) {
+          Logger.warn('RX', `Rejected manifest with invalid totalBlocksK: ${payload ? payload.totalBlocksK : payload}`);
+          break;
+        }
         this._cancelPendingRxTelemetry();
         this.rxMeta = payload;
         this.rxBlockMap = new Uint8Array(payload.totalBlocksK);
         this.rxLastMarkedCount = 0;
         this.rxLastDrawnCount = 0;
-        this.rxDirtyIndices.length = 0;
+        if (this.rxDirtyIndices) this.rxDirtyIndices.length = 0;
+        else this.rxDirtyIndices = [];
         this.rxCanvasDirty = true;
         Logger.success('RX', `Manifest received: ${payload.fileName} (${AirgapUtilities.formatBytes(payload.fileSize)}, K=${payload.totalBlocksK})`);
         this._renderConstellation(true);
@@ -1114,8 +1239,18 @@ class AirgapApp {
   }
 
   _updateRxTelemetry(progress) {
-    const { resolvedCount, totalBlocksK, blockStates } = progress;
+    if (!progress || !this._isValidTotalBlocksK(progress.totalBlocksK)) {
+      Logger.warn('RX', `Ignored telemetry with invalid totalBlocksK: ${progress ? progress.totalBlocksK : progress}`);
+      return;
+    }
 
+    const { totalBlocksK, blockStates } = progress;
+    const resolvedCount = Math.max(
+      0,
+      Math.min(totalBlocksK, Number.isFinite(progress.resolvedCount) ? Math.floor(progress.resolvedCount) : 0)
+    );
+
+    if (!this.rxDirtyIndices) this.rxDirtyIndices = [];
     if (!this.rxBlockMap || this.rxBlockMap.length !== totalBlocksK) {
       this.rxBlockMap = new Uint8Array(totalBlocksK);
       this.rxLastMarkedCount = 0;
@@ -1192,9 +1327,9 @@ class AirgapApp {
     const canvas = document.getElementById('rxConstellationCanvas');
     if (!canvas || !this.rxBlockMap) return;
 
-    if (this.rxCanvasWidth <= 0 || this.rxCanvasHeight <= 0) {
-      this.rxCanvasWidth = canvas.clientWidth;
-      this.rxCanvasHeight = canvas.clientHeight;
+    if (!this.rxCanvasWidth || !this.rxCanvasHeight) {
+      this.rxCanvasWidth = canvas.clientWidth || canvas.width || 0;
+      this.rxCanvasHeight = canvas.clientHeight || canvas.height || 0;
     }
 
     const width = this.rxCanvasWidth;
@@ -1213,75 +1348,84 @@ class AirgapApp {
     const K = this.rxBlockMap.length;
     if (K === 0) return;
 
-    const cols = Math.ceil(Math.sqrt(K * (width / height)));
-    const rows = Math.ceil(K / cols);
+    const MAX_CONSTELLATION_CELLS = 4096;
+    const cellCount = Math.min(K, MAX_CONSTELLATION_CELLS);
+    const cols = Math.max(1, Math.ceil(Math.sqrt(cellCount * (width / height))));
+    const rows = Math.ceil(cellCount / cols);
     const cellW = width / cols;
     const cellH = height / rows;
     const drawW = Math.max(1, cellW - 2);
     const drawH = Math.max(1, cellH - 2);
 
+    const drawCell = (b) => {
+      const col = b % cols;
+      const row = Math.floor(b / cols);
+      const x = col * cellW;
+      const y = row * cellH;
+
+      let state = 0;
+      if (K === cellCount) {
+        state = this.rxBlockMap[b];
+      } else {
+        const start = Math.floor((b * K) / cellCount);
+        const end = Math.max(start + 1, Math.floor(((b + 1) * K) / cellCount));
+        let allResolved = true;
+        let anyActive = false;
+        for (let i = start; i < end; i++) {
+          const s = this.rxBlockMap[i];
+          if (s !== 1) allResolved = false;
+          if (s === 1 || s === 2) anyActive = true;
+        }
+        state = allResolved ? 1 : (anyActive ? 2 : 0);
+      }
+
+      if (state === 1) {
+        ctx.fillStyle = '#39ff14';
+      } else if (state === 2) {
+        ctx.fillStyle = '#00f0ff';
+      } else {
+        ctx.fillStyle = '#1c2128';
+      }
+
+      ctx.fillRect(x + 1, y + 1, drawW, drawH);
+    };
+
     if (fullRedraw) {
       ctx.clearRect(0, 0, width, height);
-      for (let i = 0; i < K; i++) {
-        const col = i % cols;
-        const row = Math.floor(i / cols);
-        const x = col * cellW;
-        const y = row * cellH;
-
-        const state = this.rxBlockMap[i];
-        if (state === 1) {
-          ctx.fillStyle = '#39ff14';
-        } else if (state === 2) {
-          ctx.fillStyle = '#00f0ff';
-        } else {
-          ctx.fillStyle = '#1c2128';
-        }
-
-        ctx.fillRect(x + 1, y + 1, drawW, drawH);
+      for (let b = 0; b < cellCount; b++) {
+        drawCell(b);
       }
       this.rxCanvasDirty = false;
       this.rxLastDrawnCount = Math.min(this.rxLastMarkedCount, K);
-      this.rxDirtyIndices.length = 0;
-    } else if (this.rxDirtyIndices.length > 0) {
-      for (let d = 0; d < this.rxDirtyIndices.length; d++) {
-        const i = this.rxDirtyIndices[d];
-        const col = i % cols;
-        const row = Math.floor(i / cols);
-        const x = col * cellW;
-        const y = row * cellH;
-
-        const state = this.rxBlockMap[i];
-        if (state === 1) {
-          ctx.fillStyle = '#39ff14';
-        } else if (state === 2) {
-          ctx.fillStyle = '#00f0ff';
-        } else {
-          ctx.fillStyle = '#1c2128';
+      if (this.rxDirtyIndices) this.rxDirtyIndices.length = 0;
+    } else if (this.rxDirtyIndices && this.rxDirtyIndices.length > 0) {
+      if (K === cellCount) {
+        for (let d = 0; d < this.rxDirtyIndices.length; d++) {
+          drawCell(this.rxDirtyIndices[d]);
         }
-
-        ctx.fillRect(x + 1, y + 1, drawW, drawH);
+      } else {
+        const drawnBuckets = new Set();
+        for (let d = 0; d < this.rxDirtyIndices.length; d++) {
+          const bucket = Math.floor((this.rxDirtyIndices[d] * cellCount) / K);
+          if (!drawnBuckets.has(bucket)) {
+            drawnBuckets.add(bucket);
+            drawCell(bucket);
+          }
+        }
       }
       this.rxDirtyIndices.length = 0;
       this.rxLastDrawnCount = Math.min(this.rxLastMarkedCount, K);
     } else {
       const targetCount = Math.min(this.rxLastMarkedCount, K);
       if (targetCount > this.rxLastDrawnCount) {
-        for (let i = this.rxLastDrawnCount; i < targetCount; i++) {
-          const col = i % cols;
-          const row = Math.floor(i / cols);
-          const x = col * cellW;
-          const y = row * cellH;
-
-          const state = this.rxBlockMap[i];
-          if (state === 1) {
-            ctx.fillStyle = '#39ff14';
-          } else if (state === 2) {
-            ctx.fillStyle = '#00f0ff';
-          } else {
-            ctx.fillStyle = '#1c2128';
-          }
-
-          ctx.fillRect(x + 1, y + 1, drawW, drawH);
+        const startCell = K === cellCount
+          ? this.rxLastDrawnCount
+          : Math.floor((this.rxLastDrawnCount * cellCount) / K);
+        const endCell = K === cellCount
+          ? targetCount - 1
+          : Math.min(cellCount - 1, Math.floor(((targetCount - 1) * cellCount) / K));
+        for (let b = startCell; b <= endCell; b++) {
+          drawCell(b);
         }
         this.rxLastDrawnCount = targetCount;
       }
@@ -1325,6 +1469,37 @@ class AirgapApp {
   // ==========================================
   // UTILITY SUITE
   // ==========================================
+  _bindUtilityFilePicker({ inputEl, browseBtn, nameDisplayEl, clearBtn, resultsEl, formatLabel, onClear }) {
+    if (browseBtn) {
+      browseBtn.addEventListener('click', () => {
+        this._vibrate(10);
+        inputEl.click();
+      });
+    }
+
+    inputEl.addEventListener('change', () => {
+      if (inputEl.files && inputEl.files.length > 0) {
+        nameDisplayEl.textContent = formatLabel(inputEl.files);
+        nameDisplayEl.style.display = 'block';
+        if (clearBtn) clearBtn.style.display = 'inline-flex';
+      }
+    });
+
+    if (clearBtn) {
+      clearBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this._vibrate(10);
+        inputEl.value = '';
+        nameDisplayEl.textContent = '';
+        nameDisplayEl.style.display = 'none';
+        clearBtn.style.display = 'none';
+        resultsEl.replaceChildren();
+        if (onClear) onClear();
+      });
+    }
+  }
+
   _bindUtilitiesUI() {
     // 1. File Splitter
     const splitInput = document.getElementById('splitFileInput');
@@ -1342,12 +1517,15 @@ class AirgapApp {
 
     let currentSplitParts = [];
 
-    if (btnBrowseSplit) {
-      btnBrowseSplit.addEventListener('click', () => {
-        this._vibrate(10);
-        splitInput.click();
-      });
-    }
+    this._bindUtilityFilePicker({
+      inputEl: splitInput,
+      browseBtn: btnBrowseSplit,
+      nameDisplayEl: splitFileNameDisplay,
+      clearBtn: btnClearSplit,
+      resultsEl: splitResults,
+      formatLabel: (files) => `📄 ${files[0].name} (${AirgapUtilities.formatBytes(files[0].size)})`,
+      onClear: () => { currentSplitParts = []; }
+    });
 
     if (splitModeSelect) {
       splitModeSelect.addEventListener('change', () => {
@@ -1361,32 +1539,10 @@ class AirgapApp {
       });
     }
 
-    splitInput.addEventListener('change', () => {
-      if (splitInput.files && splitInput.files.length > 0) {
-        splitFileNameDisplay.textContent = `📄 ${splitInput.files[0].name} (${AirgapUtilities.formatBytes(splitInput.files[0].size)})`;
-        splitFileNameDisplay.style.display = 'block';
-        if (btnClearSplit) btnClearSplit.style.display = 'inline-flex';
-      }
-    });
-
-    if (btnClearSplit) {
-      btnClearSplit.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this._vibrate(10);
-        splitInput.value = '';
-        splitFileNameDisplay.textContent = '';
-        splitFileNameDisplay.style.display = 'none';
-        btnClearSplit.style.display = 'none';
-        splitResults.innerHTML = '';
-        currentSplitParts = [];
-      });
-    }
-
     btnSplit.addEventListener('click', async () => {
       this._vibrate(15);
       if (!splitInput.files || splitInput.files.length === 0) {
-        alert(i18n.t('browseSingle'));
+        this.showToast(i18n.t('browseSingle'), 'warn');
         return;
       }
       const file = splitInput.files[0];
@@ -1398,7 +1554,7 @@ class AirgapApp {
           const countVal = parseInt(splitCount.value, 10);
           if (isNaN(countVal) || countVal < 1 || countVal > 100) {
             Logger.error('TOOLS', 'Smart Split failed: count must be between 1 and 100.');
-            alert(i18n.t('errorSplitCountRange'));
+            this.showToast(i18n.t('errorSplitCountRange'), 'error');
             return;
           }
           Logger.info('TOOLS', `Splitting ${file.name} into ${countVal} equal parts...`);
@@ -1407,7 +1563,7 @@ class AirgapApp {
           const val = parseFloat(splitSize.value);
           if (isNaN(val) || val < 1 || val > 1024) {
             Logger.error('TOOLS', 'Split failed: part size must be between 1 and 1024.');
-            alert(i18n.t('errorSplitRange'));
+            this.showToast(i18n.t('errorSplitRange'), 'error');
             return;
           }
           const unit = splitUnit.value;
@@ -1463,10 +1619,10 @@ class AirgapApp {
       } catch (err) {
         if (err.message === 'MAX_PARTS_EXCEEDED') {
           Logger.error('TOOLS', `Split failed: generated ${err.partCount} parts (exceeds max 100 limit).`);
-          alert(i18n.t('errorSplitMaxParts', { count: err.partCount }));
+          this.showToast(i18n.t('errorSplitMaxParts', { count: err.partCount }), 'error');
         } else {
           Logger.error('TOOLS', 'Split error: ' + err.message);
-          alert(i18n.t('errorSplitRange'));
+          this.showToast(i18n.t('errorSplitRange'), 'error');
         }
       }
     });
@@ -1479,38 +1635,19 @@ class AirgapApp {
     const btnClearMerge = document.getElementById('btnClearMergeFiles');
     const mergeFileNamesDisplay = document.getElementById('mergeFileNamesDisplay');
 
-    if (btnBrowseMerge) {
-      btnBrowseMerge.addEventListener('click', () => {
-        this._vibrate(10);
-        mergeInput.click();
-      });
-    }
-
-    mergeInput.addEventListener('change', () => {
-      if (mergeInput.files && mergeInput.files.length > 0) {
-        mergeFileNamesDisplay.textContent = `📁 ${mergeInput.files.length} part files selected`;
-        mergeFileNamesDisplay.style.display = 'block';
-        if (btnClearMerge) btnClearMerge.style.display = 'inline-flex';
-      }
+    this._bindUtilityFilePicker({
+      inputEl: mergeInput,
+      browseBtn: btnBrowseMerge,
+      nameDisplayEl: mergeFileNamesDisplay,
+      clearBtn: btnClearMerge,
+      resultsEl: mergeResults,
+      formatLabel: (files) => `📁 ${files.length} part files selected`
     });
-
-    if (btnClearMerge) {
-      btnClearMerge.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this._vibrate(10);
-        mergeInput.value = '';
-        mergeFileNamesDisplay.textContent = '';
-        mergeFileNamesDisplay.style.display = 'none';
-        btnClearMerge.style.display = 'none';
-        mergeResults.replaceChildren();
-      });
-    }
 
     btnMerge.addEventListener('click', async () => {
       this._vibrate(15);
       if (!mergeInput.files || mergeInput.files.length === 0) {
-        alert(i18n.t('browseMultiple'));
+        this.showToast(i18n.t('browseMultiple'), 'warn');
         return;
       }
       try {
@@ -1539,10 +1676,10 @@ class AirgapApp {
       } catch (err) {
         if (err.message === 'MAX_100_PARTS') {
           Logger.error('TOOLS', 'Merge failed: exceeds 100 parts limit.');
-          alert(i18n.t('errorMergerMax100'));
+          this.showToast(i18n.t('errorMergerMax100'), 'error');
         } else {
           Logger.error('TOOLS', 'Merge error: ' + err.message);
-          alert(err.message);
+          this.showToast(err.message, 'error');
         }
       }
     });
@@ -1557,45 +1694,26 @@ class AirgapApp {
     const btnClearOpt = document.getElementById('btnClearOptImage');
     const optImageNameDisplay = document.getElementById('optImageNameDisplay');
 
-    if (btnBrowseOpt) {
-      btnBrowseOpt.addEventListener('click', () => {
-        this._vibrate(10);
-        imgInput.click();
-      });
-    }
-
-    imgInput.addEventListener('change', () => {
-      if (imgInput.files && imgInput.files.length > 0) {
-        optImageNameDisplay.textContent = `🖼️ ${imgInput.files[0].name} (${AirgapUtilities.formatBytes(imgInput.files[0].size)})`;
-        optImageNameDisplay.style.display = 'block';
-        if (btnClearOpt) btnClearOpt.style.display = 'inline-flex';
-      }
+    this._bindUtilityFilePicker({
+      inputEl: imgInput,
+      browseBtn: btnBrowseOpt,
+      nameDisplayEl: optImageNameDisplay,
+      clearBtn: btnClearOpt,
+      resultsEl: optResults,
+      formatLabel: (files) => `🖼️ ${files[0].name} (${AirgapUtilities.formatBytes(files[0].size)})`
     });
-
-    if (btnClearOpt) {
-      btnClearOpt.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this._vibrate(10);
-        imgInput.value = '';
-        optImageNameDisplay.textContent = '';
-        optImageNameDisplay.style.display = 'none';
-        btnClearOpt.style.display = 'none';
-        optResults.replaceChildren();
-      });
-    }
 
     btnOpt.addEventListener('click', async () => {
       this._vibrate(15);
       if (!imgInput.files || imgInput.files.length === 0) {
-        alert(i18n.t('browseSingle'));
+        this.showToast(i18n.t('browseSingle'), 'warn');
         return;
       }
       const file = imgInput.files[0];
       const rawQ = parseInt(qualityInput.value, 10);
       if (isNaN(rawQ) || rawQ < 10 || rawQ > 100) {
         Logger.error('TOOLS', 'Image optimization failed: Quality must be an integer between 10 and 100.');
-        alert(i18n.t('errorQualityRange'));
+        this.showToast(i18n.t('errorQualityRange'), 'error');
         return;
       }
       const fmt = formatSelect.value;
@@ -1647,7 +1765,7 @@ class AirgapApp {
         Logger.success('TOOLS', `Image processed: ${percentText}`);
       } catch (err) {
         Logger.error('TOOLS', 'Image optimization error: ' + err.message);
-        alert(i18n.t('errorQualityRange'));
+        this.showToast(i18n.t('errorQualityRange'), 'error');
       }
     });
   }
@@ -1691,7 +1809,7 @@ class AirgapApp {
     btnExportLogs.addEventListener('click', () => {
       this._vibrate(15);
       const details = Logger.downloadLogFile();
-      alert(i18n.t('exportLogSuccess', { lines: details.linesCount, sizeKB: details.sizeKB, format: details.format }));
+      this.showToast(i18n.t('exportLogSuccess', { lines: details.linesCount, sizeKB: details.sizeKB, format: details.format }), 'success');
     });
 
     logFilter.addEventListener('change', () => {

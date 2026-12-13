@@ -2,9 +2,10 @@ import {
   formatCameraSwitchFallbackMessage,
   mapCameraError,
 } from './camera-errors.ts';
-import { i18n } from './i18n.ts';
+import { appI18n } from './i18n.ts';
 import { OpticalScanner } from './scanner.ts';
 import { copyTextToClipboard, decodeInlineTextPreview } from './text-preview.ts';
+import { showToast } from './toast.ts';
 import type {
   ActiveDecoderBackend,
   CameraIdleReason,
@@ -59,6 +60,8 @@ export class ReceiverController {
   private btnNewTransfer: HTMLButtonElement;
   private snapshotInput: HTMLInputElement;
   private snapshotSummary: HTMLElement;
+  private errorBanner: HTMLElement | null;
+  private btnErrorSnapshot: HTMLButtonElement | null;
 
   private statusText: HTMLElement;
   private backendBadge: HTMLElement;
@@ -118,6 +121,8 @@ export class ReceiverController {
     this.btnNewTransfer = document.getElementById('rxBtnNewTransfer') as HTMLButtonElement;
     this.snapshotInput = document.getElementById('rxSnapshotInput') as HTMLInputElement;
     this.snapshotSummary = document.getElementById('rxSnapshotSummary') as HTMLElement;
+    this.errorBanner = document.getElementById('rxErrorBanner');
+    this.btnErrorSnapshot = document.getElementById('rxBtnErrorSnapshot') as HTMLButtonElement | null;
 
     this.statusText = document.getElementById('rxStatusText') as HTMLElement;
     this.backendBadge = document.getElementById('rxBackendBadge') as HTMLElement;
@@ -302,17 +307,31 @@ export class ReceiverController {
     });
 
     this.btnTorch.addEventListener('click', () => {
-      if (this.cameraState.status !== 'active' || !this.cameraState.torchSupported) {
+      if (this.cameraState.status !== 'active') {
         return;
       }
+      if (!this.cameraState.torchSupported) {
+        showToast(appI18n.t('torchNotAvailable'), 'warn');
+        return;
+      }
+      const wasOn = this.cameraState.torchOn;
       void this.scanner.toggleTorch().then((on) => {
         if (this.cameraState.status !== 'active') return;
         this.setCameraState({
           ...this.cameraState,
           torchOn: on,
         });
+        if (!on && !wasOn) {
+          showToast(appI18n.t('torchNotAvailable'), 'warn');
+        }
       });
     });
+
+    if (this.btnErrorSnapshot) {
+      this.btnErrorSnapshot.addEventListener('click', () => {
+        this.snapshotInput.click();
+      });
+    }
 
     this.btnReset.addEventListener('click', () => {
       this.resetSession();
@@ -344,7 +363,7 @@ export class ReceiverController {
       }
     });
 
-    i18n.subscribe(() => {
+    window.addEventListener('airgap:langchange', () => {
       this.refreshLocalizedDynamicText();
     });
   }
@@ -353,9 +372,9 @@ export class ReceiverController {
     if (this.lastBatchStats) {
       const { total, decoded, failed } = this.lastBatchStats;
       if (decoded === 0) {
-        this.snapshotSummary.textContent = i18n.t('rxSnapshotBatchZero', { total });
+        this.snapshotSummary.textContent = appI18n.t('rxSnapshotBatchZero', { total });
       } else {
-        this.snapshotSummary.textContent = i18n.t('rxSnapshotBatchSummary', {
+        this.snapshotSummary.textContent = appI18n.t('rxSnapshotBatchSummary', {
           total,
           decoded,
           failed,
@@ -363,9 +382,9 @@ export class ReceiverController {
       }
     }
     if (this.rxState === 'COMPLETED') {
-      this.statusText.textContent = i18n.t('rxStatusComplete');
+      this.statusText.textContent = appI18n.t('rxStatusComplete');
     } else if (this.rxState === 'STANDBY' && !this.lastBatchStats) {
-      this.statusText.textContent = i18n.t('rxStatusWaiting');
+      this.statusText.textContent = appI18n.t('rxStatusWaiting');
     }
   }
 
@@ -392,6 +411,9 @@ export class ReceiverController {
 
       this.rxState = 'SCANNING';
       this.reticle.classList.remove('completed');
+      if (this.errorBanner) {
+        this.errorBanner.style.display = 'none';
+      }
       this.setCameraState({
         status: 'active',
         deviceId: meta.deviceId,
@@ -409,13 +431,15 @@ export class ReceiverController {
         const currentMeta = this.scanner.getActiveCameraMetadata();
         const fallbackDeviceId = currentMeta.deviceId ?? prevMeta?.deviceId ?? null;
         this.syncCameraSelectValue(fallbackDeviceId);
+        const notice = formatCameraSwitchFallbackMessage(errorInfo);
         this.setCameraState({
           status: 'active',
           deviceId: fallbackDeviceId,
           torchSupported: currentMeta.torchSupported,
           torchOn: currentMeta.torchOn,
-          notice: formatCameraSwitchFallbackMessage(errorInfo),
+          notice,
         });
+        showToast(notice, 'warn');
         return;
       }
 
@@ -424,6 +448,14 @@ export class ReceiverController {
         status: 'error',
         error: errorInfo,
       });
+      if (this.errorBanner) {
+        const msgEl = this.errorBanner.querySelector<HTMLElement>('[data-banner-message]');
+        if (msgEl) {
+          msgEl.textContent = appI18n.t('errorCameraHttpsGuidance');
+        }
+        this.errorBanner.style.display = 'flex';
+      }
+      showToast(appI18n.t('errorCameraPermission'), 'error');
     }
   }
 
@@ -509,8 +541,8 @@ export class ReceiverController {
     this.lastBatchStats = { total: files.length, decoded: decodedCount, failed: failedCount };
 
     if (decodedCount === 0) {
-      const warnMsg = i18n.t('rxSnapshotBatchZero', { total: files.length });
-      this.snapshotSummary.textContent = i18n.t('rxSnapshotBatchSummary', {
+      const warnMsg = appI18n.t('rxSnapshotBatchZero', { total: files.length });
+      this.snapshotSummary.textContent = appI18n.t('rxSnapshotBatchSummary', {
         total: files.length,
         decoded: 0,
         failed: failedCount,
@@ -519,7 +551,7 @@ export class ReceiverController {
       this.statusText.textContent = warnMsg;
       this.statusText.classList.add('warn');
     } else {
-      const summary = i18n.t('rxSnapshotBatchSummary', {
+      const summary = appI18n.t('rxSnapshotBatchSummary', {
         total: files.length,
         decoded: decodedCount,
         failed: failedCount,
@@ -660,7 +692,7 @@ export class ReceiverController {
 
       this.renderInlineTextPreview(file);
       this.statusText.classList.remove('warn');
-      this.statusText.textContent = i18n.t('rxStatusComplete');
+      this.statusText.textContent = appI18n.t('rxStatusComplete');
     } catch (err) {
       this.statusText.textContent = `Reconstruction failed: ${err instanceof Error ? err.message : String(err)}`;
     }
@@ -781,10 +813,13 @@ export class ReceiverController {
     this.statUnique.textContent = '0 / 0';
     this.statDuplicates.textContent = '0';
     this.statSession.textContent = '—';
-    this.snapshotSummary.textContent = i18n.t('rxSnapshotHint');
+    if (this.errorBanner) {
+      this.errorBanner.style.display = 'none';
+    }
+    this.snapshotSummary.textContent = appI18n.t('rxSnapshotHint');
     this.snapshotSummary.classList.remove('warn');
     this.statusText.classList.remove('warn');
-    this.statusText.textContent = i18n.t('rxStatusReset');
+    this.statusText.textContent = appI18n.t('rxStatusReset');
   }
 
   getReconstructedFile(): ReconstructedFile | null {

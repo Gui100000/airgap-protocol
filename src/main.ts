@@ -1,5 +1,5 @@
 import { registerSW } from 'virtual:pwa-register';
-import { i18n } from './i18n.ts';
+import { appI18n } from './i18n.ts';
 import { ReceiverController } from './receiver.ts';
 import './styles.css';
 import { TransmitterController } from './transmitter.ts';
@@ -50,21 +50,6 @@ function setupOfflineBadge(): void {
   });
 }
 
-function setupLanguageToggle(): void {
-  const btn = document.getElementById('langToggleBtn') as HTMLButtonElement | null;
-  const syncLabel = () => {
-    if (btn) btn.textContent = i18n.getLang().toUpperCase();
-  };
-
-  i18n.applyDomTranslations();
-  syncLabel();
-
-  btn?.addEventListener('click', () => {
-    i18n.toggle();
-    syncLabel();
-  });
-}
-
 function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
   const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab-btn'));
   const panels = Array.from(document.querySelectorAll<HTMLElement>('.tab-panel'));
@@ -91,7 +76,43 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
   });
 }
 
+function setupLanguageToggle(): void {
+  appI18n.init();
+  const langBtn = document.getElementById('langToggleBtn');
+  if (!langBtn) return;
+
+  langBtn.textContent = appI18n.currentLang.toUpperCase();
+  langBtn.addEventListener('click', () => {
+    const next = appI18n.currentLang === 'en' ? 'it' : 'en';
+    appI18n.setLanguage(next);
+    langBtn.textContent = next.toUpperCase();
+    window.dispatchEvent(new CustomEvent('airgap:langchange', { detail: next }));
+  });
+}
+
+function syncTopNavHeight(): void {
+  const topNav = document.querySelector<HTMLElement>('.top-nav');
+  if (!topNav) return;
+
+  const updateHeight = () => {
+    const height = Math.ceil(topNav.getBoundingClientRect().height);
+    if (height > 0) {
+      document.documentElement.style.setProperty('--top-nav-height', `${height}px`);
+    }
+  };
+
+  updateHeight();
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(topNav);
+  } else {
+    window.addEventListener('resize', updateHeight);
+  }
+}
+
 async function bootstrap(): Promise<void> {
+  syncTopNavHeight();
   setupOfflineBadge();
   setupLanguageToggle();
   await ensureWasmReady();

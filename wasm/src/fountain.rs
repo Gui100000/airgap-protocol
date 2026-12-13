@@ -265,7 +265,7 @@ impl FountainReceiver {
             self.oti = Some(oti);
             self.decoder = Some(Decoder::new(oti));
             let sym = oti.symbol_size() as u64;
-            self.estimated_total = ((oti.transfer_length() + sym - 1) / sym).max(1) as u32;
+            self.estimated_total = oti.transfer_length().div_ceil(sym).max(1) as u32;
             self.block_states = vec![0u8; self.estimated_total as usize];
             session_changed = true;
         }
