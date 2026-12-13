@@ -464,6 +464,63 @@ async function runTests() {
     console.log('❌ FAILED:', e.message);
   }
 
+  // TEST 9: True Per-Block Constellation State Tracking (Systematic=1 vs Fountain Repaired=2)
+  process.stdout.write('• Testing: Per-Block State Tracking (Systematic=1 vs Fountain Repaired=2) ... ');
+  try {
+    const sourceData = new Uint8Array(2560);
+    for (let i = 0; i < sourceData.length; i++) sourceData[i] = (i * 13 + 7) & 0xFF;
+
+    const chunkSize = 256;
+    const { blocks, K } = FountainCodec.chunkBuffer(sourceData.buffer, chunkSize);
+    assert(K === 10, `Expected K=10, got ${K}`);
+
+    const fileId = 0x55667788;
+    const soliton = new RobustSolitonDistribution(K);
+    const solver = new GF2Solver(K, chunkSize);
+    const dropped = new Set([0, 3, 7]);
+
+    // Deliver out-of-order systematic packets, skipping dropped indices
+    for (let i = K - 1; i >= 0; i--) {
+      if (dropped.has(i)) continue;
+      const neighbors = FountainCodec.getPacketNeighbors(fileId, i, K, soliton);
+      const payload = new Uint8Array(chunkSize);
+      for (const n of neighbors) FountainCodec.xorBuffers(payload, blocks[n]);
+      solver.addPacket(i, payload, fileId);
+      assert(solver.blockStates[i] === 1, `Systematic block ${i} must have state 1`);
+      for (const d of dropped) {
+        assert(solver.blockStates[d] === 0, `Missing block ${d} must remain state 0`);
+      }
+    }
+    assert(!solver.isComplete(), 'Should not be complete with 3 dropped systematic blocks');
+
+    // Deliver fountain repair packets until complete
+    let idx = K;
+    while (!solver.isComplete() && idx < K * 8) {
+      const neighbors = FountainCodec.getPacketNeighbors(fileId, idx, K, soliton);
+      const payload = new Uint8Array(chunkSize);
+      for (const n of neighbors) FountainCodec.xorBuffers(payload, blocks[n]);
+      solver.addPacket(idx, payload, fileId);
+      idx++;
+    }
+
+    assert(solver.isComplete(), 'Solver should complete with fountain repair packets');
+    for (let i = 0; i < K; i++) {
+      const expectedState = dropped.has(i) ? 2 : 1;
+      assert(
+        solver.blockStates[i] === expectedState,
+        `Block ${i} expected state ${expectedState}, got ${solver.blockStates[i]}`
+      );
+    }
+
+    const reconstructed = solver.reconstructBuffer(sourceData.byteLength);
+    assert(Buffer.compare(Buffer.from(sourceData.buffer), Buffer.from(reconstructed)) === 0, 'Reconstruction mismatch');
+
+    console.log('✅ PASSED');
+    passedTests++;
+  } catch (e) {
+    console.log('❌ FAILED:', e.message);
+  }
+
   console.log('\n====================================================');
   console.log(`📊 TEST RESULTS: ${passedTests} Passed, ${failedTests} Failed`);
   console.log('====================================================\n');

@@ -204,6 +204,8 @@ pub struct IngestStatus {
     pub progress: f64,
     pub complete: bool,
     pub is_repair: bool,
+    /// Per-block state map: 0 = pending, 1 = systematic (raw), 2 = fountain (repaired).
+    pub block_states: Vec<u8>,
 }
 
 pub struct FountainReceiver {
@@ -211,6 +213,7 @@ pub struct FountainReceiver {
     oti: Option<ObjectTransmissionInformation>,
     decoder: Option<Decoder>,
     seen_packets: HashSet<(u8, u32)>,
+    block_states: Vec<u8>,
     duplicate_count: u32,
     estimated_total: u32,
     reconstructed: Option<Vec<u8>>,
@@ -229,6 +232,7 @@ impl FountainReceiver {
             oti: None,
             decoder: None,
             seen_packets: HashSet::new(),
+            block_states: Vec::new(),
             duplicate_count: 0,
             estimated_total: 0,
             reconstructed: None,
@@ -240,6 +244,7 @@ impl FountainReceiver {
         self.oti = None;
         self.decoder = None;
         self.seen_packets.clear();
+        self.block_states.clear();
         self.duplicate_count = 0;
         self.estimated_total = 0;
         self.reconstructed = None;
@@ -263,7 +268,7 @@ impl FountainReceiver {
         duplicate: bool,
         session_changed: bool,
         session_id: u32,
-        esi: u32,
+        is_repair: bool,
     ) -> IngestStatus {
         let complete = self.reconstructed.is_some();
         let unique_packets = self.seen_packets.len() as u32;
@@ -285,7 +290,8 @@ impl FountainReceiver {
             estimated_total: self.estimated_total,
             progress,
             complete,
-            is_repair: esi >= self.estimated_total,
+            is_repair,
+            block_states: self.block_states.clone(),
         }
     }
 
@@ -338,25 +344,57 @@ impl FountainReceiver {
             self.oti = Some(oti);
             self.decoder = Some(Decoder::new(oti));
             self.estimated_total = estimated_total;
+            self.block_states = vec![0u8; self.estimated_total as usize];
             session_changed = true;
         }
 
+        let source_blocks = self
+            .oti
+            .map(|o| (o.source_blocks() as u32).max(1))
+            .unwrap_or(1);
+        let symbols_per_block = (self.estimated_total / source_blocks).max(1);
+        let is_repair = if source_blocks == 1 {
+            esi >= self.estimated_total
+        } else {
+            esi >= symbols_per_block
+        };
+
         // If already complete for this session, return completed status without reprocessing.
         if self.reconstructed.is_some() {
-            return Ok(self.build_status(false, true, session_changed, session_id, esi));
+            return Ok(self.build_status(false, true, session_changed, session_id, is_repair));
         }
 
         if !self.seen_packets.insert((sbn, esi)) {
             self.duplicate_count = self.duplicate_count.saturating_add(1);
-            return Ok(self.build_status(false, true, session_changed, session_id, esi));
+            return Ok(self.build_status(false, true, session_changed, session_id, is_repair));
+        }
+
+        // Record exact systematic block index (state = 1) when a source packet arrives.
+        if !is_repair {
+            let linear_idx = if source_blocks == 1 {
+                esi as usize
+            } else {
+                (sbn as usize)
+                    .saturating_mul(symbols_per_block as usize)
+                    .saturating_add(esi as usize)
+            };
+            if linear_idx < self.block_states.len() && self.block_states[linear_idx] == 0 {
+                self.block_states[linear_idx] = 1;
+            }
         }
 
         if let Some(decoder) = self.decoder.as_mut() {
             if let Some(result) = decoder.decode(packet) {
                 self.reconstructed = Some(result);
+                // Any block not received systematically was repaired by RaptorQ fountain decoding.
+                for state in &mut self.block_states {
+                    if *state == 0 {
+                        *state = 2;
+                    }
+                }
             }
         }
 
-        Ok(self.build_status(true, false, session_changed, session_id, esi))
+        Ok(self.build_status(true, false, session_changed, session_id, is_repair))
     }
 }
