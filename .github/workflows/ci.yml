@@ -72,3 +72,6 @@ jobs:
 
     - name: Build Rust/WASM, Typecheck & Build Offline PWA
       run: npm run build
+
+    - name: Run ZIP Bundler & Extractor Test Suite
+      run: node tests/test-zip.js

@@ -44,6 +44,9 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     rxStatusComplete: 'File reconstructed bit-for-bit and SHA-256 integrity verified!',
     rxSnapshotBatchSummary: 'Scanned {total} images: {decoded} QR decoded, {failed} unreadable',
     rxSnapshotBatchZero: 'Warning: Scanned {total} image(s) — 0 valid AirGap QR codes detected.',
+    rxExtractedFilesHeading: 'Extracted Files ({count})',
+    btnSaveFile: 'SAVE',
+    btnSaveAllZip: 'SAVE ALL (.ZIP)',
   },
   it: {
     txHighFpsWarning: 'Avviso: >25 FPS non è consigliato su smartphone con fotocamere più lente.',
@@ -88,6 +91,9 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     rxStatusComplete: 'File ricostruito bit-per-bit e integrità SHA-256 verificata!',
     rxSnapshotBatchSummary: 'Scansionate {total} immagini: {decoded} QR decodificati, {failed} illeggibili',
     rxSnapshotBatchZero: 'Avviso: Scansionate {total} immagini — 0 codici QR AirGap validi rilevati.',
+    rxExtractedFilesHeading: 'File Estratti ({count})',
+    btnSaveFile: 'SALVA',
+    btnSaveAllZip: 'SALVA TUTTI (.ZIP)',
   },
 };
 

@@ -15,6 +15,7 @@ import type {
   ReconstructedFile,
 } from './types.ts';
 import { ensureWasmReady, WasmReceiver } from './wasm-bridge.ts';
+import { extractZipBundle, type ExtractedZipEntry } from './zip.ts';
 
 export type RxState = 'STANDBY' | 'SCANNING' | 'RECEIVING' | 'COMPLETED';
 
@@ -78,6 +79,9 @@ export class ReceiverController {
   private completionMime: HTMLElement;
   private completionSize: HTMLElement;
   private completionSha: HTMLElement;
+  private extractedSection: HTMLElement | null;
+  private extractedHeading: HTMLElement | null;
+  private extractedFileList: HTMLElement | null;
   private textPreviewSection: HTMLElement;
   private textPreviewLabel: HTMLElement;
   private textPreview: HTMLElement;
@@ -91,6 +95,7 @@ export class ReceiverController {
   private scanner: OpticalScanner;
   private wasmRx: WasmReceiver | null = null;
   private reconstructed: ReconstructedFile | null = null;
+  private extractedEntries: ExtractedZipEntry[] = [];
   private decodedText: string | null = null;
   private copyFeedbackTimer: number | null = null;
   private lastDownloadUrl: string | null = null;
@@ -139,6 +144,9 @@ export class ReceiverController {
     this.completionMime = document.getElementById('rxCompletionMime') as HTMLElement;
     this.completionSize = document.getElementById('rxCompletionSize') as HTMLElement;
     this.completionSha = document.getElementById('rxCompletionSha') as HTMLElement;
+    this.extractedSection = document.getElementById('rxExtractedSection');
+    this.extractedHeading = document.getElementById('rxExtractedHeading');
+    this.extractedFileList = document.getElementById('rxExtractedFileList');
     this.textPreviewSection = document.getElementById('rxTextPreviewSection') as HTMLElement;
     this.textPreviewLabel = document.getElementById('rxTextPreviewLabel') as HTMLElement;
     this.textPreview = document.getElementById('rxTextPreview') as HTMLElement;
@@ -383,6 +391,9 @@ export class ReceiverController {
     }
     if (this.rxState === 'COMPLETED') {
       this.statusText.textContent = appI18n.t('rxStatusComplete');
+      if (this.reconstructed && this.extractedEntries.length > 0) {
+        this.renderExtractedZipIfApplicable(this.reconstructed);
+      }
     } else if (this.rxState === 'STANDBY' && !this.lastBatchStats) {
       this.statusText.textContent = appI18n.t('rxStatusWaiting');
     }
@@ -691,11 +702,127 @@ export class ReceiverController {
       this.completionSha.textContent = file.sha256;
 
       this.renderInlineTextPreview(file);
+      this.renderExtractedZipIfApplicable(file);
       this.statusText.classList.remove('warn');
       this.statusText.textContent = appI18n.t('rxStatusComplete');
     } catch (err) {
       this.statusText.textContent = `Reconstruction failed: ${err instanceof Error ? err.message : String(err)}`;
     }
+  }
+
+  private renderExtractedZipIfApplicable(file: ReconstructedFile): void {
+    this.extractedEntries = [];
+    if (this.extractedFileList) {
+      this.extractedFileList.textContent = '';
+    }
+    if (this.extractedHeading) {
+      this.extractedHeading.textContent = '';
+    }
+    if (this.extractedSection) {
+      this.extractedSection.style.display = 'none';
+    }
+
+    const isZip =
+      file.filename.toLowerCase().endsWith('.zip') || file.mimeType === 'application/zip';
+    if (!isZip || !this.extractedSection || !this.extractedHeading || !this.extractedFileList) {
+      return;
+    }
+
+    const bytes =
+      file.data instanceof Uint8Array ? file.data : new Uint8Array(file.data);
+
+    let entries: ExtractedZipEntry[];
+    try {
+      entries = extractZipBundle(bytes);
+    } catch (err) {
+      console.warn(
+        `[AirGap RX] ZIP auto-extraction skipped (${err instanceof Error ? err.message : String(err)}); falling back to single-file archive download.`,
+      );
+      return;
+    }
+
+    if (entries.length === 0) return;
+
+    this.extractedEntries = entries;
+
+    const headingPrefix = appI18n.t('rxExtractedFilesHeading', { count: entries.length });
+    const prefix = document.createTextNode(`${headingPrefix} · `);
+    const archiveSpan = document.createElement('span');
+    archiveSpan.className = 'rx-archive-meta';
+    archiveSpan.textContent = `${file.filename} (${formatBytes(file.originalSize)})`;
+    this.extractedHeading.appendChild(prefix);
+    this.extractedHeading.appendChild(archiveSpan);
+
+    const saveLabel = appI18n.t('btnSaveFile');
+    for (const entry of entries) {
+      const row = document.createElement('div');
+      row.className = 'rx-extracted-row';
+
+      const info = document.createElement('div');
+      info.className = 'rx-extracted-info';
+
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      icon.setAttribute('class', 'rx-file-icon');
+      icon.setAttribute('viewBox', '0 0 24 24');
+      icon.setAttribute('fill', 'none');
+      icon.setAttribute('stroke', 'currentColor');
+      icon.setAttribute('stroke-width', '2');
+      icon.setAttribute('stroke-linecap', 'round');
+      icon.setAttribute('stroke-linejoin', 'round');
+      icon.setAttribute('aria-hidden', 'true');
+
+      const docPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      docPath.setAttribute(
+        'd',
+        'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z',
+      );
+      const foldLine = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+      foldLine.setAttribute('points', '14 2 14 8 20 8');
+      icon.appendChild(docPath);
+      icon.appendChild(foldLine);
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'rx-extracted-name';
+      nameSpan.setAttribute('title', entry.name);
+      nameSpan.textContent = entry.name;
+
+      const sizeSpan = document.createElement('span');
+      sizeSpan.className = 'rx-extracted-size';
+      sizeSpan.textContent = formatBytes(entry.size);
+
+      info.appendChild(icon);
+      info.appendChild(nameSpan);
+      info.appendChild(sizeSpan);
+
+      const saveBtn = document.createElement('button');
+      saveBtn.className = 'btn-save-extracted';
+      saveBtn.setAttribute('type', 'button');
+      saveBtn.textContent = saveLabel;
+      saveBtn.addEventListener('click', () => {
+        this.triggerBlobDownload(entry.blob, entry.name);
+      });
+
+      row.appendChild(info);
+      row.appendChild(saveBtn);
+      this.extractedFileList.appendChild(row);
+    }
+
+    this.extractedSection.style.display = 'block';
+    this.btnDownloadLabel.textContent = appI18n.t('btnSaveAllZip');
+    this.btnDownload.className = 'btn-primary btn-save-all-zip completion-btn';
+  }
+
+  private triggerBlobDownload(blob: Blob, filename: string): void {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 250);
   }
 
   private renderInlineTextPreview(file: ReconstructedFile): void {
@@ -735,7 +862,7 @@ export class ReceiverController {
     this.btnCopyText.style.display = 'none';
     this.btnCopyLabel.textContent = 'COPY TEXT';
     this.btnDownload.className = 'btn-primary btn-success completion-btn';
-    this.btnDownloadLabel.textContent = 'DOWNLOAD RECONSTRUCTED FILE';
+    this.btnDownloadLabel.textContent = appI18n.t('rxDownloadBtn');
   }
 
   private async copyDecodedText(): Promise<void> {
@@ -787,6 +914,16 @@ export class ReceiverController {
 
   private clearReconstructed(): void {
     this.reconstructed = null;
+    this.extractedEntries = [];
+    if (this.extractedFileList) {
+      this.extractedFileList.textContent = '';
+    }
+    if (this.extractedHeading) {
+      this.extractedHeading.textContent = '';
+    }
+    if (this.extractedSection) {
+      this.extractedSection.style.display = 'none';
+    }
     this.resetTextPreviewUi();
     this.completionCard.style.display = 'none';
     if (this.lastDownloadUrl) {
@@ -824,6 +961,10 @@ export class ReceiverController {
 
   getReconstructedFile(): ReconstructedFile | null {
     return this.reconstructed;
+  }
+
+  getExtractedEntries(): ReadonlyArray<ExtractedZipEntry> {
+    return this.extractedEntries;
   }
 
   getBlockStates(): Uint8Array {
