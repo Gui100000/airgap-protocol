@@ -6,6 +6,10 @@ console.log('Testing QREngine with various payload sizes...');
 
 const testSizes = [64, 180, 256, 380, 512, 768];
 const eccLevels = ['L', 'M', 'Q', 'H'];
+const expectedTests = testSizes.length * eccLevels.length + 1;
+
+let passedTests = 0;
+let failedTests = 0;
 
 // Golden SHA-256 digests of bit-exact QR matrices captured from uncached baseline
 const GOLDEN_MATRIX_HASHES = {
@@ -126,79 +130,96 @@ for (const size of testSizes) {
   for (let i = 0; i < size; i++) dummyData[i] = (i * 37) & 0xff;
 
   for (const ecc of eccLevels) {
-    const qr = QREngine.generate(dummyData, { ecc });
-    const expected = GOLDEN_MATRIX_HASHES[`${size}_${ecc}`];
-    assert.strictEqual(qr.typeNumber, expected.version, `Version mismatch for ${size}B ${ecc}`);
-    assert.strictEqual(qr.moduleCount, expected.moduleCount, `Module count mismatch for ${size}B ${ecc}`);
-    assert.strictEqual(hashQrMatrix(qr), expected.sha256, `Bit-for-bit matrix mismatch for ${size}B ${ecc}`);
+    try {
+      const qr = QREngine.generate(dummyData, { ecc });
+      const expected = GOLDEN_MATRIX_HASHES[`${size}_${ecc}`];
+      assert.strictEqual(qr.typeNumber, expected.version, `Version mismatch for ${size}B ${ecc}`);
+      assert.strictEqual(qr.moduleCount, expected.moduleCount, `Module count mismatch for ${size}B ${ecc}`);
+      assert.strictEqual(hashQrMatrix(qr), expected.sha256, `Bit-for-bit matrix mismatch for ${size}B ${ecc}`);
 
-    // Repeat generation to verify warm RS_POLY_CACHE produces identical output
-    const qrRepeat = QREngine.generate(dummyData, { ecc });
-    assert.strictEqual(hashQrMatrix(qrRepeat), expected.sha256, `Warm-cache matrix mismatch for ${size}B ${ecc}`);
+      // Repeat generation to verify warm RS_POLY_CACHE produces identical output
+      const qrRepeat = QREngine.generate(dummyData, { ecc });
+      assert.strictEqual(hashQrMatrix(qrRepeat), expected.sha256, `Warm-cache matrix mismatch for ${size}B ${ecc}`);
 
-    console.log(`✅ Size: ${size}B, ECC: ${ecc} -> Generated QR Version ${qr.typeNumber} (${qr.moduleCount}x${qr.moduleCount}) [bit-exact]`);
+      console.log(`✅ Size: ${size}B, ECC: ${ecc} -> Generated QR Version ${qr.typeNumber} (${qr.moduleCount}x${qr.moduleCount}) [bit-exact]`);
+      passedTests++;
+    } catch (e) {
+      console.error(`❌ Failed Size: ${size}B, ECC: ${ecc} -> ${e && e.message ? e.message : e}`);
+      failedTests++;
+    }
   }
 }
 
 // 2. Canvas dimension reset guards on repeated 380px renders and dynamic resizes
 console.log('\nTesting renderToCanvas dimension reset guards and run-length batching...');
-const mockCanvas = createRasterMockCanvas(300, 150);
+try {
+  const mockCanvas = createRasterMockCanvas(300, 150);
 
-const framePayloads = [64, 180, 380, 512, 768].map((len, idx) => {
-  const buf = new Uint8Array(len);
-  for (let i = 0; i < len; i++) buf[i] = (i * (31 + idx * 7)) & 0xff;
-  return buf;
-});
+  const framePayloads = [64, 180, 380, 512, 768].map((len, idx) => {
+    const buf = new Uint8Array(len);
+    for (let i = 0; i < len; i++) buf[i] = (i * (31 + idx * 7)) & 0xff;
+    return buf;
+  });
 
-// First render should resize from 300x150 -> 380x380 once
-const firstQr = QREngine.render(framePayloads[0], mockCanvas, { ecc: 'M', size: 380, margin: 3 });
-assert.strictEqual(mockCanvas.width, 380);
-assert.strictEqual(mockCanvas.height, 380);
-assert.strictEqual(mockCanvas.stats.widthSets, 1, 'Expected 1 width assignment on initial 380px render');
-assert.strictEqual(mockCanvas.stats.heightSets, 1, 'Expected 1 height assignment on initial 380px render');
+  // First render should resize from 300x150 -> 380x380 once
+  const firstQr = QREngine.render(framePayloads[0], mockCanvas, { ecc: 'M', size: 380, margin: 3 });
+  assert.strictEqual(mockCanvas.width, 380);
+  assert.strictEqual(mockCanvas.height, 380);
+  assert.strictEqual(mockCanvas.stats.widthSets, 1, 'Expected 1 width assignment on initial 380px render');
+  assert.strictEqual(mockCanvas.stats.heightSets, 1, 'Expected 1 height assignment on initial 380px render');
 
-// Pixel equivalence and reduced fillRect count check on first render
-const refFirst = rasterizeReferencePerModule(firstQr, 380, 3);
-assert.strictEqual(Buffer.compare(Buffer.from(mockCanvas.pixels), Buffer.from(refFirst.pixels)), 0, 'Pixel mismatch on initial 380px render');
-assert.ok(
-  mockCanvas.stats.darkFillRectCalls < refFirst.darkModules * 0.65,
-  `Expected batched dark fillRect calls (${mockCanvas.stats.darkFillRectCalls}) to be significantly fewer than dark modules (${refFirst.darkModules})`
-);
-
-// Repeated 380px renders must cause zero width/height reassignments and match pixels identically
-for (let i = 1; i < framePayloads.length; i++) {
-  mockCanvas.stats.darkFillRectCalls = 0;
-  mockCanvas.stats.fillRectCalls = 0;
-
-  const qr = QREngine.render(framePayloads[i], mockCanvas, { ecc: 'Q', size: 380, margin: 3 });
-  assert.strictEqual(mockCanvas.stats.widthSets, 1, `Unexpected canvas.width reset on repeated 380px frame #${i}`);
-  assert.strictEqual(mockCanvas.stats.heightSets, 1, `Unexpected canvas.height reset on repeated 380px frame #${i}`);
-
-  const ref = rasterizeReferencePerModule(qr, 380, 3);
-  assert.strictEqual(
-    Buffer.compare(Buffer.from(mockCanvas.pixels), Buffer.from(ref.pixels)),
-    0,
-    `Pixel mismatch on repeated 380px frame #${i} (${framePayloads[i].length}B)`
-  );
+  // Pixel equivalence and reduced fillRect count check on first render
+  const refFirst = rasterizeReferencePerModule(firstQr, 380, 3);
+  assert.strictEqual(Buffer.compare(Buffer.from(mockCanvas.pixels), Buffer.from(refFirst.pixels)), 0, 'Pixel mismatch on initial 380px render');
   assert.ok(
-    mockCanvas.stats.darkFillRectCalls < ref.darkModules * 0.65,
-    `Expected batched dark fillRect calls (${mockCanvas.stats.darkFillRectCalls}) < 65% of dark modules (${ref.darkModules})`
+    mockCanvas.stats.darkFillRectCalls < refFirst.darkModules * 0.65,
+    `Expected batched dark fillRect calls (${mockCanvas.stats.darkFillRectCalls}) to be significantly fewer than dark modules (${refFirst.darkModules})`
   );
+
+  // Repeated 380px renders must cause zero width/height reassignments and match pixels identically
+  for (let i = 1; i < framePayloads.length; i++) {
+    mockCanvas.stats.darkFillRectCalls = 0;
+    mockCanvas.stats.fillRectCalls = 0;
+
+    const qr = QREngine.render(framePayloads[i], mockCanvas, { ecc: 'Q', size: 380, margin: 3 });
+    assert.strictEqual(mockCanvas.stats.widthSets, 1, `Unexpected canvas.width reset on repeated 380px frame #${i}`);
+    assert.strictEqual(mockCanvas.stats.heightSets, 1, `Unexpected canvas.height reset on repeated 380px frame #${i}`);
+
+    const ref = rasterizeReferencePerModule(qr, 380, 3);
+    assert.strictEqual(
+      Buffer.compare(Buffer.from(mockCanvas.pixels), Buffer.from(ref.pixels)),
+      0,
+      `Pixel mismatch on repeated 380px frame #${i} (${framePayloads[i].length}B)`
+    );
+    assert.ok(
+      mockCanvas.stats.darkFillRectCalls < ref.darkModules * 0.65,
+      `Expected batched dark fillRect calls (${mockCanvas.stats.darkFillRectCalls}) < 65% of dark modules (${ref.darkModules})`
+    );
+  }
+  console.log('✅ Zero canvas.width/height reassignments across repeated 380px renders');
+  console.log('✅ Pixel-for-pixel equivalence and ~50% fewer dark-module fillRect calls verified');
+
+  // Changing options.size must still resize canvas properly
+  const resizedQr = QREngine.render(framePayloads[2], mockCanvas, { ecc: 'M', size: 420, margin: 3 });
+  assert.strictEqual(mockCanvas.width, 420);
+  assert.strictEqual(mockCanvas.height, 420);
+  assert.strictEqual(mockCanvas.stats.widthSets, 2, 'Expected width assignment when options.size changes to 420');
+  assert.strictEqual(mockCanvas.stats.heightSets, 2, 'Expected height assignment when options.size changes to 420');
+  const refResized = rasterizeReferencePerModule(resizedQr, 420, 3);
+  assert.strictEqual(
+    Buffer.compare(Buffer.from(mockCanvas.pixels), Buffer.from(refResized.pixels)),
+    0,
+    'Pixel mismatch after resizing canvas to 420px'
+  );
+  console.log('✅ Canvas resizes properly and renders pixel-exact output when options.size changes');
+  passedTests++;
+} catch (e) {
+  console.error(`❌ Failed renderToCanvas checks -> ${e && e.message ? e.message : e}`);
+  failedTests++;
 }
-console.log('✅ Zero canvas.width/height reassignments across repeated 380px renders');
-console.log('✅ Pixel-for-pixel equivalence and ~50% fewer dark-module fillRect calls verified');
 
-// Changing options.size must still resize canvas properly
-const resizedQr = QREngine.render(framePayloads[2], mockCanvas, { ecc: 'M', size: 420, margin: 3 });
-assert.strictEqual(mockCanvas.width, 420);
-assert.strictEqual(mockCanvas.height, 420);
-assert.strictEqual(mockCanvas.stats.widthSets, 2, 'Expected width assignment when options.size changes to 420');
-assert.strictEqual(mockCanvas.stats.heightSets, 2, 'Expected height assignment when options.size changes to 420');
-const refResized = rasterizeReferencePerModule(resizedQr, 420, 3);
-assert.strictEqual(
-  Buffer.compare(Buffer.from(mockCanvas.pixels), Buffer.from(refResized.pixels)),
-  0,
-  'Pixel mismatch after resizing canvas to 420px'
-);
-console.log('✅ Canvas resizes properly and renders pixel-exact output when options.size changes');
+console.log(`\n📊 QR TEST RESULTS: ${passedTests} Passed, ${failedTests} Failed`);
 
+if (failedTests > 0 || passedTests + failedTests !== expectedTests) {
+  process.exitCode = 1;
+}

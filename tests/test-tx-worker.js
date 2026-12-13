@@ -40,13 +40,23 @@ function makeFakeElement(id, extra = {}) {
   const el = {
     id,
     value: extra.value ?? '',
+    checked: extra.checked ?? false,
     disabled: extra.disabled ?? false,
+    hidden: extra.hidden ?? false,
     textContent: '',
     style: { display: '' },
-    dataset: {},
+    dataset: extra.dataset ?? {},
     files: null,
     width: 420,
     height: 420,
+    attributes: new Map(),
+    getAttribute(name) {
+      return this.attributes.get(name) ?? null;
+    },
+    setAttribute(name, val) {
+      this.attributes.set(name, String(val));
+    },
+    replaceChildren() {},
     classList: {
       add: (c) => classes.add(c),
       remove: (c) => classes.delete(c),
@@ -110,22 +120,46 @@ function createDomAndTimerEnv() {
     ['txFpsValue', makeFakeElement('txFpsValue')],
     ['txChunkSelect', makeFakeElement('txChunkSelect', { value: '650' })],
     ['txEccSelect', makeFakeElement('txEccSelect', { value: 'L' })],
+    ['txStopAt100Toggle', makeFakeElement('txStopAt100Toggle', { checked: true })],
+    ['txSettingsLockedHint', makeFakeElement('txSettingsLockedHint', { hidden: true })],
+    ['txProfileSummary', makeFakeElement('txProfileSummary')],
+    ['txAdvancedToggle', makeFakeElement('txAdvancedToggle')],
+    ['txAdvancedPanel', makeFakeElement('txAdvancedPanel', { hidden: true })],
     ['txBtnStartPause', makeFakeElement('txBtnStartPause', { disabled: true })],
+    ['txSecondaryControls', makeFakeElement('txSecondaryControls', { hidden: true })],
+    ['txBtnStop', makeFakeElement('txBtnStop', { hidden: true })],
+    ['txBtnReset', makeFakeElement('txBtnReset', { disabled: true, hidden: true })],
+    ['txStepControls', makeFakeElement('txStepControls', { hidden: true })],
     ['txBtnStepPrev', makeFakeElement('txBtnStepPrev', { disabled: true })],
     ['txBtnStepNext', makeFakeElement('txBtnStepNext', { disabled: true })],
-    ['txBtnReset', makeFakeElement('txBtnReset', { disabled: true })],
     ['txStatusText', makeFakeElement('txStatusText')],
     ['txStatFrame', makeFakeElement('txStatFrame')],
-    ['txStatMode', makeFakeElement('txStatMode')],
+    ['txStatProgress', makeFakeElement('txStatProgress')],
+    ['txStatEta', makeFakeElement('txStatEta')],
     ['txStatRate', makeFakeElement('txStatRate')],
-    ['txStatQrDim', makeFakeElement('txStatQrDim')],
+    ['txRecoveryBanner', makeFakeElement('txRecoveryBanner', { hidden: true })],
+    ['txRecoveryTitle', makeFakeElement('txRecoveryTitle')],
+    ['txRecoveryDesc', makeFakeElement('txRecoveryDesc')],
+    ['txBtnSplitFile', makeFakeElement('txBtnSplitFile')],
+    ['txBtnCompressImage', makeFakeElement('txBtnCompressImage', { hidden: true })],
+    ['txRecoveryStatus', makeFakeElement('txRecoveryStatus', { hidden: true })],
+    ['txRecoveryResults', makeFakeElement('txRecoveryResults', { hidden: true })],
   ]);
+
+  const profileButtons = [
+    makeFakeElement('profileFast', { dataset: { profile: 'fast' } }),
+    makeFakeElement('profileBalanced', { dataset: { profile: 'balanced' } }),
+    makeFakeElement('profileReliable', { dataset: { profile: 'reliable' } }),
+  ];
 
   let nextTimerId = 1;
   const intervals = new Map();
 
   global.document = {
+    documentElement: { lang: 'en' },
     getElementById: (id) => elements.get(id) || null,
+    querySelectorAll: (selector) =>
+      selector.includes('.profile-btn') ? profileButtons : [],
   };
   global.window = {
     addEventListener() {},
@@ -258,7 +292,7 @@ async function main() {
     const loadPromise = tx.loadBytes(payload, 'test.bin', 'application/octet-stream');
 
     assert(
-      env.elements.get('txStatusText').textContent.includes('Packaging file'),
+      env.elements.get('txStatusText').textContent.includes('Preparing file'),
       'Loading status text must appear immediately before worker responds',
     );
     assert(mock.posted.length === 1, `Expected 1 init message, got ${mock.posted.length}`);
@@ -285,7 +319,7 @@ async function main() {
 
     await loadPromise;
     assert(tx.getMetadata()?.sessionId === 0xaaa1, 'Metadata should match ready message');
-    assert(env.elements.get('txStatFrame').textContent === '#1 / 10', 'Frame 0 should render');
+    assert(env.elements.get('txStatFrame').textContent === '1 / 10', 'Frame 0 should render');
     assert(!env.elements.get('txBtnStartPause').disabled, 'Start button should be enabled');
   });
 
@@ -339,7 +373,7 @@ async function main() {
 
     await load1;
     assert(tx.getMetadata()?.sessionId === 0x3333, 'Must settle on gen 3 metadata');
-    assert(env.elements.get('txStatFrame').textContent === '#1 / 8', 'Frame 0 of gen 3 rendered');
+    assert(env.elements.get('txStatFrame').textContent === '1 / 8', 'Frame 0 of gen 3 rendered');
   });
 
   await runTest('Bounded lookahead ring buffer refills below low-water mark & handles underrun', async () => {
@@ -366,14 +400,14 @@ async function main() {
 
     // Tick 1 consumes buffered frame 0 -> currentIndex becomes 1
     env.tick();
-    assert(env.elements.get('txStatFrame').textContent === '#1 / 10', 'Tick 1 renders frame 0');
+    assert(env.elements.get('txStatFrame').textContent === '1 / 10', 'Tick 1 renders frame 0');
 
     // Tick 2 & 3 while worker hasn't returned batch1 -> buffer underrun!
     // Must NOT advance currentIndex past 1
     env.tick();
     env.tick();
     assert(
-      env.elements.get('txStatFrame').textContent === '#1 / 10',
+      env.elements.get('txStatFrame').textContent === '1 / 10',
       'Underrun must not skip or advance frame index',
     );
 
@@ -392,8 +426,8 @@ async function main() {
     // Next tick must consume frame 1 (proving underrun did NOT skip index 1!)
     env.tick();
     assert(
-      env.elements.get('txStatFrame').textContent === '#2 / 10',
-      `Expected frame #2 / 10 after underrun recovery, got ${env.elements.get('txStatFrame').textContent}`,
+      env.elements.get('txStatFrame').textContent === '2 / 10',
+      `Expected frame 2 / 10 after underrun recovery, got ${env.elements.get('txStatFrame').textContent}`,
     );
 
     // Worker should have requested another refill since occupancy <= 8
@@ -456,7 +490,7 @@ async function main() {
     const rendered = await framePromise;
     assert(rendered !== null && rendered.packetIndex === 12, 'renderFrameAt must resolve with QrFrame');
     assert(rendered.modules instanceof Uint8Array, 'Transferred modulesBuffer must reconstruct to Uint8Array');
-    assert(env.elements.get('txStatMode').textContent === 'RAPTORQ REPAIR', 'Repair frame mode updated');
+    assert(env.elements.get('txStatFrame').textContent === 'Recovery #8', 'Repair frame telemetry updated');
 
     // Reset must dispose worker encoder and bump generation
     tx.reset();
@@ -464,7 +498,8 @@ async function main() {
     assert(Boolean(disposeMsg), 'reset() must send dispose to worker');
     assert(disposeMsg.msg.generation === 2, 'reset() must increment generation');
     assert(tx.getMetadata() === null, 'reset() must clear metadata');
-    assert(env.elements.get('txStatMode').textContent === 'IDLE', 'reset() must restore IDLE state');
+    assert(tx.getState() === 'IDLE', 'reset() must restore IDLE state');
+    assert(env.elements.get('txStatFrame').textContent === 'READY', 'reset() must restore READY frame label');
 
     tx.destroy();
     assert(mock.isTerminated(), 'destroy() must terminate the worker');

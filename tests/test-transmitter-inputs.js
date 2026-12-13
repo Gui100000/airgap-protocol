@@ -335,7 +335,7 @@ async function main() {
     );
     assert(inits[0].msg.mimeType === 'application/zip', 'Expected application/zip MIME type');
     assert(
-      elements.txStatusText.textContent.includes('Ready to stream 4 source blocks'),
+      elements.txStatusText.textContent.includes('Ready to send 4 frames'),
       `Expected ready message in status text, got: ${elements.txStatusText.textContent}`,
     );
   });
@@ -442,7 +442,7 @@ async function main() {
       `Expected bundle_2_files.zip, got ${inits[0].msg.filename}`,
     );
     assert(
-      elements.txStatusText.textContent.includes('Ready to stream 4 source blocks'),
+      elements.txStatusText.textContent.includes('Ready to send 4 frames'),
       `Expected ready message on paste, got: ${elements.txStatusText.textContent}`,
     );
   });
@@ -493,7 +493,7 @@ async function main() {
     });
 
     assert(
-      elements.txStatusText.textContent === 'Encoder error: WASM OOM',
+      elements.txStatusText.textContent === 'Could not prepare file: WASM OOM',
       `Expected clean encoder error message, got: ${elements.txStatusText.textContent}`,
     );
   });

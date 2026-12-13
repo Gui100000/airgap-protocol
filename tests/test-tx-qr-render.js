@@ -242,6 +242,19 @@ function createTransmitterHarness() {
           updateCanvasDescription() {},
         };
       }
+      if (specifier === './file-recovery.ts') {
+        return {
+          async compressImageFile() {
+            throw new Error('compressImageFile stub should not be called in render tests');
+          },
+          createZipBundle() {
+            throw new Error('createZipBundle stub should not be called in render tests');
+          },
+          splitFileIntoParts() {
+            throw new Error('splitFileIntoParts stub should not be called in render tests');
+          },
+        };
+      }
       if (specifier === './i18n.ts') {
         return {
           appI18n: {
@@ -525,30 +538,30 @@ function runTests() {
     console.log('❌ FAILED:', e.message);
   }
 
-  // TEST 4: reset() releases cached buffer and subsequent draw overwrites 420x420 placeholder
+  // TEST 4: reset() releases cached buffer and subsequent draw overwrites 406x406 placeholder
   process.stdout.write(
-    '• Testing: reset() clears cached ImageData and next frame overwrites 420x420 placeholder ... ',
+    '• Testing: reset() clears cached ImageData and next frame overwrites 406x406 placeholder ... ',
   );
   try {
     const h = createTransmitterHarness();
-    const w97 = 97; // totalModules = 105, scale = 4, canvasDim = 420 (exact match with drawIdlePlaceholder)
-    const frameA = makeQrFrame(w97, generatePatternModules(w97, 777), 0);
+    const w21 = 21; // totalModules = 29, scale = 14, canvasDim = 406 (exact match with drawIdlePlaceholder)
+    const frameA = makeQrFrame(w21, generatePatternModules(w21, 777), 0);
 
     h.resetStats();
     h.controller.drawQrMatrix(frameA);
     const beforeResetImageData = h.getLastPutImageData();
-    assert(h.canvas.width === 420 && h.canvas.height === 420, 'Expected 420x420 canvas for 97x97 QR');
+    assert(h.canvas.width === 406 && h.canvas.height === 406, 'Expected 406x406 canvas for 21x21 QR');
     assert(h.stats.createImageDataCalls === 1, 'Expected 1 createImageData before reset');
 
-    // Call reset() -> clears cached buffer references & draws 420x420 idle placeholder
+    // Call reset() -> clears cached buffer references & draws 406x406 idle placeholder
     h.controller.reset();
     assert(h.controller.qrImageData === null, 'reset() must null qrImageData');
     assert(h.controller.qrPixels32 === null, 'reset() must null qrPixels32');
-    assert(h.canvas.width === 420 && h.canvas.height === 420, 'Idle placeholder should be 420x420');
+    assert(h.canvas.width === 406 && h.canvas.height === 406, 'Idle placeholder should be 406x406');
 
-    // Draw again with 420x420 QR (canvas.width already 420!) -> must reallocate and overwrite placeholder
+    // Draw again with 406x406 QR (canvas.width already 406!) -> must reallocate and overwrite placeholder
     h.resetStats();
-    const frameB = makeQrFrame(w97, generatePatternModules(w97, 888), 1);
+    const frameB = makeQrFrame(w21, generatePatternModules(w21, 888), 1);
     h.controller.drawQrMatrix(frameB);
     assert(h.stats.createImageDataCalls === 1, 'Expected fresh createImageData after reset()');
     assert(h.getLastPutImageData() !== beforeResetImageData, 'Expected new ImageData instance after reset()');
@@ -556,7 +569,7 @@ function runTests() {
     assert(h.stats.fillRectCalls === 0, 'Expected 0 fillRect calls');
 
     const expectedB = renderReferenceFillRect(frameB);
-    assertPixelsEqual(h.getBackingPixels(), expectedB.pixels, '420x420 QR after reset placeholder');
+    assertPixelsEqual(h.getBackingPixels(), expectedB.pixels, '406x406 QR after reset placeholder');
 
     console.log('✅ PASSED');
     passedTests++;
