@@ -82,8 +82,15 @@ impl QrFrameDecoder {
     }
 
     /// Decodes a QR code from an RGBA pixel buffer (4 bytes/pixel) by converting
-    /// into the internal reusable grayscale buffer. Retries inverted polarity on miss.
-    pub fn decode_rgba(&mut self, rgba: &[u8], width: u32, height: u32) -> Option<String> {
+    /// into the internal reusable grayscale buffer. When `try_inverted` is `true`,
+    /// retries inverted polarity on miss for light-on-dark screens/reflections.
+    pub fn decode_rgba(
+        &mut self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        try_inverted: bool,
+    ) -> Option<String> {
         let pixel_count = (width as usize).checked_mul(height as usize)?;
         if rgba.len() < pixel_count * 4 {
             return None;
@@ -104,6 +111,10 @@ impl QrFrameDecoder {
 
         if let Some(text) = decode_luma_slice(&self.luma_buf, width as usize, height as usize) {
             return Some(text);
+        }
+
+        if !try_inverted {
+            return None;
         }
 
         // Fallback: invert luma in-place for light-on-dark screens/reflections.

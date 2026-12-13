@@ -79,8 +79,8 @@ function createMockElement() {
     disabled: false,
     style: { display: '' },
     classList: {
-      add(c) { classes.add(c); },
-      remove(c) { classes.delete(c); },
+      add(...cls) { cls.forEach(c => classes.add(c)); },
+      remove(...cls) { cls.forEach(c => classes.delete(c)); },
       contains(c) { return classes.has(c); }
     }
   };
@@ -158,20 +158,30 @@ async function runTests() {
 
     await worker.sendPacket(pktA);
 
-    const completeMsg = worker.messages.find(m => m.type === 'DECODING_COMPLETE');
-    assert(Boolean(completeMsg), 'Expected DECODING_COMPLETE message');
-    assert(completeMsg.payload.expectedSha256 === null, 'expectedSha256 must be null when manifest is missing');
-    assert(completeMsg.payload.hashMatched === false, 'hashMatched must be false when manifest is missing');
-    assert(completeMsg.payload.manifestPresent === false, 'manifestPresent must be false');
+    const waitingMsg = worker.messages.find(m => m.type === 'WAITING_FOR_MANIFEST');
+    const prematureComplete = worker.messages.find(m => m.type === 'DECODING_COMPLETE');
+    assert(Boolean(waitingMsg), 'Expected WAITING_FOR_MANIFEST when manifest is missing');
+    assert(!prematureComplete, 'Worker must not emit DECODING_COMPLETE before manifest arrives');
 
     const harness = createAppHarness();
-    harness.app._onDecodingComplete(completeMsg.payload);
+    harness.app._onDecodingComplete({
+      reconstructedBuffer: helloBytes.buffer.slice(0),
+      fileName: 'airgap-received-11223344.bin',
+      fileSize: helloBytes.byteLength,
+      mimeType: 'application/octet-stream',
+      sha256: helloSha256,
+      expectedSha256: null,
+      hashMatched: false,
+      manifestPresent: false,
+      manifestHashValid: false,
+      durationMs: 10
+    });
 
     assert(harness.app.rxState === 'VERIFICATION_FAILED', `Expected rxState VERIFICATION_FAILED, got ${harness.app.rxState}`);
     assert(harness.app.rxCompletedBlob === null, 'rxCompletedBlob must remain null');
     assert(harness.elements.rxCompletionTitle.textContent === i18n.t('rxVerificationFailed'), 'rxCompletionTitle must show rxVerificationFailed');
     assert(harness.elements.rxCompletionTitle.textContent !== i18n.t('rxStatusComplete'), 'rxCompletionTitle must not show rxStatusComplete');
-    assert(harness.elements.rxStatusText.textContent === i18n.t('rxVerificationFailed'), 'rxStatusText must show rxVerificationFailed');
+    assert(harness.elements.rxStatusText.textContent === i18n.t('rxStatusHashMismatch'), 'rxStatusText must show rxStatusHashMismatch');
     assert(harness.elements.btnDownloadReconstructed.disabled === true, 'Download button must be disabled');
     assert(harness.elements.btnDownloadReconstructed.style.display === 'none', 'Download button must be hidden');
     assert(harness.elements.rxCompletionBanner.classList.contains('verification-failed'), 'Banner should have verification-failed class');
@@ -225,7 +235,7 @@ async function runTests() {
     assert(harness.app.rxCompletedBlob === null, 'rxCompletedBlob must remain null on mismatch');
     assert(harness.elements.rxCompletionTitle.textContent === i18n.t('rxVerificationFailed'), 'rxCompletionTitle must show rxVerificationFailed');
     assert(harness.elements.rxCompletionTitle.textContent !== i18n.t('rxStatusComplete'), 'rxCompletionTitle must not show rxStatusComplete');
-    assert(harness.elements.rxStatusText.textContent === i18n.t('rxVerificationFailed'), 'rxStatusText must show rxVerificationFailed');
+    assert(harness.elements.rxStatusText.textContent === i18n.t('rxStatusHashMismatch'), 'rxStatusText must show rxStatusHashMismatch');
     assert(harness.elements.btnDownloadReconstructed.disabled === true, 'Download button must be disabled');
     assert(harness.elements.btnDownloadReconstructed.style.display === 'none', 'Download button must be hidden');
     assert(harness.getChimePlayed() === 0, 'Success chime must not play on mismatch');
@@ -366,29 +376,27 @@ async function runTests() {
       })
     });
 
-    // Step 1: Data arrives first without manifest
+    // Step 1: Data arrives first without manifest -> worker waits for manifest
     await worker.sendPacket(dataPkt);
-    const firstComplete = worker.messages.filter(m => m.type === 'DECODING_COMPLETE')[0];
-    assert(Boolean(firstComplete), 'Expected initial DECODING_COMPLETE message');
-    assert(firstComplete.payload.hashMatched === false, 'Initial completion without manifest must not be verified');
-    assert(firstComplete.payload.expectedSha256 === null, 'Initial expectedSha256 must be null');
+    const waitingMsg = worker.messages.find(m => m.type === 'WAITING_FOR_MANIFEST');
+    assert(Boolean(waitingMsg), 'Expected WAITING_FOR_MANIFEST when data arrives before manifest');
+    assert(!worker.messages.some(m => m.type === 'DECODING_COMPLETE'), 'Must not emit DECODING_COMPLETE before manifest arrives');
 
     const harness = createAppHarness();
-    harness.app._onDecodingComplete(firstComplete.payload);
-    assert(harness.app.rxState === 'VERIFICATION_FAILED', 'App should initially reject unverified payload');
+    harness.app._handleRxWorkerMessage(waitingMsg);
+    assert(harness.app.rxState === 'WAITING_FOR_MANIFEST', 'App should enter WAITING_FOR_MANIFEST before manifest arrives');
     assert(harness.app.rxCompletedBlob === null, 'rxCompletedBlob must be null before manifest arrives');
-    assert(harness.elements.btnDownloadReconstructed.disabled === true, 'Download button must be disabled before manifest arrives');
 
     // Step 2: Matching manifest arrives later for the same fileId
     await worker.sendPacket(manifestPkt);
     const completions = worker.messages.filter(m => m.type === 'DECODING_COMPLETE');
-    assert(completions.length === 2, `Expected 2 DECODING_COMPLETE events, got ${completions.length}`);
+    assert(completions.length === 1, `Expected 1 DECODING_COMPLETE event after manifest arrives, got ${completions.length}`);
 
-    const secondComplete = completions[1];
-    assert(secondComplete.payload.hashMatched === true, 'Late manifest should verify buffered payload');
-    assert(secondComplete.payload.expectedSha256 === helloSha256, 'expectedSha256 should match late manifest');
+    const verifiedComplete = completions[0];
+    assert(verifiedComplete.payload.hashMatched === true, 'Late manifest should verify buffered payload');
+    assert(verifiedComplete.payload.expectedSha256 === helloSha256, 'expectedSha256 should match late manifest');
 
-    harness.app._onDecodingComplete(secondComplete.payload);
+    harness.app._onDecodingComplete(verifiedComplete.payload);
     assert(harness.app.rxState === 'COMPLETED', 'App should transition to COMPLETED after late manifest verification');
     assert(harness.app.rxCompletedBlob !== null, 'rxCompletedBlob should now be populated');
     assert(harness.elements.btnDownloadReconstructed.disabled === false, 'Download button should now be enabled');
