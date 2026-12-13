@@ -4,12 +4,17 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const HTTP_PORT = 8080;
-const HTTPS_PORT = 8443;
+const HTTP_PORT = Number(process.env.HTTP_PORT) || 8080;
+const HTTPS_PORT = Number(process.env.HTTPS_PORT) || 8443;
 const DIST_DIR = path.resolve(__dirname, 'dist');
 const PUBLIC_DIR = fs.existsSync(path.join(DIST_DIR, 'index.html'))
   ? DIST_DIR
   : path.resolve(__dirname);
+const TLS_DIR = process.env.AIRGAP_TLS_DIR
+  ? path.resolve(process.env.AIRGAP_TLS_DIR)
+  : path.resolve(__dirname);
+
+const BLOCKED_EXTENSIONS = new Set(['.pfx', '.key', '.crt', '.pem']);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -22,8 +27,7 @@ const MIME_TYPES = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon',
-  '.pfx': 'application/x-pkcs12'
+  '.ico': 'image/x-icon'
 };
 
 const CONTENT_SECURITY_POLICY = [
@@ -53,13 +57,19 @@ function requestHandler(req, res) {
   const filePath = path.resolve(PUBLIC_DIR, '.' + safeRelativePath);
 
   // Strictly enforce that requested path is within PUBLIC_DIR boundary
-  if (!filePath.startsWith(PUBLIC_DIR)) {
+  if (filePath !== PUBLIC_DIR && !filePath.startsWith(PUBLIC_DIR + path.sep)) {
     res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
     res.end('403 Forbidden');
     return;
   }
 
   const ext = path.extname(filePath).toLowerCase();
+  if (BLOCKED_EXTENSIONS.has(ext)) {
+    res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
+    res.end('403 Forbidden');
+    return;
+  }
+
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
 
   fs.readFile(filePath, (err, content) => {
@@ -98,6 +108,52 @@ function getLanIps() {
   return ips;
 }
 
+function loadHttpsServer() {
+  const certPath = process.env.AIRGAP_TLS_CERT
+    ? path.resolve(process.env.AIRGAP_TLS_CERT)
+    : path.join(TLS_DIR, 'cert.crt');
+  const keyPath = process.env.AIRGAP_TLS_KEY
+    ? path.resolve(process.env.AIRGAP_TLS_KEY)
+    : path.join(TLS_DIR, 'key.key');
+  const pfxPath = process.env.AIRGAP_TLS_PFX
+    ? path.resolve(process.env.AIRGAP_TLS_PFX)
+    : path.join(TLS_DIR, 'cert.pfx');
+  const explicitPfxOnly = Boolean(
+    process.env.AIRGAP_TLS_PFX && !process.env.AIRGAP_TLS_CERT && !process.env.AIRGAP_TLS_KEY
+  );
+
+  // 1. Prefer PEM certificate + key outside dist/ unless AIRGAP_TLS_PFX was explicitly requested
+  if (!explicitPfxOnly && fs.existsSync(certPath) && fs.existsSync(keyPath)) {
+    try {
+      const cert = fs.readFileSync(certPath);
+      const key = fs.readFileSync(keyPath);
+      return https.createServer({ cert, key }, requestHandler);
+    } catch (err) {
+      console.warn('Note: Failed to load PEM certificate/key:', err.message);
+    }
+  }
+
+  // 2. Fallback to PKCS#12 (.pfx) with optional passphrase env var
+  if (fs.existsSync(pfxPath)) {
+    const pfx = fs.readFileSync(pfxPath);
+    const configuredPassphrase =
+      process.env.AIRGAP_TLS_PASSPHRASE ?? process.env.TLS_PASSPHRASE;
+    const passphrases =
+      configuredPassphrase !== undefined ? [configuredPassphrase] : ['', 'airgap'];
+
+    for (const passphrase of passphrases) {
+      try {
+        return https.createServer({ pfx, passphrase }, requestHandler);
+      } catch (_err) {
+        // Try next passphrase candidate
+      }
+    }
+    console.log('Note: HTTPS cert.pfx could not be loaded. Running on HTTP only.');
+  }
+
+  return null;
+}
+
 if (require.main === module) {
   // 1. Start HTTP Server
   const httpServer = http.createServer(requestHandler);
@@ -112,24 +168,18 @@ if (require.main === module) {
     });
   });
 
-  // 2. Start HTTPS Server (if self-signed cert is present)
-  const pfxPath = path.join(PUBLIC_DIR, 'cert.pfx');
-  if (fs.existsSync(pfxPath)) {
-    try {
-      const pfx = fs.readFileSync(pfxPath);
-      const httpsServer = https.createServer({ pfx, passphrase: '' }, requestHandler);
-      httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
-        console.log('\n🔒 HTTPS SERVER ACTIVE (Camera + Torch Enabled)');
-        console.log(`Local Access:    https://localhost:${HTTPS_PORT}`);
-        const lanIps = getLanIps();
-        lanIps.forEach(ip => {
-          console.log(`LAN (${ip.name}): https://${ip.address}:${HTTPS_PORT}`);
-        });
-        console.log('======================================================\n');
+  // 2. Start HTTPS Server (if self-signed PEM or PFX cert is present outside dist/)
+  const httpsServer = loadHttpsServer();
+  if (httpsServer) {
+    httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
+      console.log('\n🔒 HTTPS SERVER ACTIVE (Camera + Torch Enabled)');
+      console.log(`Local Access:    https://localhost:${HTTPS_PORT}`);
+      const lanIps = getLanIps();
+      lanIps.forEach(ip => {
+        console.log(`LAN (${ip.name}): https://${ip.address}:${HTTPS_PORT}`);
       });
-    } catch (e) {
-      console.log('Note: HTTPS cert.pfx could not be loaded. Running on HTTP only.');
-    }
+      console.log('======================================================\n');
+    });
   }
 }
 

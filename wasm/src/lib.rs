@@ -44,21 +44,6 @@ struct QrFrameJs {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct IngestStatusJs {
-    accepted: bool,
-    duplicate: bool,
-    session_changed: bool,
-    session_id: u32,
-    unique_packets: u32,
-    duplicate_packets: u32,
-    estimated_total: u32,
-    progress: f64,
-    complete: bool,
-    is_repair: bool,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct ReconstructedFileJs {
     filename: String,
     mime_type: String,
@@ -183,19 +168,7 @@ impl WasmReceiver {
             .fountain
             .ingest_qr_text(text)
             .map_err(|e| JsValue::from_str(&e))?;
-        let js_status = IngestStatusJs {
-            accepted: status.accepted,
-            duplicate: status.duplicate,
-            session_changed: status.session_changed,
-            session_id: status.session_id,
-            unique_packets: status.unique_packets,
-            duplicate_packets: status.duplicate_packets,
-            estimated_total: status.estimated_total,
-            progress: status.progress,
-            complete: status.complete,
-            is_repair: status.is_repair,
-        };
-        serde_wasm_bindgen::to_value(&js_status).map_err(|e| JsValue::from_str(&e.to_string()))
+        serde_wasm_bindgen::to_value(&status).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     pub fn take_reconstructed_file(&mut self) -> Result<JsValue, JsValue> {
@@ -239,9 +212,16 @@ impl WasmQrDecoder {
     }
 
     /// Decodes a QR code from an RGBA buffer (`width * height * 4` bytes).
+    /// When `try_inverted` is `true`, retries inverted polarity on miss.
     /// Returns `Some(String)` on detection or `None` if no QR code was found.
-    pub fn decode_rgba(&mut self, rgba: &[u8], width: u32, height: u32) -> Option<String> {
-        self.inner.decode_rgba(rgba, width, height)
+    pub fn decode_rgba(
+        &mut self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        try_inverted: bool,
+    ) -> Option<String> {
+        self.inner.decode_rgba(rgba, width, height, try_inverted)
     }
 
     /// Decodes a QR code from a grayscale buffer (`width * height` bytes).
