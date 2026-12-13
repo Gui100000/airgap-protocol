@@ -14,7 +14,7 @@
   />
   <meta name="theme-color" content="#00f0ff" />
   <link rel="icon" type="image/jpeg" href="./assets/logo.jpg" />
-  <link rel="apple-touch-icon" href="./assets/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png" />
 </head>
 <body>
   <header class="top-nav">
@@ -26,7 +26,20 @@
       </div>
     </div>
     <div class="header-actions">
-      <span id="pwaOfflineBadge" class="offline-badge" data-state="loading">CACHING ASSETS...</span>
+      <div class="badge-container">
+        <button
+          type="button"
+          id="pwaOfflineBadge"
+          class="offline-badge"
+          data-state="loading"
+          aria-describedby="pwaOfflineTooltip"
+          aria-expanded="false"
+        >
+          <span class="offline-badge-icon" aria-hidden="true"></span>
+          <span class="offline-badge-label">CACHING ASSETS...</span>
+        </button>
+        <div id="pwaOfflineTooltip" class="offline-tooltip" role="tooltip" hidden></div>
+      </div>
       <button id="langToggleBtn" class="lang-toggle" type="button" aria-label="Toggle language">EN</button>
     </div>
   </header>
@@ -34,10 +47,30 @@
   <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="false"></div>
 
   <nav class="tab-bar" role="tablist" aria-label="Transfer Mode">
-    <button class="tab-btn active" role="tab" aria-selected="true" data-tab="tx" data-i18n="tabTx">
+    <button
+      type="button"
+      id="tab-tx"
+      class="tab-btn active"
+      role="tab"
+      aria-selected="true"
+      aria-controls="panel-tx"
+      tabindex="0"
+      data-tab="tx"
+      data-i18n="tabTx"
+    >
       Transmitter (TX)
     </button>
-    <button class="tab-btn" role="tab" aria-selected="false" data-tab="rx" data-i18n="tabRx">
+    <button
+      type="button"
+      id="tab-rx"
+      class="tab-btn"
+      role="tab"
+      aria-selected="false"
+      aria-controls="panel-rx"
+      tabindex="-1"
+      data-tab="rx"
+      data-i18n="tabRx"
+    >
       Receiver (RX)
     </button>
   </nav>
@@ -97,7 +130,7 @@
     </section>
 
     <!-- TRANSMITTER PANEL -->
-    <section id="panel-tx" class="tab-panel active" role="tabpanel">
+    <section id="panel-tx" class="tab-panel active" role="tabpanel" aria-labelledby="tab-tx">
       <div class="hud-grid">
         <div class="hud-card">
           <h1 class="card-title">Optical Transmitter (TX)</h1>
@@ -243,7 +276,7 @@
     </section>
 
     <!-- RECEIVER PANEL -->
-    <section id="panel-rx" class="tab-panel" role="tabpanel">
+    <section id="panel-rx" class="tab-panel" role="tabpanel" aria-labelledby="tab-rx">
       <div class="hud-grid">
         <div class="hud-card">
           <h2 class="card-title" data-i18n="rxTitle">Optical Receiver (RX)</h2>
@@ -336,20 +369,28 @@
             </div>
           </div>
 
-          <button id="rxBtnStartCam" class="btn-primary" data-i18n="rxStartCam">START CAMERA SCANNER</button>
-          <button id="rxBtnStopCam" class="btn-primary btn-danger" style="display: none" data-i18n="rxStopCam">
+          <button type="button" id="rxBtnStartCam" class="btn-primary" data-i18n="rxStartCam">START CAMERA SCANNER</button>
+          <button type="button" id="rxBtnStopCam" class="btn-primary btn-danger" style="display: none" data-i18n="rxStopCam">
             STOP CAMERA
           </button>
 
           <div class="btn-row two-col">
-            <button id="rxBtnTorch" class="btn-secondary" disabled data-i18n="rxTorch">TORCH / FLASH</button>
-            <button id="rxBtnReset" class="btn-secondary" data-i18n="rxResetBtn">RESET / NEW TRANSFER</button>
+            <button type="button" id="rxBtnTorch" class="btn-secondary" disabled aria-pressed="false" data-i18n="rxTorch">TORCH / FLASH</button>
+            <button type="button" id="rxBtnReset" class="btn-secondary" data-i18n="rxResetBtn">RESET / NEW TRANSFER</button>
           </div>
 
-          <label class="btn-secondary snapshot-label">
-            <span data-i18n="rxUploadSnapshot">Upload QR Snapshot / Image</span>
-            <input type="file" id="rxSnapshotInput" accept="image/*" multiple style="display: none" />
-          </label>
+          <button type="button" id="rxBtnSnapshot" class="btn-secondary snapshot-btn" data-i18n="rxUploadSnapshot">
+            Upload QR Snapshot / Image
+          </button>
+          <input
+            type="file"
+            id="rxSnapshotInput"
+            accept="image/*"
+            multiple
+            tabindex="-1"
+            aria-hidden="true"
+            hidden
+          />
           <p id="rxSnapshotSummary" class="snapshot-summary" data-i18n="rxSnapshotHint">
             Select one or more QR photos to decode without a camera
           </p>
@@ -369,10 +410,18 @@
           </div>
 
           <div class="progress-header">
-            <span data-i18n="rxProgressHeading">Reconstruction Progress</span>
+            <span id="rxProgressTitle" data-i18n="rxProgressHeading">Reconstruction Progress</span>
             <strong id="rxProgressLabel">0%</strong>
           </div>
-          <div class="progress-track">
+          <div
+            id="rxProgressTrack"
+            class="progress-track"
+            role="progressbar"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+            aria-labelledby="rxProgressTitle"
+          >
             <div id="rxProgressBar" class="progress-fill"></div>
           </div>
 
