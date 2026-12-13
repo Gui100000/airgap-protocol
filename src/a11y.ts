@@ -140,19 +140,24 @@ export function updateCanvasDescription(
   }
 
   let mutated = false;
+  const hasAttrApi =
+    typeof canvas.getAttribute === 'function' && typeof canvas.setAttribute === 'function';
 
-  if (canvas.getAttribute('role') !== 'img') {
+  if (hasAttrApi && canvas.getAttribute('role') !== 'img') {
     canvas.setAttribute('role', 'img');
     mutated = true;
   }
 
-  if (options.label && canvas.getAttribute('aria-label') !== options.label) {
+  if (hasAttrApi && options.label && canvas.getAttribute('aria-label') !== options.label) {
     canvas.setAttribute('aria-label', options.label);
     mutated = true;
   }
 
-  const descId = options.descriptionId ?? canvas.getAttribute('aria-describedby') ?? undefined;
-  if (descId && canvas.getAttribute('aria-describedby') !== descId) {
+  const descId =
+    options.descriptionId ??
+    (hasAttrApi ? canvas.getAttribute('aria-describedby') : null) ??
+    undefined;
+  if (hasAttrApi && descId && canvas.getAttribute('aria-describedby') !== descId) {
     canvas.setAttribute('aria-describedby', descId);
     mutated = true;
   }

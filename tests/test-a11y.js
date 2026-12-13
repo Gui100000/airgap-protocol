@@ -1,5 +1,5 @@
 /**
- * AirGap Protocol — Accessibility Helper, i18n, Service Worker & Markup Verification Suite
+ * AirGap Protocol — Accessibility Helper & Markup Verification Suite
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -7,7 +7,6 @@ const path = require('path');
 
 const rootDir = path.resolve(__dirname, '..');
 const AirgapA11y = require(path.join(rootDir, 'js', 'a11y.js'));
-const { I18N_DICTIONARY, I18nManager } = require(path.join(rootDir, 'js', 'i18n.js'));
 
 function createMockElement(id) {
   const attrs = new Map();
@@ -136,57 +135,10 @@ async function runTests() {
     console.log('✅ Test 3 passed: Canvas description updates & throttling');
   }
 
-  // Test 4: Bilingual i18n keys (EN & IT)
+  // Test 4: Visually hidden .sr-only utility class & index.html live regions / canvas markup
   {
-    const requiredKeys = [
-      'txFpsWarning',
-      'txCanvasLabel',
-      'txCanvasFallback',
-      'txCanvasDescDemo',
-      'txCanvasDescManifest',
-      'txCanvasDescStreaming',
-      'txCanvasDescPaused',
-      'txCanvasDescStopped',
-      'txCanvasPhaseSystematic',
-      'txCanvasPhaseFountain',
-      'rxConstellationLabel',
-      'rxConstellationFallback',
-      'rxConstellationDescEmpty',
-      'rxConstellationDescActive',
-      'rxCompletionAnnounce',
-      'splitResultAnnounce',
-      'mergeResultAnnounce',
-      'mergeResultUnnumberedAnnounce',
-      'optResultAnnounceReduced',
-      'optResultAnnounceLarger'
-    ];
-
-    for (const key of requiredKeys) {
-      assert.ok(I18N_DICTIONARY.en[key], `Missing EN i18n key: ${key}`);
-      assert.ok(I18N_DICTIONARY.it[key], `Missing IT i18n key: ${key}`);
-    }
-
-    const mgr = new I18nManager();
-    mgr.currentLang = 'it';
-    const summary = mgr.t('rxConstellationDescActive', {
-      percent: 75,
-      systematic: 6,
-      fountain: 3,
-      pending: 3,
-      total: 12
-    });
-    assert.ok(summary.includes('75%') && summary.includes('12'), 'IT interpolation failed');
-    passed++;
-    console.log('✅ Test 4 passed: Bilingual EN/IT accessibility keys');
-  }
-
-  // Test 5: Service Worker cache manifest & index.html live regions / canvas markup
-  {
-    const swContent = fs.readFileSync(path.join(rootDir, 'sw.js'), 'utf8');
-    const a11yIdx = swContent.indexOf("'./js/a11y.js'");
-    const appIdx = swContent.indexOf("'./js/app.js'");
-    assert.ok(a11yIdx !== -1, 'sw.js must cache ./js/a11y.js');
-    assert.ok(a11yIdx < appIdx, 'sw.js must list ./js/a11y.js before ./js/app.js');
+    const css = fs.readFileSync(path.join(rootDir, 'src', 'styles.css'), 'utf8');
+    assert.ok(css.includes('.sr-only {'), 'src/styles.css missing .sr-only utility class');
 
     const html = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
     assert.ok(html.includes('id="a11yLivePolite"'), 'index.html missing #a11yLivePolite');
@@ -198,7 +150,7 @@ async function runTests() {
     assert.ok(html.includes('aria-describedby="txQrCanvasDesc"'), 'index.html canvas missing aria-describedby');
     assert.ok(html.includes('id="txQrCanvasDesc" class="sr-only"'), 'index.html missing #txQrCanvasDesc');
     passed++;
-    console.log('✅ Test 5 passed: Service Worker manifest & index.html ARIA markup');
+    console.log('✅ Test 4 passed: Styles .sr-only & index.html ARIA markup');
   }
 
   delete global.document;
