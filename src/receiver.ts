@@ -178,13 +178,33 @@ export class ReceiverController {
 
     this.bindEvents();
     this.renderCameraState();
-    void this.initWasmReceiver();
+    void this.initWasmReceiver().catch((err) => {
+      this.reportEngineError('WebAssembly engine unavailable', err);
+    });
+  }
+
+  private reportEngineError(prefix: string, err: unknown): void {
+    const message = err instanceof Error ? err.message : String(err);
+    this.statusText.textContent = `${prefix}: ${message}`;
   }
 
   private async initWasmReceiver(): Promise<void> {
     await ensureWasmReady();
     if (!this.wasmRx) {
       this.wasmRx = new WasmReceiver();
+    }
+  }
+
+  async retryEngineInit(): Promise<void> {
+    try {
+      await this.initWasmReceiver();
+      const pref = this.backendSelect.value as DecoderPreference;
+      this.scanner.retryWorkerInit(pref);
+      if (this.cameraState.status === 'idle' && !this.reconstructed) {
+        this.statusText.textContent = IDLE_STATUS_TEXT;
+      }
+    } catch (err) {
+      this.reportEngineError('WebAssembly engine unavailable', err);
     }
   }
 
@@ -527,49 +547,53 @@ export class ReceiverController {
   }
 
   private async processSnapshotFiles(files: File[]): Promise<void> {
-    await this.initWasmReceiver();
-    let decodedCount = 0;
-    let failedCount = 0;
+    try {
+      await this.initWasmReceiver();
+      let decodedCount = 0;
+      let failedCount = 0;
 
-    for (const file of files) {
-      try {
-        const res = await this.scanner.decodeImageFile(file);
-        if (res.text && res.text.startsWith('AG1:')) {
-          const status = await this.ingestQrText(res.text, res.backend, res.durationMs);
-          if (status) {
-            decodedCount += 1;
+      for (const file of files) {
+        try {
+          const res = await this.scanner.decodeImageFile(file);
+          if (res.text && res.text.startsWith('AG1:')) {
+            const status = await this.ingestQrText(res.text, res.backend, res.durationMs);
+            if (status) {
+              decodedCount += 1;
+            } else {
+              failedCount += 1;
+            }
           } else {
             failedCount += 1;
           }
-        } else {
+        } catch {
           failedCount += 1;
         }
-      } catch {
-        failedCount += 1;
       }
-    }
 
-    this.lastBatchStats = { total: files.length, decoded: decodedCount, failed: failedCount };
+      this.lastBatchStats = { total: files.length, decoded: decodedCount, failed: failedCount };
 
-    if (decodedCount === 0) {
-      const warnMsg = appI18n.t('rxSnapshotBatchZero', { total: files.length });
-      this.snapshotSummary.textContent = appI18n.t('rxSnapshotBatchSummary', {
-        total: files.length,
-        decoded: 0,
-        failed: failedCount,
-      });
-      this.snapshotSummary.classList.add('warn');
-      this.statusText.textContent = warnMsg;
-      this.statusText.classList.add('warn');
-    } else {
-      const summary = appI18n.t('rxSnapshotBatchSummary', {
-        total: files.length,
-        decoded: decodedCount,
-        failed: failedCount,
-      });
-      this.snapshotSummary.textContent = summary;
-      this.snapshotSummary.classList.remove('warn');
-      this.statusText.classList.remove('warn');
+      if (decodedCount === 0) {
+        const warnMsg = appI18n.t('rxSnapshotBatchZero', { total: files.length });
+        this.snapshotSummary.textContent = appI18n.t('rxSnapshotBatchSummary', {
+          total: files.length,
+          decoded: 0,
+          failed: failedCount,
+        });
+        this.snapshotSummary.classList.add('warn');
+        this.statusText.textContent = warnMsg;
+        this.statusText.classList.add('warn');
+      } else {
+        const summary = appI18n.t('rxSnapshotBatchSummary', {
+          total: files.length,
+          decoded: decodedCount,
+          failed: failedCount,
+        });
+        this.snapshotSummary.textContent = summary;
+        this.snapshotSummary.classList.remove('warn');
+        this.statusText.classList.remove('warn');
+      }
+    } catch (err) {
+      this.reportEngineError('Snapshot decode error', err);
     }
   }
 
@@ -578,11 +602,16 @@ export class ReceiverController {
    * into the RaptorQ WASM receiver. Useful for loopback self-tests and verification.
    */
   async decodeAndIngestCanvas(canvas: HTMLCanvasElement): Promise<IngestStatus | null> {
-    await this.initWasmReceiver();
-    const res = await this.scanner.decodeCanvas(canvas);
-    if (!res.text) return null;
-    this.updateBackendBadge(res.backend);
-    return this.ingestQrText(res.text, res.backend, res.durationMs);
+    try {
+      await this.initWasmReceiver();
+      const res = await this.scanner.decodeCanvas(canvas);
+      if (!res.text) return null;
+      this.updateBackendBadge(res.backend);
+      return await this.ingestQrText(res.text, res.backend, res.durationMs);
+    } catch (err) {
+      this.reportEngineError('Decoder error', err);
+      return null;
+    }
   }
 
   async ingestQrText(
@@ -590,11 +619,12 @@ export class ReceiverController {
     backend: ActiveDecoderBackend,
     durationMs = 0,
   ): Promise<IngestStatus | null> {
-    await this.initWasmReceiver();
-    if (!this.wasmRx) return null;
     if (!text.startsWith('AG1:')) return null;
 
     try {
+      await this.initWasmReceiver();
+      if (!this.wasmRx) return null;
+
       const status = this.wasmRx.ingest_qr_text(text) as IngestStatus;
 
       if (status.sessionChanged) {
@@ -629,7 +659,8 @@ export class ReceiverController {
       }
 
       return status;
-    } catch {
+    } catch (err) {
+      this.reportEngineError('Decoder error', err);
       return null;
     }
   }

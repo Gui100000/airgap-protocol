@@ -411,6 +411,12 @@ export class TransmitterController {
     await this.initializeEncoder();
   }
 
+  async retryPendingFile(): Promise<void> {
+    if (this.currentFile && !this.encoderReady) {
+      await this.initializeEncoder();
+    }
+  }
+
   private initializeEncoder(): Promise<boolean> {
     if (!this.currentFile) return Promise.resolve(false);
 

@@ -43,6 +43,59 @@
   </nav>
 
   <main class="main-content">
+    <section
+      id="wasmStatusBanner"
+      class="engine-banner"
+      data-state="loading"
+      role="status"
+      aria-live="polite"
+    >
+      <div class="engine-banner-body">
+        <span class="engine-banner-icon" aria-hidden="true">
+          <svg
+            class="engine-icon-spinner"
+            viewBox="0 0 24 24"
+            width="20"
+            height="20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <circle cx="12" cy="12" r="9" stroke-opacity="0.25"></circle>
+            <path d="M21 12a9 9 0 0 0-9-9"></path>
+          </svg>
+          <svg
+            class="engine-icon-error"
+            viewBox="0 0 24 24"
+            width="20"
+            height="20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <circle cx="12" cy="12" r="9"></circle>
+            <line x1="12" y1="8" x2="12" y2="12"></line>
+            <line x1="12" y1="16" x2="12.01" y2="16"></line>
+          </svg>
+        </span>
+        <div class="engine-banner-copy">
+          <h2 id="wasmStatusTitle" class="engine-banner-title">
+            Initializing Rust/WebAssembly engine...
+          </h2>
+          <p id="wasmStatusDetail" class="engine-banner-detail">
+            Tabs and controls are ready. File encoding and QR decoding will unlock once startup completes.
+          </p>
+        </div>
+      </div>
+      <button id="wasmRetryBtn" class="engine-retry-btn" type="button" hidden>
+        RETRY ENGINE
+      </button>
+    </section>
+
     <!-- TRANSMITTER PANEL -->
     <section id="panel-tx" class="tab-panel active" role="tabpanel">
       <div class="hud-grid">

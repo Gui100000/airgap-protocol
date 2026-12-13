@@ -75,6 +75,12 @@ export class OpticalScanner {
     this.worker.postMessage({ type: 'set-preference', preference });
   }
 
+  retryWorkerInit(preference: DecoderPreference): void {
+    if (!this.workerReady) {
+      this.worker.postMessage({ type: 'init', preference });
+    }
+  }
+
   async listCameras(): Promise<MediaDeviceInfo[]> {
     if (!navigator.mediaDevices?.enumerateDevices) return [];
     try {

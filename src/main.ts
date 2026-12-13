@@ -111,17 +111,106 @@ function syncTopNavHeight(): void {
   }
 }
 
-async function bootstrap(): Promise<void> {
+function formatWasmFailureMessage(err: unknown): string {
+  const baseMessage =
+    "File encoding and QR decoding are unavailable. Your browser, Content Security Policy (which requires 'wasm-unsafe-eval'), or offline cache may be blocking WebAssembly.";
+  const detail = err instanceof Error ? err.message.trim() : String(err ?? '').trim();
+  if (!detail) {
+    return baseMessage;
+  }
+  return `${baseMessage} (${detail})`;
+}
+
+function setupEngineStatusBanner(tx: TransmitterController, rx: ReceiverController): void {
+  const banner = document.getElementById('wasmStatusBanner');
+  const titleEl = document.getElementById('wasmStatusTitle');
+  const detailEl = document.getElementById('wasmStatusDetail');
+  const retryBtn = document.getElementById('wasmRetryBtn') as HTMLButtonElement | null;
+
+  let isLoading = false;
+
+  const setLoadingState = () => {
+    if (!banner) return;
+    banner.hidden = false;
+    banner.dataset.state = 'loading';
+    banner.setAttribute('role', 'status');
+    banner.setAttribute('aria-live', 'polite');
+    if (titleEl) titleEl.textContent = 'Initializing Rust/WebAssembly engine...';
+    if (detailEl) {
+      detailEl.textContent =
+        'Tabs and controls are ready. File encoding and QR decoding will unlock once startup completes.';
+    }
+    if (retryBtn) {
+      retryBtn.hidden = true;
+      retryBtn.disabled = true;
+      retryBtn.textContent = 'INITIALIZING...';
+    }
+  };
+
+  const setReadyState = () => {
+    if (!banner) return;
+    banner.hidden = true;
+    banner.dataset.state = 'ready';
+    if (retryBtn) {
+      retryBtn.hidden = true;
+      retryBtn.disabled = false;
+      retryBtn.textContent = 'RETRY ENGINE';
+    }
+  };
+
+  const setErrorState = (err: unknown) => {
+    if (!banner) return;
+    banner.hidden = false;
+    banner.dataset.state = 'error';
+    banner.setAttribute('role', 'alert');
+    banner.setAttribute('aria-live', 'assertive');
+    if (titleEl) titleEl.textContent = 'WebAssembly engine failed to start';
+    if (detailEl) detailEl.textContent = formatWasmFailureMessage(err);
+    if (retryBtn) {
+      retryBtn.hidden = false;
+      retryBtn.disabled = false;
+      retryBtn.textContent = 'RETRY ENGINE';
+    }
+  };
+
+  const loadWasmEngine = async (isRetry: boolean): Promise<void> => {
+    if (isLoading) return;
+    isLoading = true;
+    setLoadingState();
+
+    try {
+      await ensureWasmReady();
+      setReadyState();
+      if (isRetry) {
+        void rx.retryEngineInit();
+        void tx.retryPendingFile();
+      }
+    } catch (err) {
+      setErrorState(err);
+    } finally {
+      isLoading = false;
+    }
+  };
+
+  retryBtn?.addEventListener('click', () => {
+    void loadWasmEngine(true);
+  });
+
+  void loadWasmEngine(false);
+}
+
+function bootstrap(): void {
   syncTopNavHeight();
   setupOfflineBadge();
   setupLanguageToggle();
-  await ensureWasmReady();
 
   const tx = new TransmitterController();
   const rx = new ReceiverController();
   setupTabs(tx, rx);
 
   window.__AIRGAP_APP__ = { tx, rx };
+
+  setupEngineStatusBanner(tx, rx);
 }
 
-void bootstrap();
+bootstrap();
