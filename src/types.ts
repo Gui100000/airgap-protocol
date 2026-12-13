@@ -75,6 +75,7 @@ export interface IngestStatus {
   progress: number;
   complete: boolean;
   isRepair: boolean;
+  blockStates: number[];
 }
 
 export interface ReconstructedFile {
@@ -103,6 +104,7 @@ export interface DecodeWorkerFrameMsg {
   width: number;
   height: number;
   rgbaBuffer: ArrayBuffer;
+  tryInverted?: boolean;
 }
 
 export type DecodeWorkerRequest =
