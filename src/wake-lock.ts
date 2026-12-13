@@ -139,13 +139,21 @@ export class ScreenWakeLockManager {
   }
 
   private attachVisibilityListener(): void {
-    if (this.listeningVisibility || !this.doc) return;
+    if (this.listeningVisibility || !this.doc || typeof this.doc.addEventListener !== 'function') {
+      return;
+    }
     this.doc.addEventListener('visibilitychange', this.handleVisibilityChange);
     this.listeningVisibility = true;
   }
 
   private detachVisibilityListener(): void {
-    if (!this.listeningVisibility || !this.doc) return;
+    if (
+      !this.listeningVisibility ||
+      !this.doc ||
+      typeof this.doc.removeEventListener !== 'function'
+    ) {
+      return;
+    }
     this.doc.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.listeningVisibility = false;
   }
