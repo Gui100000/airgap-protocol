@@ -17,7 +17,8 @@
     "test:tx": "node tests/test-transmitter-inputs.js",
     "test:tx-worker": "node tests/test-tx-worker.js",
     "test:zip": "node tests/test-zip.js",
-    "test": "npm run test:rust && npm run test:unit && npm run test:legacy && npm run test:security && npm run test:tx && npm run test:tx-worker && npm run test:zip"
+    "test:contrast": "node tests/test-contrast.js",
+    "test": "npm run test:rust && npm run test:unit && npm run test:legacy && npm run test:security && npm run test:tx && npm run test:tx-worker && npm run test:zip && npm run test:contrast"
   },
   "devDependencies": {
     "typescript": "^5.8.2",

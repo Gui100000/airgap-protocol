@@ -5,6 +5,8 @@
   --bg-glass: rgba(13, 18, 29, 0.88);
   --border-subtle: rgba(148, 163, 184, 0.16);
   --border-glow: rgba(0, 240, 255, 0.32);
+  --border-control: #6b7b93;
+  --border-control-accent: #009bb0;
 
   --neon-cyan: #00f0ff;
   --neon-green: #39ff14;
@@ -301,7 +303,7 @@ body {
 
 .tab-btn {
   appearance: none;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-control);
   background: var(--bg-tertiary);
   color: var(--text-muted);
   font-family: var(--font-mono);
@@ -315,7 +317,7 @@ body {
 
 .tab-btn:hover {
   color: var(--text-main);
-  border-color: var(--border-glow);
+  border-color: var(--border-control-accent);
 }
 
 .tab-btn.active {
@@ -536,7 +538,7 @@ body {
 /* Dropzone */
 .dropzone {
   position: relative;
-  border: 2px dashed var(--border-glow);
+  border: 2px dashed var(--border-control-accent);
   border-radius: 12px;
   padding: 22px 16px;
   text-align: center;
@@ -714,7 +716,7 @@ input[type='range'].cyber-slider::-moz-range-thumb {
   width: 100%;
   background: var(--bg-tertiary);
   color: var(--text-main);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-control);
   border-radius: 8px;
   padding: 9px 10px;
   font-family: var(--font-mono);
@@ -789,7 +791,7 @@ input[type='range'].cyber-slider::-moz-range-thumb {
 .btn-secondary {
   background: var(--bg-tertiary);
   color: var(--text-main);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-control);
 }
 
 .btn-secondary:hover:not(:disabled) {
@@ -826,6 +828,19 @@ input[type='range'].cyber-slider::-moz-range-thumb {
 }
 
 @media (forced-colors: active) {
+  .tab-btn,
+  .select-input,
+  .btn-primary,
+  .btn-secondary,
+  .dropzone,
+  .progress-track {
+    border-color: ButtonBorder;
+  }
+
+  .tab-btn.active {
+    border-color: Highlight;
+  }
+
   .lang-toggle-btn:focus-visible,
   .lang-toggle:focus-visible,
   .tab-btn:focus-visible,
@@ -1594,7 +1609,7 @@ body.qr-focus-open {
   background: var(--bg-tertiary);
   border-radius: 999px;
   overflow: hidden;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-control);
   margin-bottom: 16px;
 }
 
@@ -2287,4 +2302,12 @@ body[data-reduced-motion='true'] .motion-toggle,
 body[data-reduced-motion='true'] .lang-toggle,
 body[data-reduced-motion='true'] .offline-badge {
   transition: none;
+}
+
+/* High-Contrast Accessibility Overrides */
+@media (prefers-contrast: more) {
+  :root {
+    --border-control: #94a3b8;
+    --border-control-accent: #00f0ff;
+  }
 }

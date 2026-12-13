@@ -50,6 +50,9 @@ jobs:
     - name: Run UI Validation, Toast & i18n Regression Suite
       run: node tests/test-ui-validation.js
 
+    - name: Run WCAG 2.2 Interactive Border Contrast Verification
+      run: node tests/test-contrast.js
+
     - name: Run CSP & HTTP Security Headers Test Suite
       run: node tests/test-security-headers.js
 
