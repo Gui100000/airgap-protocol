@@ -115,7 +115,9 @@ class AirgapApp {
       if ('vibrate' in navigator) {
         navigator.vibrate(pattern);
       }
-    } catch (e) {}
+    } catch (e) {
+      Logger.debug('SYSTEM', 'Vibration failed: ' + e.message);
+    }
   }
 
   async _requestWakeLock() {
@@ -123,7 +125,9 @@ class AirgapApp {
       if ('wakeLock' in navigator && !this.wakeLock) {
         this.wakeLock = await navigator.wakeLock.request('screen');
       }
-    } catch (e) {}
+    } catch (e) {
+      Logger.warn('SYSTEM', 'Screen wake lock request failed: ' + e.message);
+    }
   }
 
   async _releaseWakeLock() {
@@ -132,7 +136,9 @@ class AirgapApp {
         await this.wakeLock.release();
         this.wakeLock = null;
       }
-    } catch (e) {}
+    } catch (e) {
+      Logger.warn('SYSTEM', 'Screen wake lock release failed: ' + e.message);
+    }
   }
 
   _initWorkers() {
@@ -170,7 +176,9 @@ class AirgapApp {
       gain.connect(this.audioCtx.destination);
       osc.start();
       osc.stop(this.audioCtx.currentTime + duration);
-    } catch (e) {}
+    } catch (e) {
+      Logger.debug('AUDIO', 'Audio tone playback error: ' + e.message);
+    }
   }
 
   _playChimeSuccess() {
@@ -366,7 +374,9 @@ class AirgapApp {
         size: 380,
         margin: 3
       });
-    } catch (e) {}
+    } catch (e) {
+      Logger.error('TX', 'Test pattern rendering error: ' + e.message);
+    }
   }
 
   async _loadTxFiles(fileList) {
