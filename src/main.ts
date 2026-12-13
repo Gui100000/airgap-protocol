@@ -132,7 +132,7 @@ function setupOfflineBadge(): void {
     } else if (isSwReady) {
       applyBadge('ready', i18n.t('offlineReady'), '', false, announce);
     } else {
-      applyBadge('loading', i18n.t('offlineLoading'), '', false, announce);
+      applyBadge('loading', i18n.t('offlineCaching'), '', false, announce);
     }
   };
 
