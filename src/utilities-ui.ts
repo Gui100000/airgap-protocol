@@ -1,4 +1,4 @@
-import { i18n } from './i18n.ts';
+import { appI18n as i18n } from './i18n.ts';
 import { logger } from './logger.ts';
 import { AirgapUtilities, MaxPartsExceededError } from './utilities.ts';
 

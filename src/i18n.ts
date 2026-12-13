@@ -1,8 +1,3 @@
-/**
- * AirGap Protocol — Bilingual Translation Manager (EN / IT)
- * 100% offline, zero-HTML injection (textContent / placeholder / title only).
- */
-
 export type Lang = 'en' | 'it';
 
 const DICTIONARY: Record<Lang, Record<string, string>> = {
@@ -12,7 +7,9 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     appSub: 'Rust/WASM RaptorQ · LZ4 · SHA-256',
     offlineLoading: 'CACHING ASSETS...',
     offlineReady: '100% OFFLINE READY',
-    offlineAirgapped: '100% AIR-GAPPED (OFFLINE)',
+    offlineAirgapped: 'AIR-GAPPED (OFFLINE)',
+    tabTx: 'Transmitter (TX)',
+    tabRx: 'Receiver (RX)',
     tabTxFull: 'Transmitter (TX)',
     tabRxFull: 'Receiver (RX)',
     tabToolsFull: 'Utility Suite',
@@ -27,8 +24,8 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     // Transmitter
     txTitle: 'High-Speed Optical Transmitter',
     txSubtitle: 'Encodes binary files or text into animated RaptorQ QR fountain code streams.',
-    dropzoneTitle: 'Drag & Drop file(s) here, paste clipboard (Ctrl+V), or browse',
-    dropzoneHint: 'Any file type · 100% client-side in Rust/WebAssembly',
+    dropzoneTitle: 'Drop file(s) here, click to browse, or paste (Ctrl+V)',
+    dropzoneHint: 'Single or multiple files (auto-packed as .zip) · up to 30 MB recommended, max 100 MB · 100% client-side in Rust/WebAssembly',
     btnPasteClipboard: 'Paste Clipboard',
     btnTextSecretInput: 'Text / Secret Input',
     txTextPlaceholder: 'Paste or type text, keys, or seed phrase...',
@@ -42,6 +39,10 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     metaFountainBlocks: 'Fountain Blocks',
     metaSha256: 'SHA-256',
     txFpsLabel: 'Frame Rate (QR / sec)',
+    txHighFpsWarning: 'Warning: >25 FPS is not recommended on smartphones with slower cameras.',
+    warnOver30Mb: 'Notice: Files over 30 MB may take several minutes to transfer optically. Consider splitting.',
+    errorOver100Mb: 'Error: Total file size ({size}) exceeds 100 MB limit. Drop a smaller file to continue.',
+    toastUploadSkipped: 'Upload skipped: {size} exceeds the 100 MB limit. Previous selection preserved.',
     txDensityLabel: 'Block Density',
     txEccLabel: 'Error Correction (ECC)',
     btnStartStream: 'START QR STREAM',
@@ -67,25 +68,45 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     statQrDim: 'QR Matrix / Wire',
 
     // Receiver
+    errorCameraPermission: 'Camera access was denied or not available. Use snapshot upload or grant camera permissions.',
+    errorCameraHttpsGuidance: 'Camera unavailable or permission denied. Ensure this page is served over HTTPS (or localhost) and camera access is allowed, or upload a QR snapshot image instead.',
+    btnUseSnapshotFallback: 'Upload QR Snapshot Instead',
+    torchNotAvailable: 'Torch/Flash not supported on this device or front camera.',
     rxTitle: 'Optical Receiver (RX)',
-    rxSubtitle: 'Scans animated QR frames in a dedicated Web Worker. Join at any point — dropped frames never require restarting.',
+    rxSubtitle:
+      'Scans animated QR frames in a dedicated Web Worker. Join at any point — dropped frames never require restarting.',
     rxBackendLabel: 'QR Decoder Backend',
-    rxBtnStartCam: 'START CAMERA SCANNER',
-    rxBtnStopCam: 'STOP CAMERA',
-    rxBtnTorch: 'TORCH',
-    rxBtnReset: 'RESET SESSION',
-    rxSnapshotLabel: 'Decode QR Snapshot Image(s)',
-    rxStatusWaiting: 'Awaiting AirGap QR frames...',
+    rxStartCam: 'START CAMERA SCANNER',
+    rxStopCam: 'STOP CAMERA',
+    rxTorch: 'TORCH / FLASH',
+    rxTorchOn: 'TORCH: ON',
+    rxResetBtn: 'RESET / NEW TRANSFER',
+    rxNewTransferBtn: 'NEW TRANSFER',
+    rxDownloadBtn: 'SAVE RECONSTRUCTED FILE',
+    rxUploadSnapshot: 'Upload QR Snapshot / Image',
+    rxSnapshotHint: 'Select one or more QR photos to decode without a camera',
+    rxCameraAutoStopped: 'Camera auto-stopped at 100%',
     rxTelemetryTitle: 'Reconstruction Telemetry',
-    rxTelemetrySub: 'Real-time RaptorQ fountain decoding & SHA-256 verification.',
+    rxTelemetrySubtitle: 'Real-time RaptorQ fountain decoding & SHA-256 verification.',
     rxActiveDecoder: 'Active Decoder:',
-    rxProgressTitle: 'Reconstruction Progress',
+    rxProgressHeading: 'Reconstruction Progress',
     rxStatScanRate: 'Scan Rate',
     rxStatUnique: 'Unique Packets',
     rxStatDuplicates: 'Duplicates Ignored',
     rxStatSession: 'Session ID',
-    rxCompletionHeader: 'SHA-256 VERIFIED — BIT-EXACT RECONSTRUCTION',
-    rxBtnDownload: 'DOWNLOAD RECONSTRUCTED FILE',
+    rxConstellationTitle: 'Fountain Block Constellation (GF(2) Matrix)',
+    legendSystematic: 'Systematic (Raw)',
+    legendFountain: 'Fountain (Repaired)',
+    legendMissing: 'Pending / Missing',
+    rxCompletionHeader: '100% RECONSTRUCTION COMPLETE! SHA-256 VERIFIED',
+    rxStatusWaiting: 'Awaiting AirGap QR frames...',
+    rxStatusReset: 'Session cleared. Awaiting AirGap QR frames...',
+    rxStatusComplete: 'File reconstructed bit-for-bit and SHA-256 integrity verified!',
+    rxSnapshotBatchSummary: 'Scanned {total} images: {decoded} QR decoded, {failed} unreadable',
+    rxSnapshotBatchZero: 'Warning: Scanned {total} image(s) — 0 valid AirGap QR codes detected.',
+    rxExtractedFilesHeading: 'Extracted Files ({count})',
+    btnSaveFile: 'SAVE',
+    btnSaveAllZip: 'SAVE ALL (.ZIP)',
 
     // Utility Suite
     toolsTitle: 'Air-Gapped Utility Suite',
@@ -155,7 +176,9 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     appSub: 'Rust/WASM RaptorQ · LZ4 · SHA-256',
     offlineLoading: 'CACHE RISORSE...',
     offlineReady: '100% PRONTO OFFLINE',
-    offlineAirgapped: '100% ISOLATO (OFFLINE)',
+    offlineAirgapped: 'ISOLATO (OFFLINE)',
+    tabTx: 'Trasmettitore (TX)',
+    tabRx: 'Ricevitore (RX)',
     tabTxFull: 'Trasmettitore (TX)',
     tabRxFull: 'Ricevitore (RX)',
     tabToolsFull: 'Suite Strumenti',
@@ -170,8 +193,8 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     // Transmitter
     txTitle: 'Trasmettitore Ottico ad Alta Velocità',
     txSubtitle: 'Codifica file binari o testo in stream QR animati a codici a fontana RaptorQ.',
-    dropzoneTitle: 'Trascina qui i file, incolla da appunti (Ctrl+V) o sfoglia',
-    dropzoneHint: 'Qualsiasi file · 100% client-side in Rust/WebAssembly',
+    dropzoneTitle: 'Trascina qui i file, clicca per sfogliare o incolla (Ctrl+V)',
+    dropzoneHint: 'File singoli o multipli (impacchettati in .zip) · consigliati max 30 MB, limite 100 MB · 100% client-side in Rust/WebAssembly',
     btnPasteClipboard: 'Incolla Appunti',
     btnTextSecretInput: 'Testo / Segreto',
     txTextPlaceholder: 'Incolla o digita testo, chiavi o seed phrase...',
@@ -185,6 +208,10 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     metaFountainBlocks: 'Blocchi Fontana',
     metaSha256: 'SHA-256',
     txFpsLabel: 'Frequenza Frame (QR / sec)',
+    txHighFpsWarning: 'Avviso: >25 FPS non è consigliato su smartphone con fotocamere più lente.',
+    warnOver30Mb: 'Avviso: File superiori a 30 MB possono richiedere diversi minuti. Considera di dividere il file.',
+    errorOver100Mb: 'Errore: La dimensione totale ({size}) supera il limite massimo di 100 MB. Seleziona un file più piccolo.',
+    toastUploadSkipped: 'Caricamento ignorato: {size} supera il limite di 100 MB. Selezione precedente mantenuta.',
     txDensityLabel: 'Densità Blocco',
     txEccLabel: 'Correzione Errore (ECC)',
     btnStartStream: 'AVVIA STREAM QR',
@@ -210,25 +237,45 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     statQrDim: 'Matrice QR / Wire',
 
     // Receiver
+    errorCameraPermission: 'Accesso alla fotocamera negato o non disponibile. Usa il caricamento immagine o concedi l\'autorizzazione.',
+    errorCameraHttpsGuidance: 'Fotocamera non disponibile o autorizzazione negata. Verifica di usare HTTPS (o localhost) e consenti l\'accesso alla fotocamera, oppure carica una foto del QR.',
+    btnUseSnapshotFallback: 'Carica Foto QR in Alternativa',
+    torchNotAvailable: 'Torcia/Flash non disponibile su questo dispositivo o fotocamera frontale.',
     rxTitle: 'Ricevitore Ottico (RX)',
-    rxSubtitle: 'Scansiona frame QR animati in un Web Worker dedicato. Nessun riavvio richiesto in caso di frame persi.',
-    rxBackendLabel: 'Decoder QR',
-    rxBtnStartCam: 'AVVIA FOTOCAMERA',
-    rxBtnStopCam: 'FERMA FOTOCAMERA',
-    rxBtnTorch: 'TORCIA',
-    rxBtnReset: 'AZZERA SESSIONE',
-    rxSnapshotLabel: 'Decodifica Immagine/i QR',
-    rxStatusWaiting: 'In attesa di frame QR AirGap...',
+    rxSubtitle:
+      'Scansiona frame QR animati in un Web Worker dedicato. Unisciti in qualsiasi momento — i frame persi non richiedono riavvio.',
+    rxBackendLabel: 'Motore Decodifica QR',
+    rxStartCam: 'ATTIVA FOTOCAMERA',
+    rxStopCam: 'DISATTIVA FOTOCAMERA',
+    rxTorch: 'TORCIA / FLASH',
+    rxTorchOn: 'TORCIA: ATTIVA',
+    rxResetBtn: 'REIMPOSTA / NUOVO TRASFERIMENTO',
+    rxNewTransferBtn: 'NUOVO TRASFERIMENTO',
+    rxDownloadBtn: 'SALVA FILE RICOSTRUITO',
+    rxUploadSnapshot: 'Carica Frame QR / Immagine',
+    rxSnapshotHint: 'Seleziona una o più foto QR da decodificare senza fotocamera',
+    rxCameraAutoStopped: 'Fotocamera fermata automaticamente al 100%',
     rxTelemetryTitle: 'Telemetria Ricostruzione',
-    rxTelemetrySub: 'Decodifica RaptorQ in tempo reale e verifica SHA-256.',
+    rxTelemetrySubtitle: 'Decodifica RaptorQ in tempo reale e verifica SHA-256.',
     rxActiveDecoder: 'Decoder Attivo:',
-    rxProgressTitle: 'Progresso Ricostruzione',
-    rxStatScanRate: 'Velocità Scansione',
+    rxProgressHeading: 'Progresso Ricostruzione',
+    rxStatScanRate: 'Frequenza Scansione',
     rxStatUnique: 'Pacchetti Unici',
     rxStatDuplicates: 'Duplicati Ignorati',
     rxStatSession: 'ID Sessione',
-    rxCompletionHeader: 'SHA-256 VERIFICATO — RICOSTRUZIONE BIT-EXACT',
-    rxBtnDownload: 'SCARICA FILE RICOSTRUITO',
+    rxConstellationTitle: 'Costellazione Blocchi Fontana (Matrice GF(2))',
+    legendSystematic: 'Sistematico (Grezzo)',
+    legendFountain: 'Fontana (Riparato)',
+    legendMissing: 'In Attesa / Mancante',
+    rxCompletionHeader: 'RICOSTRUZIONE 100% COMPLETATA! SHA-256 VERIFICATO',
+    rxStatusWaiting: 'In attesa di frame QR AirGap...',
+    rxStatusReset: 'Sessione azzerata. In attesa di frame QR AirGap...',
+    rxStatusComplete: 'File ricostruito bit-per-bit e integrità SHA-256 verificata!',
+    rxSnapshotBatchSummary: 'Scansionate {total} immagini: {decoded} QR decodificati, {failed} illeggibili',
+    rxSnapshotBatchZero: 'Avviso: Scansionate {total} immagini — 0 codici QR AirGap validi rilevati.',
+    rxExtractedFilesHeading: 'File Estratti ({count})',
+    btnSaveFile: 'SALVA',
+    btnSaveAllZip: 'SALVA TUTTI (.ZIP)',
 
     // Utility Suite
     toolsTitle: 'Suite Utility Offline',
@@ -294,11 +341,8 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
   },
 };
 
-type LangListener = (lang: Lang) => void;
-
-class I18nManager {
-  private currentLang: Lang = 'en';
-  private listeners = new Set<LangListener>();
+class AppI18n {
+  currentLang: Lang = 'en';
 
   init(): void {
     try {
@@ -312,36 +356,19 @@ class I18nManager {
     this.applyTranslations();
   }
 
-  getLang(): Lang {
-    return this.currentLang;
-  }
-
   setLanguage(lang: Lang): void {
     this.currentLang = lang;
     try {
       localStorage.setItem('airgap_lang', lang);
     } catch {
-      // ignore storage restrictions
+      // Ignore storage failures in restricted contexts
     }
     this.applyTranslations();
-    this.listeners.forEach((fn) => {
-      try {
-        fn(this.currentLang);
-      } catch {
-        // ignore listener errors
-      }
-    });
-  }
-
-  toggleLanguage(): Lang {
-    const next: Lang = this.currentLang === 'en' ? 'it' : 'en';
-    this.setLanguage(next);
-    return next;
   }
 
   t(key: string, params: Record<string, string | number> = {}): string {
     const dict = DICTIONARY[this.currentLang] || DICTIONARY.en;
-    let text = dict[key] ?? DICTIONARY.en[key] ?? key;
+    let text = dict[key] || DICTIONARY.en[key] || key;
     for (const [k, v] of Object.entries(params)) {
       text = text.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v));
     }
@@ -349,37 +376,32 @@ class I18nManager {
   }
 
   applyTranslations(root: ParentNode = document): void {
-    root.querySelectorAll<HTMLElement>('[data-i18n]').forEach((el) => {
+    const elements = root.querySelectorAll<HTMLElement>('[data-i18n]');
+    elements.forEach((el) => {
       const key = el.getAttribute('data-i18n');
-      if (!key) return;
-      if (el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit')) {
-        el.value = this.t(key);
-      } else {
+      if (key) {
         el.textContent = this.t(key);
       }
     });
 
-    root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-i18n-placeholder]').forEach((el) => {
+    const placeholders = root.querySelectorAll<HTMLElement>('[data-i18n-placeholder]');
+    placeholders.forEach((el) => {
       const key = el.getAttribute('data-i18n-placeholder');
       if (key) {
-        el.placeholder = this.t(key);
+        el.setAttribute('placeholder', this.t(key));
       }
     });
 
-    root.querySelectorAll<HTMLElement>('[data-i18n-title]').forEach((el) => {
+    const titles = root.querySelectorAll<HTMLElement>('[data-i18n-title]');
+    titles.forEach((el) => {
       const key = el.getAttribute('data-i18n-title');
       if (key) {
-        el.title = this.t(key);
+        el.setAttribute('title', this.t(key));
       }
     });
 
     document.documentElement.lang = this.currentLang;
   }
-
-  subscribe(listener: LangListener): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
 }
 
-export const i18n = new I18nManager();
+export const appI18n = new AppI18n();
