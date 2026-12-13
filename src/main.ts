@@ -14,6 +14,7 @@ declare global {
       tx: TransmitterController;
       rx: ReceiverController;
       reducedMotion: ReducedMotionController;
+      i18n: typeof appI18n;
     };
   }
 }
@@ -121,13 +122,13 @@ function setupOfflineBadge(): void {
 
   const updateNetworkLabel = (announce = true) => {
     if (!navigator.onLine) {
-      applyBadge('offline', 'AIR-GAPPED (OFFLINE)', '', false, announce);
+      applyBadge('offline', appI18n.t('offlineAirgapped'), '', false, announce);
     } else if (swFailed) {
       applyBadge('error', 'OFFLINE CACHE FAILED', SW_ERROR_GUIDANCE, false, announce);
     } else if (isSwReady) {
-      applyBadge('ready', '100% OFFLINE READY', '', false, announce);
+      applyBadge('ready', appI18n.t('offlineReady'), '', false, announce);
     } else {
-      applyBadge('loading', 'CACHING ASSETS...', '', false, announce);
+      applyBadge('loading', appI18n.t('offlineCaching'), '', false, announce);
     }
   };
 
@@ -135,6 +136,7 @@ function setupOfflineBadge(): void {
 
   window.addEventListener('online', () => updateNetworkLabel(true));
   window.addEventListener('offline', () => updateNetworkLabel(true));
+  window.addEventListener('airgap:langchange', () => updateNetworkLabel(false));
 
   try {
     registerSW({
@@ -161,7 +163,10 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
   const tablist = document.querySelector<HTMLElement>('.tab-bar [role="tablist"]');
   new AriaTablist(tablist, {
     onChange: (tab) => {
-      if (tab !== 'tx') tx.pause();
+      if (tab !== 'tx') {
+        tx.closeFocusModal();
+        tx.pause();
+      }
       if (
         tab !== 'rx' &&
         rx.getRxState() !== 'COMPLETED_VERIFIED' &&
@@ -181,11 +186,19 @@ function setupLanguageToggle(): void {
   const langBtn = document.getElementById('langToggleBtn');
   if (!langBtn) return;
 
-  langBtn.textContent = appI18n.currentLang.toUpperCase();
+  const syncLangButton = () => {
+    langBtn.textContent = appI18n.currentLang.toUpperCase();
+    langBtn.setAttribute(
+      'aria-label',
+      appI18n.currentLang === 'en' ? 'Switch language to Italian' : 'Passa la lingua a Inglese',
+    );
+  };
+
+  syncLangButton();
   langBtn.addEventListener('click', () => {
     const next = appI18n.currentLang === 'en' ? 'it' : 'en';
     appI18n.setLanguage(next);
-    langBtn.textContent = next.toUpperCase();
+    syncLangButton();
     window.dispatchEvent(new CustomEvent('airgap:langchange', { detail: next }));
   });
 }
@@ -302,14 +315,14 @@ function setupEngineStatusBanner(tx: TransmitterController, rx: ReceiverControll
 function bootstrap(): void {
   const reducedMotion = setupReducedMotion();
   syncTopNavHeight();
-  setupOfflineBadge();
   setupLanguageToggle();
+  setupOfflineBadge();
 
   const tx = new TransmitterController();
   const rx = new ReceiverController();
   setupTabs(tx, rx);
 
-  window.__AIRGAP_APP__ = { tx, rx, reducedMotion };
+  window.__AIRGAP_APP__ = { tx, rx, reducedMotion, i18n: appI18n };
 
   setupEngineStatusBanner(tx, rx);
 }
