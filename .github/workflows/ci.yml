@@ -41,6 +41,9 @@ jobs:
     - name: Run UI Validation, Toast & i18n Regression Suite
       run: node tests/test-ui-validation.js
 
+    - name: Run CSP & HTTP Security Headers Test Suite
+      run: node tests/test-security-headers.js
+
   verify-rust-wasm-pwa:
     name: Rust/WASM Core Tests & Vite PWA Build
     runs-on: ubuntu-latest
