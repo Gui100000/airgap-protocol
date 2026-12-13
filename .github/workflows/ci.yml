@@ -35,6 +35,9 @@ jobs:
     - name: Run Standalone QR Matrix Generator Test Suite
       run: node tests/test-qr.js
 
+    - name: Run Continuous Fountain & Manifest Interleaving Test Suite
+      run: node tests/test-manifest-interleaving.js
+
     - name: Run Viewport Accessibility Regression Test
       run: node tests/test-viewport.js
 
