@@ -11,9 +11,6 @@ export default defineConfig({
     sourcemap: false,
     assetsInlineLimit: 0,
   },
-  optimizeDeps: {
-    exclude: ['airgap-wasm'],
-  },
   plugins: [
     VitePWA({
       registerType: 'autoUpdate',
