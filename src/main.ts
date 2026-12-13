@@ -1,5 +1,6 @@
 import { registerSW } from 'virtual:pwa-register';
-import { announcePolite, setupRovingTablist } from './a11y.ts';
+import { AriaTablist } from './a11y-widgets.ts';
+import { announcePolite } from './a11y.ts';
 import { appI18n as i18n, type Lang } from './i18n.ts';
 import { logger, type LogEntry } from './logger.ts';
 import { ReceiverController } from './receiver.ts';
@@ -260,24 +261,24 @@ function setupLogsPanel(): void {
 }
 
 function setupTabs(tx: TransmitterController, rx: ReceiverController): (tab: string) => void {
-  const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab-btn'));
-  const panels = Array.from(document.querySelectorAll<HTMLElement>('.tab-panel'));
-
-  const activate = setupRovingTablist(buttons, panels, (tab) => {
-    if (tab !== 'tx') tx.pause();
-    if (
-      tab !== 'rx' &&
-      rx.getRxState() !== 'COMPLETED_VERIFIED' &&
-      rx.getRxState() !== 'COMPLETED_MISMATCH'
-    ) {
-      rx.stopCamera('tab-hidden');
-    }
-    if (tab === 'rx') {
-      rx.renderConstellation();
-    }
+  const tablist = document.querySelector<HTMLElement>('.tab-bar [role="tablist"]');
+  const controller = new AriaTablist(tablist, {
+    onChange: (tab) => {
+      if (tab !== 'tx') tx.pause();
+      if (
+        tab !== 'rx' &&
+        rx.getRxState() !== 'COMPLETED_VERIFIED' &&
+        rx.getRxState() !== 'COMPLETED_MISMATCH'
+      ) {
+        rx.stopCamera('tab-hidden');
+      }
+      if (tab === 'rx') {
+        rx.renderConstellation();
+      }
+    },
   });
 
-  return (tab: string) => activate(tab, false);
+  return (tab: string) => controller.activate(tab, false);
 }
 
 function syncTopNavHeight(): void {

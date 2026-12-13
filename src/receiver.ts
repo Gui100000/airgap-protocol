@@ -1,3 +1,4 @@
+import { syncToggleButton } from './a11y-widgets.ts';
 import { announceAssertive, announcePolite, swapVisibleButtonFocus } from './a11y.ts';
 import {
   formatCameraSwitchFallbackMessage,
@@ -260,8 +261,7 @@ export class ReceiverController {
     this.btnInvert.disabled = disabled;
     this.btnInvert.setAttribute('aria-disabled', String(disabled));
     if (disabled) {
-      this.btnInvert.classList.remove('active-toggle');
-      this.btnInvert.setAttribute('aria-pressed', 'false');
+      syncToggleButton(this.btnInvert, false, 'active-toggle');
     }
   }
 
@@ -344,8 +344,7 @@ export class ReceiverController {
         this.btnTorch.disabled = true;
         this.btnTorch.textContent = 'TORCH';
         this.btnTorch.title = 'Start the camera to use the torch';
-        this.btnTorch.classList.remove('active-toggle');
-        this.btnTorch.setAttribute('aria-pressed', 'false');
+        syncToggleButton(this.btnTorch, false, 'active-toggle');
         this.cameraSelect.disabled = false;
         this.scanline.classList.remove('active');
         this.statScanFps.textContent = '0 FPS';
@@ -370,8 +369,7 @@ export class ReceiverController {
         this.btnTorch.disabled = true;
         this.btnTorch.textContent = 'TORCH';
         this.btnTorch.title = 'Waiting for camera';
-        this.btnTorch.classList.remove('active-toggle');
-        this.btnTorch.setAttribute('aria-pressed', 'false');
+        syncToggleButton(this.btnTorch, false, 'active-toggle');
         this.cameraSelect.disabled = true;
         this.scanline.classList.remove('active');
         if (!state.switchingFromActive) {
@@ -394,14 +392,12 @@ export class ReceiverController {
           this.btnTorch.disabled = false;
           this.btnTorch.textContent = state.torchOn ? 'TORCH: ON' : 'TORCH';
           this.btnTorch.title = state.torchOn ? 'Turn off camera torch' : 'Turn on camera torch';
-          this.btnTorch.classList.toggle('active-toggle', state.torchOn);
-          this.btnTorch.setAttribute('aria-pressed', String(state.torchOn));
+          syncToggleButton(this.btnTorch, state.torchOn, 'active-toggle');
         } else {
           this.btnTorch.disabled = true;
           this.btnTorch.textContent = 'TORCH (UNAVAILABLE)';
           this.btnTorch.title = 'Torch is not supported by this camera';
-          this.btnTorch.classList.remove('active-toggle');
-          this.btnTorch.setAttribute('aria-pressed', 'false');
+          syncToggleButton(this.btnTorch, false, 'active-toggle');
         }
 
         this.setStatus(state.notice ?? ACTIVE_STATUS_TEXT, 'polite', 'rx-status');
@@ -415,8 +411,7 @@ export class ReceiverController {
         this.btnTorch.disabled = true;
         this.btnTorch.textContent = 'TORCH (UNAVAILABLE)';
         this.btnTorch.title = 'Camera is unavailable';
-        this.btnTorch.classList.remove('active-toggle');
-        this.btnTorch.setAttribute('aria-pressed', 'false');
+        syncToggleButton(this.btnTorch, false, 'active-toggle');
         this.cameraSelect.disabled = false;
         this.scanline.classList.remove('active');
         this.statScanFps.textContent = '0 FPS';
@@ -483,8 +478,7 @@ export class ReceiverController {
       if (this.cameraState.status !== 'active') return;
       const next = !this.scanner.isInverted();
       this.scanner.setInverted(next);
-      this.btnInvert.classList.toggle('active-toggle', next);
-      this.btnInvert.setAttribute('aria-pressed', String(next));
+      syncToggleButton(this.btnInvert, next, 'active-toggle');
     });
 
     if (this.btnErrorSnapshot) {
