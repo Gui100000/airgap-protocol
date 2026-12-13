@@ -8,9 +8,14 @@ if (typeof importScripts === 'function') {
   importScripts('./protocol.js', './fountain.js');
 }
 
+const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/i;
 const TELEMETRY_THROTTLE_MS = 50;
 const DECODER_MAX_DECOMPRESSED_BYTES =
   typeof MAX_DECOMPRESSED_BYTES === 'number' ? MAX_DECOMPRESSED_BYTES : 100 * 1024 * 1024;
+
+function isValidSha256(value) {
+  return typeof value === 'string' && SHA256_HEX_REGEX.test(value);
+}
 
 let session = null;
 
@@ -75,12 +80,12 @@ async function finalizeDecodedSession() {
     reconstructed = reconstructed.slice(0);
   }
 
-  // Compute SHA-256 and strictly verify against manifest hash (never default to true)
+  // Compute SHA-256 and strictly verify against valid 64-char hex manifest hash (never default to true)
   const reconstructedSha = await ProtocolEngine.computeSHA256(reconstructed);
-  const expectedSha = typeof session.manifest.sha256 === 'string' && session.manifest.sha256.length > 0
-    ? session.manifest.sha256
-    : null;
-  const hashMatched = expectedSha !== null && (reconstructedSha.toLowerCase() === expectedSha.toLowerCase());
+  const manifestPresent = Boolean(session.manifest);
+  const manifestHashValid = manifestPresent && isValidSha256(session.manifest.sha256);
+  const expectedSha256 = manifestHashValid ? session.manifest.sha256.toLowerCase() : null;
+  const hashMatched = Boolean(expectedSha256) && reconstructedSha.toLowerCase() === expectedSha256;
 
   self.postMessage({
     type: 'DECODING_COMPLETE',
@@ -90,8 +95,10 @@ async function finalizeDecodedSession() {
       fileSize: reconstructed.byteLength,
       mimeType: session.manifest.mimeType || 'application/octet-stream',
       sha256: reconstructedSha,
-      expectedSha256: expectedSha,
+      expectedSha256,
       hashMatched,
+      manifestPresent,
+      manifestHashValid,
       totalPacketsReceived: session.packetsReceived,
       durationMs
     }
@@ -147,12 +154,13 @@ self.onmessage = async function(e) {
           self.postMessage({
             type: 'MANIFEST_ACQUIRED',
             payload: {
+              fileId: packet.fileId,
               fileName: manifest.fileName,
               fileSize: manifest.fileSize,
               mimeType: manifest.mimeType,
               sha256: manifest.sha256,
-              totalBlocksK: manifest.totalBlocksK,
               chunkSize: manifest.chunkSize,
+              totalBlocksK: manifest.totalBlocksK,
               isCompressed: manifest.isCompressed
             }
           });
@@ -224,7 +232,7 @@ self.onmessage = async function(e) {
           );
         }
 
-        // Check completion
+        // Check completion (gated on both solver completion and manifest presence)
         if (solverStatus.isComplete && !session.isComplete) {
           session.solvedRawBuffer = session.solver.reconstructBuffer();
 

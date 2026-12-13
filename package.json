@@ -12,12 +12,14 @@
     "typecheck": "tsc --noEmit",
     "test:rust": "cargo test --manifest-path wasm/Cargo.toml --locked",
     "test:tls": "node tests/test-tls-hygiene.js",
-    "test:legacy": "node tests/test-fountain.js && node tests/test-qr.js && node tests/test-manifest-interleaving.js && node tests/test-rx-telemetry.js && node tests/test-viewport.js && node tests/test-ui-validation.js && node tests/test-settings-theme.js && node tests/test-decompress-limits.js && node tests/test-reduced-motion.js && node tests/test-tls-hygiene.js",
+    "test:unit": "node --test tests/test-transmitter-state.ts tests/test-wake-lock.ts",
+    "test:legacy": "node tests/test-fountain.js && node tests/test-qr.js && node tests/test-manifest-interleaving.js && node tests/test-streaming.js && node tests/test-rx-telemetry.js && node tests/test-rx-verification.js && node tests/test-viewport.js && node tests/test-ui-validation.js && node tests/test-settings-theme.js && node tests/test-decompress-limits.js && node tests/test-reduced-motion.js && node tests/test-zip-bundle.js && node tests/test-tls-hygiene.js",
     "test:security": "node tests/test-security-headers.js",
     "test:tx": "node tests/test-transmitter-inputs.js",
     "test:tx-worker": "node tests/test-tx-worker.js",
     "test:zip": "node tests/test-zip.js",
-    "test": "npm run test:rust && npm run test:legacy && npm run test:security && npm run test:tx && npm run test:tx-worker && npm run test:zip"
+    "test:contrast": "node tests/test-contrast.js",
+    "test": "npm run test:rust && npm run test:unit && npm run test:legacy && npm run test:security && npm run test:tx && npm run test:tx-worker && npm run test:zip && npm run test:contrast"
   },
   "devDependencies": {
     "typescript": "^5.8.2",

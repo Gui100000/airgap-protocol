@@ -38,8 +38,14 @@ jobs:
     - name: Run TLS Key Hygiene Verification Suite
       run: node tests/test-tls-hygiene.js
 
+    - name: Run Receiver Manifest & SHA-256 Verification Test Suite
+      run: node tests/test-rx-verification.js
+
     - name: Run Continuous Fountain & Manifest Interleaving Test Suite
       run: node tests/test-manifest-interleaving.js
+
+    - name: Run Continuous Streaming & Manifest Interleaving Test Suite
+      run: node tests/test-streaming.js
 
     - name: Run Viewport Accessibility Regression Test
       run: node tests/test-viewport.js
@@ -49,6 +55,9 @@ jobs:
 
     - name: Run UI Validation, Toast & i18n Regression Suite
       run: node tests/test-ui-validation.js
+
+    - name: Run WCAG 2.2 Interactive Border Contrast Verification
+      run: node tests/test-contrast.js
 
     - name: Run CSP & HTTP Security Headers Test Suite
       run: node tests/test-security-headers.js

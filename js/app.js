@@ -31,6 +31,7 @@ class AirgapApp {
     // Receiver State
     this.rxState = 'STANDBY'; // STANDBY, SCANNING, RECEIVING, WAITING_FOR_MANIFEST, COMPLETED, VERIFICATION_FAILED, ERROR
     this.rxMeta = null;
+    this.rxFileId = null;
     this.rxStartTime = 0;
     this.rxPacketsHistory = [];
     this.rxCompletedBlob = null;
@@ -301,28 +302,20 @@ class AirgapApp {
   }
 
   _bindNavigation() {
-    const tabBtns = document.querySelectorAll('.tab-btn');
-    tabBtns.forEach(btn => {
-      btn.addEventListener('click', () => {
-        this._vibrate(10);
-        const targetTab = btn.getAttribute('data-tab');
-        tabBtns.forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-
-        document.querySelectorAll('.tab-panel').forEach(panel => {
-          panel.classList.remove('active');
-        });
-        const targetPanel = document.getElementById(`panel-${targetTab}`);
-        if (targetPanel) targetPanel.classList.add('active');
-
-        if (targetTab !== 'rx' && this.scanner && this.scanner.isScanning) {
-          this._stopReceiverCamera();
-        }
-        if (targetTab === 'rx' && !this.rxResizeObserver) {
-          this._onConstellationResize();
+    const tablist = document.querySelector('.tab-bar [role="tablist"]') || document.querySelector('.tab-bar');
+    if (typeof AriaTablist === 'function' && tablist) {
+      this.tablist = new AriaTablist(tablist, {
+        onChange: (targetTab) => {
+          this._vibrate(10);
+          if (targetTab !== 'rx' && this.scanner && this.scanner.isScanning) {
+            this._stopReceiverCamera();
+          }
+          if (targetTab === 'rx' && !this.rxResizeObserver) {
+            this._onConstellationResize();
+          }
         }
       });
-    });
+    }
   }
 
   _bindClipboardPaste() {
@@ -492,13 +485,18 @@ class AirgapApp {
     const mergedList = [...this.txFiles, ...fileList];
     let totalSize = mergedList.reduce((acc, f) => acc + f.size, 0);
 
+    const MAX_PAYLOAD_BYTES = 100 * 1024 * 1024;
+    const WARN_PAYLOAD_BYTES = 30 * 1024 * 1024;
+
     const warnBanner = document.getElementById('txSizeWarningBanner');
     const errBanner = document.getElementById('txSizeErrorBanner');
     const fileInput = document.getElementById('txFileInput');
 
-    // Check > 100 MB Limit BEFORE mutating this.txFiles
-    if (totalSize > 100 * 1024 * 1024) {
-      const errText = i18n.t('errorOver100Mb', { size: AirgapUtilities.formatBytes(totalSize) });
+    const prevTxFiles = this.txFiles;
+    const prevTxState = this.txState;
+
+    const rejectOverLimit = (sizeBytes) => {
+      const errText = i18n.t('errorOver100Mb', { size: AirgapUtilities.formatBytes(sizeBytes) });
       if (errBanner) {
         const msgEl = errBanner.querySelector ? errBanner.querySelector('[data-banner-message]') : null;
         if (msgEl) {
@@ -515,24 +513,22 @@ class AirgapApp {
         AirgapA11y.announceAssertive(errText, 'tx-size-error', { forceRepeat: true });
       }
       this.showToast(errText, 'error');
-      Logger.error('TX', `Ingestion blocked: Total size (${AirgapUtilities.formatBytes(totalSize)}) exceeds 100 MB limit.`);
+      Logger.error('TX', `Ingestion blocked: Total size (${AirgapUtilities.formatBytes(sizeBytes)}) exceeds 100 MB limit.`);
+      this.txFiles = prevTxFiles;
+      if (this.txState === 'ENCODING') {
+        this.txState = prevTxState;
+        this._updateTxUIState();
+      }
+    };
+
+    // Fast-fail Check > 100 MB Limit BEFORE mutating this.txFiles or allocating archive buffers
+    if (totalSize > MAX_PAYLOAD_BYTES) {
+      rejectOverLimit(totalSize);
       return;
     }
 
     if (warnBanner) warnBanner.style.display = 'none';
     if (errBanner) errBanner.style.display = 'none';
-
-    if (totalSize > 30 * 1024 * 1024) {
-      const warnText = i18n.t('warnOver30Mb');
-      if (warnBanner) {
-        warnBanner.textContent = warnText;
-        warnBanner.style.display = 'block';
-      }
-      if (typeof AirgapA11y !== 'undefined') {
-        AirgapA11y.announcePolite(warnText, 'tx-size-warning');
-      }
-      Logger.warn('TX', `Large file warning: ${AirgapUtilities.formatBytes(totalSize)} may take several minutes optically.`);
-    }
 
     this.txFiles = mergedList;
 
@@ -549,18 +545,33 @@ class AirgapApp {
       mimeType = f.type || 'application/octet-stream';
       combinedBuffer = await f.arrayBuffer();
     } else {
-      fileName = `bundle_${this.txFiles.length}_files.airgap`;
-      mimeType = 'application/x-airgap-bundle';
-      
-      const parts = [];
-      for (const f of this.txFiles) {
-        const buf = await f.arrayBuffer();
-        const header = new TextEncoder().encode(JSON.stringify({ name: f.name, size: f.size, type: f.type }) + '\n--FILE--\n');
-        parts.push(header, new Uint8Array(buf));
+      fileName = `bundle_${this.txFiles.length}_files.zip`;
+      mimeType = 'application/zip';
+
+      const zipBlob = await AirgapUtilities.createZipBundle(
+        this.txFiles.map(f => ({ name: f.name, blob: f }))
+      );
+      totalSize = zipBlob.size;
+
+      // Enforce 100 MB Limit after ZIP container overhead
+      if (totalSize > MAX_PAYLOAD_BYTES) {
+        rejectOverLimit(totalSize);
+        return;
       }
-      const combinedBlob = new Blob(parts);
-      combinedBuffer = await combinedBlob.arrayBuffer();
-      totalSize = combinedBuffer.byteLength;
+
+      combinedBuffer = await zipBlob.arrayBuffer();
+    }
+
+    if (totalSize > WARN_PAYLOAD_BYTES) {
+      const warnText = i18n.t('warnOver30Mb');
+      if (warnBanner) {
+        warnBanner.textContent = warnText;
+        warnBanner.style.display = 'block';
+      }
+      if (typeof AirgapA11y !== 'undefined') {
+        AirgapA11y.announcePolite(warnText, 'tx-size-warning');
+      }
+      Logger.warn('TX', `Large file warning: ${AirgapUtilities.formatBytes(totalSize)} may take several minutes optically.`);
     }
 
     Logger.info('TX', `File ingested: ${fileName} (${AirgapUtilities.formatBytes(totalSize)})`);
@@ -1096,7 +1107,7 @@ class AirgapApp {
       if (!this.scanner.isScanning) return;
       this._vibrate(10);
       const active = await this.scanner.toggleTorch();
-      btnTorch.classList.toggle('active', active);
+      syncToggleButton(btnTorch, active);
       if (!active && !this.scanner.currentTrack?.getCapabilities?.()?.torch) {
         Logger.warn('RX', 'Torch/Flash not supported on this camera device.');
         this.showToast(i18n.t('torchNotAvailable'), 'warn');
@@ -1107,7 +1118,7 @@ class AirgapApp {
       if (!this.scanner.isScanning) return;
       this._vibrate(10);
       this.scanner.setInvertScanning(!this.scanner.isInverted);
-      btnInvert.classList.toggle('active', this.scanner.isInverted);
+      syncToggleButton(btnInvert, this.scanner.isInverted);
     });
 
     if (btnResetSession) {
@@ -1212,7 +1223,7 @@ class AirgapApp {
 
     btnDownload.addEventListener('click', () => {
       this._vibrate([20, 40, 20]);
-      if (this.rxCompletedBlob) {
+      if (this.rxState === 'COMPLETED' && this.rxCompletedBlob) {
         const url = URL.createObjectURL(this.rxCompletedBlob);
         const a = document.createElement('a');
         a.href = url;
@@ -1305,6 +1316,10 @@ class AirgapApp {
     const btnStop = document.getElementById('btnStopCam');
     if (btnStart) btnStart.style.display = 'inline-block';
     if (btnStop) btnStop.style.display = 'none';
+    const btnTorch = document.getElementById('btnTorchToggle');
+    if (btnTorch && typeof syncToggleButton === 'function') {
+      syncToggleButton(btnTorch, false);
+    }
     Logger.info('RX', 'Optical scanner stopped.');
   }
 
@@ -1319,6 +1334,7 @@ class AirgapApp {
     }
 
     this.rxMeta = null;
+    this.rxFileId = null;
     this.rxStartTime = 0;
     this.rxPacketsHistory = [];
     this.rxCompletedBlob = null;
@@ -1469,13 +1485,24 @@ class AirgapApp {
         this._resetReceiverState();
         break;
 
-      case 'MANIFEST_ACQUIRED':
+      case 'MANIFEST_ACQUIRED': {
         if (!payload || !this._isValidTotalBlocksK(payload.totalBlocksK)) {
           Logger.warn('RX', `Rejected manifest with invalid totalBlocksK: ${payload ? payload.totalBlocksK : payload}`);
           break;
         }
+        const isNewFile =
+          this.rxFileId !== null &&
+          payload.fileId !== undefined &&
+          this.rxFileId !== payload.fileId;
         this.rxMeta = payload;
-        if (!this.rxBlockMap || this.rxBlockMap.length !== payload.totalBlocksK) {
+        if (payload.fileId !== undefined) {
+          this.rxFileId = payload.fileId;
+        }
+        const resetConstellation =
+          !this.rxBlockMap ||
+          this.rxBlockMap.length !== payload.totalBlocksK ||
+          isNewFile;
+        if (resetConstellation) {
           this._cancelPendingRxTelemetry();
           this.rxBlockMap = new Uint8Array(payload.totalBlocksK);
           this.rxLastMarkedCount = 0;
@@ -1487,6 +1514,7 @@ class AirgapApp {
         }
         Logger.success('RX', `Manifest received: ${payload.fileName} (${AirgapUtilities.formatBytes(payload.fileSize)}, K=${payload.totalBlocksK})`);
         break;
+      }
 
       case 'DECODER_PROGRESS':
         this._scheduleRxTelemetryUpdate(payload);
@@ -1543,9 +1571,16 @@ class AirgapApp {
       0,
       Math.min(totalBlocksK, Number.isFinite(progress.resolvedCount) ? Math.floor(progress.resolvedCount) : 0)
     );
+    const isNewFile =
+      this.rxFileId !== null &&
+      progress.fileId !== undefined &&
+      this.rxFileId !== progress.fileId;
+    if (progress.fileId !== undefined) {
+      this.rxFileId = progress.fileId;
+    }
 
     if (!this.rxDirtyIndices) this.rxDirtyIndices = [];
-    if (!this.rxBlockMap || this.rxBlockMap.length !== totalBlocksK) {
+    if (!this.rxBlockMap || this.rxBlockMap.length !== totalBlocksK || isNewFile) {
       this.rxBlockMap = new Uint8Array(totalBlocksK);
       this.rxLastMarkedCount = 0;
       this.rxLastDrawnCount = 0;
@@ -1773,7 +1808,12 @@ class AirgapApp {
   }
 
   _onDecodingComplete(result) {
-    const isVerified = result.hashMatched === true;
+    const isVerified = Boolean(
+      result &&
+      result.hashMatched === true &&
+      typeof result.expectedSha256 === 'string' &&
+      /^[0-9a-f]{64}$/i.test(result.expectedSha256)
+    );
     this._stopReceiverCamera(isVerified ? 'COMPLETED' : 'VERIFICATION_FAILED');
 
     const banner = document.getElementById('rxCompletionBanner');
@@ -1794,6 +1834,7 @@ class AirgapApp {
       if (shaText) shaText.textContent = `SHA-256: ${result.sha256} ✓ (Bit-Exact)`;
       if (btnDownload) {
         btnDownload.disabled = false;
+        if (btnDownload.style) btnDownload.style.display = '';
         if (btnDownload.classList) btnDownload.classList.remove('btn-danger');
       }
       if (banner) {
@@ -1811,15 +1852,21 @@ class AirgapApp {
 
       if (title) title.textContent = statusMsg;
       if (shaText) {
-        const expected = result.expectedSha256 ? ` | Expected: ${result.expectedSha256}` : '';
-        shaText.textContent = `⚠️ ${i18n.t('rxVerificationFailed')} SHA-256: ${result.sha256}${expected}`;
+        const computedSha = result && result.sha256 ? result.sha256 : 'N/A';
+        const expected = result && result.expectedSha256 ? ` | Expected: ${result.expectedSha256}` : '';
+        shaText.textContent = `⚠️ ${i18n.t('rxVerificationFailed')} SHA-256: ${computedSha}${expected}`;
       }
-      if (btnDownload) btnDownload.disabled = true;
+      if (btnDownload) {
+        btnDownload.disabled = true;
+        if (btnDownload.style) btnDownload.style.display = 'none';
+      }
       if (banner) {
         banner.classList.add('active', 'verification-failed');
       }
 
-      Logger.error('RX', `SHA-256 verification failed! Computed: ${result.sha256}, Expected: ${result.expectedSha256 || 'none'}`);
+      const computedSha = result && result.sha256 ? result.sha256 : 'N/A';
+      const expectedSha = (result && result.expectedSha256) || 'none';
+      Logger.error('RX', `SHA-256 verification failed! Computed: ${computedSha}, Expected: ${expectedSha}`);
     }
 
     if (typeof AirgapA11y !== 'undefined') {
@@ -1842,6 +1889,9 @@ class AirgapApp {
   _updateRxUIState(options) {
     const silent = options && options.silent;
     const statusText = document.getElementById('rxStatusText');
+    if (statusText && statusText.style) {
+      statusText.style.color = '';
+    }
     let statusMsg = '';
     switch (this.rxState) {
       case 'STANDBY':
@@ -1853,6 +1903,9 @@ class AirgapApp {
         break;
       case 'WAITING_FOR_MANIFEST':
         statusMsg = i18n.t('rxStatusWaitingManifest');
+        if (statusText && statusText.style) {
+          statusText.style.color = 'var(--neon-amber, #ffb703)';
+        }
         break;
       case 'COMPLETED':
       case 'COMPLETED_VERIFIED':
