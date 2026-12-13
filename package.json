@@ -10,10 +10,12 @@
     "build:web": "tsc --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 4173",
     "typecheck": "tsc --noEmit",
-    "test:rust": "cargo test --manifest-path wasm/Cargo.toml",
-    "test:legacy": "node tests/test-fountain.js && node tests/test-qr.js && node tests/test-rx-telemetry.js",
+    "test:rust": "cargo test --manifest-path wasm/Cargo.toml --locked",
+    "test:legacy": "node tests/test-fountain.js && node tests/test-qr.js && node tests/test-rx-telemetry.js && node tests/test-ui-validation.js && node tests/test-settings-theme.js",
     "test:tx": "node tests/test-transmitter-inputs.js",
-    "test": "npm run test:rust && npm run test:legacy && npm run test:tx"
+    "test:tx-worker": "node tests/test-tx-worker.js",
+    "test:zip": "node tests/test-zip.js",
+    "test": "npm run test:rust && npm run test:legacy && npm run test:tx && npm run test:tx-worker && npm run test:zip"
   },
   "devDependencies": {
     "typescript": "^5.8.2",

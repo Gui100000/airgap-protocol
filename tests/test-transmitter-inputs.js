@@ -2,20 +2,18 @@
  * AirGap Protocol - Transmitter Input Handler & Notice Test Suite
  * Verifies:
  * 1. Same-file reselection resets fileInput.value on change and reloads the file
- * 2. Multi-file drop loads the first file and preserves the multi-file notice after encoder init
+ * 2. Multi-file drop bundles files into a ZIP archive and initializes the worker encoder
  * 3. Empty drop (0 files) shows an inline notice in #txStatusText
  * 4. Active-stream paste guard blocks overwrites, keeps playback running, and shows a pause-first notice
  * 5. Inactive TX panel ignores paste events
- * 6. Multi-file paste loads the first file and preserves the multi-file notice
+ * 6. Multi-file paste bundles files into a ZIP archive and initializes the worker encoder
  * 7. Unsupported clipboard paste (no file and empty text/plain) shows an inline notice
- * 8. Encoder error path shows "Encoder error: ..." cleanly without appending statusNote
- * 9. index.html clarifies single-file limit in #txDropzone and marks #txStatusText as a polite live region
+ * 8. Worker encoder error path shows "Encoder error: ..." cleanly in #txStatusText
+ * 9. index.html marks #txStatusText as a polite live status region
  */
 
-const fs = require('fs');
-const path = require('path');
-const vm = require('vm');
-const ts = require('typescript');
+const fs = require('node:fs');
+const path = require('node:path');
 
 let passedTests = 0;
 let failedTests = 0;
@@ -27,14 +25,7 @@ function assert(condition, message) {
 }
 
 function createMockFile(name, content, type = 'text/plain') {
-  const bytes = new TextEncoder().encode(content);
-  return {
-    name,
-    type,
-    async arrayBuffer() {
-      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-    },
-  };
+  return new File([content], name, { type });
 }
 
 function createClassList(initial = []) {
@@ -49,6 +40,10 @@ function createClassList(initial = []) {
     contains(c) {
       return set.has(c);
     },
+    toggle(c, force) {
+      if (force) set.add(c);
+      else set.delete(c);
+    },
   };
 }
 
@@ -58,7 +53,7 @@ function createMockElement(extra = {}) {
     textContent: '',
     value: '',
     disabled: false,
-    style: {},
+    style: { display: '' },
     dataset: {},
     classList: createClassList(),
     addEventListener(type, fn) {
@@ -69,22 +64,96 @@ function createMockElement(extra = {}) {
       const fns = listeners.get(type) || [];
       for (const fn of fns) fn(event);
     },
+    querySelector() {
+      return null;
+    },
     ...extra,
   };
 }
 
-function loadTransmitterModule(wasmMock) {
-  const srcPath = path.join(__dirname, '../src/transmitter.ts');
-  const source = fs.readFileSync(srcPath, 'utf8');
-  const transpiled = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2022,
-    },
-    fileName: srcPath,
-  });
+function makeWireFrame(index, sessionId = 0x1a2b, totalSource = 4) {
+  const width = 21;
+  const bytes = new Uint8Array(width * width);
+  bytes[0] = 1;
+  return {
+    packetIndex: index,
+    sessionId,
+    sourceBlock: 0,
+    esi: index,
+    isRepair: index >= totalSource,
+    wireBytes: 128,
+    width,
+    modulesBuffer: bytes.buffer,
+    qrText: `AG1:FRAME_${index}`,
+  };
+}
 
-  const moduleObj = { exports: {} };
+function makeMetadata(filename, mimeType, originalSize, sessionId = 0x1a2b, totalSourcePackets = 4) {
+  return {
+    filename,
+    mimeType,
+    originalSize,
+    compressedSize: originalSize,
+    containerSize: originalSize + 64,
+    compressed: false,
+    sha256: 'a'.repeat(64),
+    sessionId,
+    totalSourcePackets,
+    symbolSize: 650,
+  };
+}
+
+function createMockWorker({ autoReady = true } = {}) {
+  const posted = [];
+  let terminated = false;
+  const worker = {
+    onmessage: null,
+    onerror: null,
+    postMessage(msg, transfer = []) {
+      const copy = { ...msg };
+      if (msg.type === 'init' && msg.fileBytes instanceof ArrayBuffer) {
+        copy.bytesCopy = new Uint8Array(msg.fileBytes.slice(0));
+      }
+      posted.push({ msg: copy, transfer });
+
+      if (autoReady && msg.type === 'init') {
+        queueMicrotask(() => {
+          worker.emit({
+            type: 'ready',
+            generation: msg.generation,
+            metadata: makeMetadata(msg.filename, msg.mimeType, copy.bytesCopy.byteLength),
+            initialFrame: makeWireFrame(0),
+          });
+        });
+      } else if (autoReady && msg.type === 'encode-frame') {
+        queueMicrotask(() => {
+          worker.emit({
+            type: 'frame-result',
+            generation: msg.generation,
+            requestId: msg.requestId,
+            frame: makeWireFrame(msg.index),
+          });
+        });
+      }
+    },
+    terminate() {
+      terminated = true;
+    },
+    emit(data) {
+      if (typeof this.onmessage === 'function') {
+        this.onmessage({ data });
+      }
+    },
+  };
+  return {
+    worker,
+    posted,
+    getInitCalls: () => posted.filter((p) => p.msg.type === 'init'),
+    isTerminated: () => terminated,
+  };
+}
+
+function createDomEnv() {
   const windowListeners = new Map();
   const intervals = new Map();
   let nextIntervalId = 1;
@@ -156,107 +225,25 @@ function loadTransmitterModule(wasmMock) {
     },
   };
 
-  const mockDocument = {
+  global.document = {
     getElementById(id) {
       return elements[id] || null;
     },
-  };
-
-  const sandbox = {
-    module: moduleObj,
-    exports: moduleObj.exports,
-    require(specifier) {
-      if (specifier === './wasm-bridge.ts') {
-        return wasmMock;
-      }
-      throw new Error(`Unexpected import: ${specifier}`);
-    },
-    document: mockDocument,
-    window: mockWindow,
-    navigator: {},
-    TextEncoder,
-    Uint8Array,
-    Promise,
-    Error,
-    Number,
-    String,
-    Math,
-    console,
-  };
-
-  vm.runInNewContext(transpiled.outputText, sandbox, { filename: srcPath });
-
-  return {
-    TransmitterController: moduleObj.exports.TransmitterController,
-    elements,
-    mockWindow,
-    intervals,
-  };
-}
-
-function createWasmMock({ shouldThrow = null } = {}) {
-  const constructed = [];
-  let freedCount = 0;
-
-  class MockWasmTransmitter {
-    constructor(bytes, name, mime, chunkSize, ecc) {
-      if (shouldThrow) {
-        throw shouldThrow;
-      }
-      this.bytes = bytes;
-      this.name = name;
-      this.mime = mime;
-      this.chunkSize = chunkSize;
-      this.ecc = ecc;
-      constructed.push({
-        bytes: new Uint8Array(bytes),
-        name,
-        mime,
-        chunkSize,
-        ecc,
+    createElement() {
+      return createMockElement({
+        setAttribute() {},
+        appendChild() {},
       });
-    }
-
-    metadata() {
-      return {
-        filename: this.name,
-        mimeType: this.mime,
-        originalSize: this.bytes.length,
-        compressedSize: this.bytes.length,
-        compressed: false,
-        totalSourcePackets: 4,
-        symbolSize: this.chunkSize,
-        sessionId: 0x1a2b,
-        sha256: 'a'.repeat(64),
-      };
-    }
-
-    frame_at(index) {
-      return {
-        packetIndex: index,
-        isRepair: index >= 4,
-        width: 21,
-        wireBytes: 128,
-        modules: new Uint8Array(21 * 21),
-      };
-    }
-
-    free() {
-      freedCount++;
-    }
-  }
-
-  return {
-    constructed,
-    getFreedCount: () => freedCount,
-    ensureWasmReady: async () => undefined,
-    WasmTransmitter: MockWasmTransmitter,
+    },
   };
+  global.window = mockWindow;
+
+  return { elements, mockWindow, intervals };
 }
 
-async function flushMicrotasks() {
-  for (let i = 0; i < 6; i++) {
-    await Promise.resolve();
+async function flushAsync() {
+  for (let i = 0; i < 10; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
   }
 }
 
@@ -277,40 +264,50 @@ async function main() {
   console.log('🧪 AIRGAP PROTOCOL - TRANSMITTER INPUT HANDLER SUITE');
   console.log('====================================================\n');
 
+  const { TransmitterController } = await import('../src/transmitter.ts');
+
   await runTest('same-file reselection resets fileInput.value and reloads', async () => {
-    const wasm = createWasmMock();
-    const { TransmitterController, elements } = loadTransmitterModule(wasm);
-    new TransmitterController();
+    const { elements } = createDomEnv();
+    const mock = createMockWorker();
+    new TransmitterController({ createWorker: () => mock.worker });
 
     const fileV1 = createMockFile('report.txt', 'version 1');
     elements.txFileInput.value = 'C:\\fakepath\\report.txt';
     elements.txFileInput.files = [fileV1];
     elements.txFileInput.dispatch('change');
-    assert(elements.txFileInput.value === '', 'fileInput.value must be cleared synchronously on change');
-    await flushMicrotasks();
+    assert(
+      elements.txFileInput.value === '',
+      'fileInput.value must be cleared synchronously on change',
+    );
+    await flushAsync();
 
-    assert(wasm.constructed.length === 1, 'Expected first load to initialize encoder');
-    assert(wasm.constructed[0].name === 'report.txt', 'Expected report.txt to load');
+    let inits = mock.getInitCalls();
+    assert(inits.length === 1, `Expected first load to initialize worker, got ${inits.length}`);
+    assert(inits[0].msg.filename === 'report.txt', 'Expected report.txt to load');
 
     // Reselecting a modified file at the same path
     const fileV2 = createMockFile('report.txt', 'version 2 updated');
     elements.txFileInput.value = 'C:\\fakepath\\report.txt';
     elements.txFileInput.files = [fileV2];
     elements.txFileInput.dispatch('change');
-    assert(elements.txFileInput.value === '', 'fileInput.value must be cleared again on second change');
-    await flushMicrotasks();
-
-    assert(wasm.constructed.length === 2, 'Expected second load at same path to initialize encoder');
     assert(
-      new TextDecoder().decode(wasm.constructed[1].bytes) === 'version 2 updated',
+      elements.txFileInput.value === '',
+      'fileInput.value must be cleared again on second change',
+    );
+    await flushAsync();
+
+    inits = mock.getInitCalls();
+    assert(inits.length === 2, 'Expected second load at same path to initialize worker');
+    assert(
+      new TextDecoder().decode(inits[1].msg.bytesCopy) === 'version 2 updated',
       'Expected updated file bytes to be encoded',
     );
   });
 
-  await runTest('multi-file drop loads first file and preserves notice after encoder init', async () => {
-    const wasm = createWasmMock();
-    const { TransmitterController, elements } = loadTransmitterModule(wasm);
-    new TransmitterController();
+  await runTest('multi-file drop bundles files into ZIP archive and initializes worker', async () => {
+    const { elements } = createDomEnv();
+    const mock = createMockWorker();
+    new TransmitterController({ createWorker: () => mock.worker });
 
     const f1 = createMockFile('alpha.bin', 'first');
     const f2 = createMockFile('beta.bin', 'second');
@@ -320,34 +317,33 @@ async function main() {
       preventDefault() {},
       dataTransfer: { files: [f1, f2, f3] },
     });
-    await flushMicrotasks();
+    await flushAsync();
 
-    assert(wasm.constructed.length === 1, 'Expected only one file to be encoded');
-    assert(wasm.constructed[0].name === 'alpha.bin', 'Expected first dropped file to be loaded');
+    const inits = mock.getInitCalls();
+    assert(inits.length === 1, 'Expected one bundled ZIP init call');
+    assert(
+      inits[0].msg.filename === 'bundle_3_files.zip',
+      `Expected bundle_3_files.zip, got ${inits[0].msg.filename}`,
+    );
+    assert(inits[0].msg.mimeType === 'application/zip', 'Expected application/zip MIME type');
     assert(
       elements.txStatusText.textContent.includes('Ready to stream 4 source blocks'),
       `Expected ready message in status text, got: ${elements.txStatusText.textContent}`,
     );
-    assert(
-      elements.txStatusText.textContent.includes('Only one file is supported at a time') &&
-        elements.txStatusText.textContent.includes('alpha.bin') &&
-        elements.txStatusText.textContent.includes('2 other files'),
-      `Expected multi-file notice preserved in status text, got: ${elements.txStatusText.textContent}`,
-    );
   });
 
   await runTest('empty drop (0 files) shows inline notice without crashing', async () => {
-    const wasm = createWasmMock();
-    const { TransmitterController, elements } = loadTransmitterModule(wasm);
-    new TransmitterController();
+    const { elements } = createDomEnv();
+    const mock = createMockWorker();
+    new TransmitterController({ createWorker: () => mock.worker });
 
     elements.txDropzone.dispatch('drop', {
       preventDefault() {},
       dataTransfer: { files: [] },
     });
-    await flushMicrotasks();
+    await flushAsync();
 
-    assert(wasm.constructed.length === 0, 'Empty drop must not initialize encoder');
+    assert(mock.getInitCalls().length === 0, 'Empty drop must not initialize encoder');
     assert(
       elements.txStatusText.textContent.includes('No file detected in drop'),
       `Expected empty-drop notice, got: ${elements.txStatusText.textContent}`,
@@ -355,9 +351,9 @@ async function main() {
   });
 
   await runTest('active-stream paste guard blocks overwrite and shows pause-first notice', async () => {
-    const wasm = createWasmMock();
-    const { TransmitterController, elements, mockWindow } = loadTransmitterModule(wasm);
-    const tx = new TransmitterController();
+    const { elements, mockWindow } = createDomEnv();
+    const mock = createMockWorker();
+    const tx = new TransmitterController({ createWorker: () => mock.worker });
 
     await tx.loadFile(createMockFile('active.txt', 'streaming payload'));
     tx.start();
@@ -370,9 +366,9 @@ async function main() {
         },
       },
     });
-    await flushMicrotasks();
+    await flushAsync();
 
-    assert(wasm.constructed.length === 1, 'Active stream must not be overwritten by paste');
+    assert(mock.getInitCalls().length === 1, 'Active stream must not be overwritten by paste');
     assert(tx.getMetadata().filename === 'active.txt', 'Active metadata must remain unchanged');
     assert(
       elements.txStatusText.textContent.includes('pause the QR stream before pasting'),
@@ -380,7 +376,7 @@ async function main() {
     );
 
     // Ensure renderFrameAt during active playback does not erase the status notice
-    tx.renderFrameAt(1);
+    await tx.renderFrameAt(1);
     assert(
       elements.txStatusText.textContent.includes('pause the QR stream before pasting'),
       'renderFrameAt must not overwrite active-stream paste notice',
@@ -389,9 +385,9 @@ async function main() {
   });
 
   await runTest('inactive TX panel ignores paste events', async () => {
-    const wasm = createWasmMock();
-    const { TransmitterController, elements, mockWindow } = loadTransmitterModule(wasm);
-    new TransmitterController();
+    const { elements, mockWindow } = createDomEnv();
+    const mock = createMockWorker();
+    new TransmitterController({ createWorker: () => mock.worker });
 
     const initialStatus = elements.txStatusText.textContent;
     elements['panel-tx'].classList.remove('active');
@@ -404,19 +400,19 @@ async function main() {
         },
       },
     });
-    await flushMicrotasks();
+    await flushAsync();
 
-    assert(wasm.constructed.length === 0, 'Inactive TX panel must ignore paste');
+    assert(mock.getInitCalls().length === 0, 'Inactive TX panel must ignore paste');
     assert(
       elements.txStatusText.textContent === initialStatus,
       'Inactive TX panel must not mutate txStatusText on paste',
     );
   });
 
-  await runTest('multi-file paste loads first file and preserves notice', async () => {
-    const wasm = createWasmMock();
-    const { TransmitterController, elements, mockWindow } = loadTransmitterModule(wasm);
-    new TransmitterController();
+  await runTest('multi-file paste bundles files into ZIP archive and initializes worker', async () => {
+    const { elements, mockWindow } = createDomEnv();
+    const mock = createMockWorker();
+    new TransmitterController({ createWorker: () => mock.worker });
 
     mockWindow.dispatch('paste', {
       clipboardData: {
@@ -429,21 +425,24 @@ async function main() {
         },
       },
     });
-    await flushMicrotasks();
+    await flushAsync();
 
-    assert(wasm.constructed.length === 1, 'Expected only first pasted file to load');
-    assert(wasm.constructed[0].name === 'clip1.png', 'Expected clip1.png to load');
+    const inits = mock.getInitCalls();
+    assert(inits.length === 1, 'Expected one bundled ZIP init call on multi-file paste');
     assert(
-      elements.txStatusText.textContent.includes('Ready to stream 4 source blocks') &&
-        elements.txStatusText.textContent.includes('1 other file'),
-      `Expected singular multi-file notice preserved on paste, got: ${elements.txStatusText.textContent}`,
+      inits[0].msg.filename === 'bundle_2_files.zip',
+      `Expected bundle_2_files.zip, got ${inits[0].msg.filename}`,
+    );
+    assert(
+      elements.txStatusText.textContent.includes('Ready to stream 4 source blocks'),
+      `Expected ready message on paste, got: ${elements.txStatusText.textContent}`,
     );
   });
 
   await runTest('unsupported clipboard paste shows inline notice', async () => {
-    const wasm = createWasmMock();
-    const { TransmitterController, elements, mockWindow } = loadTransmitterModule(wasm);
-    new TransmitterController();
+    const { elements, mockWindow } = createDomEnv();
+    const mock = createMockWorker();
+    new TransmitterController({ createWorker: () => mock.worker });
 
     mockWindow.dispatch('paste', {
       clipboardData: {
@@ -453,27 +452,37 @@ async function main() {
         },
       },
     });
-    await flushMicrotasks();
+    await flushAsync();
 
-    assert(wasm.constructed.length === 0, 'Unsupported paste must not initialize encoder');
+    assert(mock.getInitCalls().length === 0, 'Unsupported paste must not initialize encoder');
     assert(
-      elements.txStatusText.textContent.includes('Clipboard does not contain a supported file or plain text'),
+      elements.txStatusText.textContent.includes(
+        'Clipboard does not contain a supported file or plain text',
+      ),
       `Expected unsupported-clipboard notice, got: ${elements.txStatusText.textContent}`,
     );
   });
 
-  await runTest('encoder error path stays clear when WasmTransmitter throws', async () => {
-    const wasm = createWasmMock({ shouldThrow: new Error('WASM OOM') });
-    const { TransmitterController, elements } = loadTransmitterModule(wasm);
-    new TransmitterController();
+  await runTest('worker encoder error path stays clear in #txStatusText', async () => {
+    const { elements } = createDomEnv();
+    const mock = createMockWorker({ autoReady: false });
+    new TransmitterController({ createWorker: () => mock.worker });
 
     elements.txDropzone.dispatch('drop', {
       preventDefault() {},
       dataTransfer: {
-        files: [createMockFile('a.bin', 'a'), createMockFile('b.bin', 'b')],
+        files: [createMockFile('a.bin', 'a')],
       },
     });
-    await flushMicrotasks();
+    await flushAsync();
+
+    const inits = mock.getInitCalls();
+    assert(inits.length === 1, 'Expected init message posted to worker');
+    mock.worker.emit({
+      type: 'error',
+      generation: inits[0].msg.generation,
+      message: 'WASM OOM',
+    });
 
     assert(
       elements.txStatusText.textContent === 'Encoder error: WASM OOM',
@@ -481,12 +490,8 @@ async function main() {
     );
   });
 
-  await runTest('index.html clarifies single-file limit and marks #txStatusText as live status', async () => {
+  await runTest('index.html marks #txStatusText as a polite live status region', async () => {
     const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
-    assert(
-      html.includes('Drop a single file here') && html.includes('One file at a time'),
-      'Expected #txDropzone in index.html to state the single-file limit',
-    );
     assert(
       /<p[^>]*id="txStatusText"[^>]*role="status"[^>]*aria-live="polite"/.test(html),
       'Expected #txStatusText in index.html to include role="status" and aria-live="polite"',
