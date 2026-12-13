@@ -51,6 +51,7 @@ export class OpticalScanner {
   private rafId: number | null = null;
   private scanning = false;
   private torchOn = false;
+  private inverted = false;
   private cameraRequestSeq = 0;
 
   // Sliding window for scan FPS telemetry
@@ -390,6 +391,16 @@ export class OpticalScanner {
     this.video.onerror = null;
     this.video.srcObject = null;
     this.torchOn = false;
+    this.setInverted(false);
+  }
+
+  setInverted(on: boolean): void {
+    this.inverted = on;
+    this.video.classList.toggle('inverted', on);
+  }
+
+  isInverted(): boolean {
+    return this.inverted;
   }
 
   async toggleTorch(): Promise<boolean> {
@@ -521,6 +532,14 @@ export class OpticalScanner {
     );
 
     const imgData = this.cropCtx.getImageData(0, 0, targetDim, targetDim);
+    if (this.inverted) {
+      const data = imgData.data;
+      for (let i = 0; i < data.length; i += 4) {
+        data[i] = 255 - data[i];
+        data[i + 1] = 255 - data[i + 1];
+        data[i + 2] = 255 - data[i + 2];
+      }
+    }
     const byteLen = imgData.data.byteLength;
 
     let transferBuf: ArrayBuffer;

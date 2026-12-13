@@ -19,6 +19,68 @@ use crate::base45;
 
 pub const QR_FRAME_PREFIX: &str = "AG1:";
 const WIRE_HEADER_LEN: usize = 4 + 12;
+const MAX_TRANSFER_LENGTH: u64 = 64 * 1024 * 1024; // 64 MiB
+const MAX_SYMBOL_SIZE: u16 = 4096;
+const MAX_SOURCE_SYMBOLS_PER_BLOCK: u64 = 56_403; // RFC 6330 K'_max
+
+fn validate_oti(oti: ObjectTransmissionInformation) -> Result<u32, String> {
+    let transfer_length = oti.transfer_length();
+    if transfer_length == 0 || transfer_length > MAX_TRANSFER_LENGTH {
+        return Err(format!(
+            "Invalid OTI transfer_length {transfer_length} (must be 1..={MAX_TRANSFER_LENGTH})"
+        ));
+    }
+
+    let symbol_size = oti.symbol_size();
+    if symbol_size == 0 || symbol_size > MAX_SYMBOL_SIZE {
+        return Err(format!(
+            "Invalid OTI symbol_size {symbol_size} (must be 1..={MAX_SYMBOL_SIZE})"
+        ));
+    }
+
+    let source_blocks = oti.source_blocks();
+    if source_blocks == 0 {
+        return Err("Invalid OTI header (zero source_blocks)".to_string());
+    }
+
+    let sub_blocks = oti.sub_blocks();
+    if sub_blocks == 0 {
+        return Err("Invalid OTI header (zero sub_blocks)".to_string());
+    }
+
+    let symbol_alignment = oti.symbol_alignment();
+    if symbol_alignment == 0 {
+        return Err("Invalid OTI header (zero symbol_alignment)".to_string());
+    }
+
+    let alignment_u16 = u16::from(symbol_alignment);
+    if symbol_size % alignment_u16 != 0 {
+        return Err(format!(
+            "Invalid OTI header (symbol_size {symbol_size} is not a multiple of symbol_alignment {symbol_alignment})"
+        ));
+    }
+
+    let max_sub_blocks = symbol_size / alignment_u16;
+    if sub_blocks > max_sub_blocks {
+        return Err(format!(
+            "Invalid OTI header (sub_blocks {sub_blocks} exceeds symbol_size / symbol_alignment {max_sub_blocks})"
+        ));
+    }
+
+    let total_symbols = transfer_length.div_ceil(u64::from(symbol_size));
+    let max_symbols_per_block = total_symbols.div_ceil(u64::from(source_blocks));
+    if max_symbols_per_block > MAX_SOURCE_SYMBOLS_PER_BLOCK {
+        return Err(format!(
+            "Invalid OTI header (source symbols per block {max_symbols_per_block} exceeds RFC 6330 limit {MAX_SOURCE_SYMBOLS_PER_BLOCK})"
+        ));
+    }
+
+    let estimated_total = u32::try_from(total_symbols)
+        .map_err(|_| "Invalid OTI header (total symbol count overflow)".to_string())?
+        .max(1);
+
+    Ok(estimated_total)
+}
 
 #[derive(Debug, Clone)]
 pub struct GeneratedPacket {
@@ -151,9 +213,9 @@ pub struct FountainReceiver {
     oti: Option<ObjectTransmissionInformation>,
     decoder: Option<Decoder>,
     seen_packets: HashSet<(u8, u32)>,
-    block_states: Vec<u8>,
     duplicate_count: u32,
     estimated_total: u32,
+    block_states: Vec<u8>,
     reconstructed: Option<Vec<u8>>,
     completed: bool,
 }
@@ -171,9 +233,9 @@ impl FountainReceiver {
             oti: None,
             decoder: None,
             seen_packets: HashSet::new(),
-            block_states: Vec::new(),
             duplicate_count: 0,
             estimated_total: 0,
+            block_states: Vec::new(),
             reconstructed: None,
             completed: false,
         }
@@ -184,11 +246,15 @@ impl FountainReceiver {
         self.oti = None;
         self.decoder = None;
         self.seen_packets.clear();
-        self.block_states.clear();
         self.duplicate_count = 0;
         self.estimated_total = 0;
+        self.block_states.clear();
         self.reconstructed = None;
         self.completed = false;
+    }
+
+    pub fn block_states(&self) -> &[u8] {
+        &self.block_states
     }
 
     pub fn is_complete(&self) -> bool {
@@ -252,23 +318,39 @@ impl FountainReceiver {
         let mut oti_bytes = [0u8; 12];
         oti_bytes.copy_from_slice(&wire[4..16]);
         let oti = ObjectTransmissionInformation::deserialize(&oti_bytes);
-        if oti.transfer_length() == 0 || oti.symbol_size() == 0 {
-            return Err("Invalid OTI header (zero length or symbol size)".to_string());
-        }
+        let estimated_total = validate_oti(oti)?;
 
         let packet = EncodingPacket::deserialize(&wire[16..]);
         let payload_id = packet.payload_id();
         let sbn = payload_id.source_block_number();
         let esi = payload_id.encoding_symbol_id();
 
+        if sbn >= oti.source_blocks() {
+            return Err(format!(
+                "Invalid packet source block number {sbn} (source_blocks={})",
+                oti.source_blocks()
+            ));
+        }
+
+        let expected_symbol_len = usize::from(oti.symbol_size());
+        if packet.data().len() != expected_symbol_len {
+            return Err(format!(
+                "Invalid packet payload length {} (expected symbol_size={expected_symbol_len})",
+                packet.data().len()
+            ));
+        }
+
         let mut session_changed = false;
-        if self.session_id != Some(session_id) {
+        if self.session_id == Some(session_id) {
+            if self.oti != Some(oti) {
+                return Err("Mismatched OTI header for active session".to_string());
+            }
+        } else {
             self.reset();
             self.session_id = Some(session_id);
             self.oti = Some(oti);
             self.decoder = Some(Decoder::new(oti));
-            let sym = oti.symbol_size() as u64;
-            self.estimated_total = oti.transfer_length().div_ceil(sym).max(1) as u32;
+            self.estimated_total = estimated_total;
             self.block_states = vec![0u8; self.estimated_total as usize];
             session_changed = true;
         }
@@ -294,17 +376,36 @@ impl FountainReceiver {
             return Ok(self.build_status(false, true, session_changed, session_id, is_repair));
         }
 
-        // Record exact systematic block index (state = 1) when a source packet arrives.
-        if !is_repair {
-            let linear_idx = if source_blocks == 1 {
-                esi as usize
+        if !self.block_states.is_empty() {
+            let total = self.block_states.len();
+            if !is_repair {
+                let linear_idx = if source_blocks == 1 {
+                    esi as usize
+                } else {
+                    (sbn as usize)
+                        .saturating_mul(symbols_per_block as usize)
+                        .saturating_add(esi as usize)
+                };
+                if linear_idx < total {
+                    let was_repaired = self.block_states[linear_idx] == 2;
+                    self.block_states[linear_idx] = 1;
+                    if was_repaired {
+                        // Reassign repair credit to a remaining pending slot if available.
+                        if let Some(slot) = self.block_states.iter_mut().find(|s| **s == 0) {
+                            *slot = 2;
+                        }
+                    }
+                }
             } else {
-                (sbn as usize)
-                    .saturating_mul(symbols_per_block as usize)
-                    .saturating_add(esi as usize)
-            };
-            if linear_idx < self.block_states.len() && self.block_states[linear_idx] == 0 {
-                self.block_states[linear_idx] = 1;
+                // Mark a pending slot as fountain-repaired (2) to reflect live repair coverage.
+                let start = (esi as usize) % total;
+                for offset in 0..total {
+                    let idx = (start + offset) % total;
+                    if self.block_states[idx] == 0 {
+                        self.block_states[idx] = 2;
+                        break;
+                    }
+                }
             }
         }
 
