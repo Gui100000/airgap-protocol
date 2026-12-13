@@ -9,6 +9,8 @@ if (typeof importScripts === 'function') {
 }
 
 const TELEMETRY_THROTTLE_MS = 50;
+const DECODER_MAX_DECOMPRESSED_BYTES =
+  typeof MAX_DECOMPRESSED_BYTES === 'number' ? MAX_DECOMPRESSED_BYTES : 100 * 1024 * 1024;
 
 let session = null;
 
@@ -50,13 +52,26 @@ async function finalizeDecodedSession() {
   let reconstructed = session.solvedRawBuffer;
   session.solvedRawBuffer = null;
 
-  // Decompress if flag set, then trim to exact fileSize
-  if (session.manifest.isCompressed) {
-    reconstructed = await ProtocolEngine.decompress(reconstructed);
-  }
-  if (typeof session.manifest.fileSize === 'number') {
+  // Slice to declared fileSize when valid (trims trailing fountain block padding)
+  if (
+    typeof session.manifest.fileSize === 'number' &&
+    Number.isInteger(session.manifest.fileSize) &&
+    session.manifest.fileSize >= 0 &&
+    session.manifest.fileSize < reconstructed.byteLength
+  ) {
     reconstructed = reconstructed.slice(0, session.manifest.fileSize);
-  } else if (reconstructed.byteOffset !== 0 || reconstructed.byteLength !== reconstructed.buffer.byteLength) {
+  }
+
+  // Decompress if flag set with bounded byte ceiling
+  if (session.manifest.isCompressed) {
+    const maxDecompressedBytes = Math.min(
+      session.manifest.origSize || DECODER_MAX_DECOMPRESSED_BYTES,
+      DECODER_MAX_DECOMPRESSED_BYTES
+    );
+    reconstructed = await ProtocolEngine.decompress(reconstructed, maxDecompressedBytes);
+  }
+
+  if (reconstructed.byteOffset !== 0 || reconstructed.byteLength !== reconstructed.buffer.byteLength) {
     reconstructed = reconstructed.slice(0);
   }
 
@@ -108,6 +123,21 @@ self.onmessage = async function(e) {
           if (!manifest || !ProtocolEngine.isValidTransferBounds(manifest.totalBlocksK, manifest.chunkSize)) {
             self.postMessage({ type: 'PACKET_CORRUPTED' });
             return;
+          }
+
+          if (manifest.origSize !== undefined && manifest.origSize !== null && manifest.origSize !== 0) {
+            if (
+              typeof manifest.origSize !== 'number' ||
+              !Number.isInteger(manifest.origSize) ||
+              manifest.origSize < 0 ||
+              manifest.origSize > DECODER_MAX_DECOMPRESSED_BYTES
+            ) {
+              self.postMessage({
+                type: 'DECODER_ERROR',
+                payload: { error: `Invalid manifest origSize: ${manifest.origSize}` }
+              });
+              return;
+            }
           }
 
           if (!session || session.fileId !== packet.fileId) {
@@ -175,19 +205,23 @@ self.onmessage = async function(e) {
             session.hasEmittedFirstResolved = true;
           }
 
-          self.postMessage({
-            type: 'DECODER_PROGRESS',
-            payload: {
-              fileId: session.fileId,
-              resolvedCount: solverStatus.resolvedCount,
-              totalBlocksK: solverStatus.totalBlocksK,
-              rank: solverStatus.rank,
-              progressRatio: solverStatus.progressRatio,
-              packetsReceived: session.packetsReceived,
-              isComplete: solverStatus.isComplete,
-              blockStates: session.solver.blockStates.slice()
-            }
-          });
+          const blockStatesCopy = session.solver.blockStates.slice();
+          self.postMessage(
+            {
+              type: 'DECODER_PROGRESS',
+              payload: {
+                fileId: session.fileId,
+                resolvedCount: solverStatus.resolvedCount,
+                totalBlocksK: solverStatus.totalBlocksK,
+                rank: solverStatus.rank,
+                progressRatio: solverStatus.progressRatio,
+                packetsReceived: session.packetsReceived,
+                isComplete: solverStatus.isComplete,
+                blockStates: blockStatesCopy
+              }
+            },
+            [blockStatesCopy.buffer]
+          );
         }
 
         // Check completion

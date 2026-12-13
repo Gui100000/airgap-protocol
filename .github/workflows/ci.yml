@@ -38,8 +38,14 @@ jobs:
     - name: Run Continuous Fountain & Manifest Interleaving Test Suite
       run: node tests/test-manifest-interleaving.js
 
+    - name: Run Bounded Decompression Regression Test Suite
+      run: node tests/test-decompress-limits.js
+
     - name: Run UI Validation, Toast & i18n Regression Suite
       run: node tests/test-ui-validation.js
+
+    - name: Run CSP & HTTP Security Headers Test Suite
+      run: node tests/test-security-headers.js
 
   verify-rust-wasm-pwa:
     name: Rust/WASM Core Tests & Vite PWA Build
@@ -57,7 +63,7 @@ jobs:
         targets: wasm32-unknown-unknown
 
     - name: Cache Rust Dependencies & Build Artifacts
-      uses: Swatinem/rust-cache@v2
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         workspaces: wasm
 

@@ -6,7 +6,7 @@
   <title>AirGap Protocol — Offline QR File Transfer PWA</title>
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self';"
+    content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self'; base-uri 'self'; object-src 'none';"
   />
   <meta
     name="description"
@@ -14,7 +14,7 @@
   />
   <meta name="theme-color" content="#00f0ff" />
   <link rel="icon" type="image/jpeg" href="./assets/logo.jpg" />
-  <link rel="apple-touch-icon" href="./assets/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png" />
 </head>
 <body>
   <header class="top-nav">
@@ -26,7 +26,29 @@
       </div>
     </div>
     <div class="header-actions">
-      <span id="pwaOfflineBadge" class="offline-badge" data-state="loading">CACHING ASSETS...</span>
+      <button
+        type="button"
+        id="motionToggleBtn"
+        class="motion-toggle"
+        aria-pressed="false"
+        title="Pause decorative animations"
+      >
+        MOTION: ON
+      </button>
+      <div class="badge-container">
+        <button
+          type="button"
+          id="pwaOfflineBadge"
+          class="offline-badge"
+          data-state="loading"
+          aria-describedby="pwaOfflineTooltip"
+          aria-expanded="false"
+        >
+          <span class="offline-badge-icon" aria-hidden="true"></span>
+          <span class="offline-badge-label">CACHING ASSETS...</span>
+        </button>
+        <div id="pwaOfflineTooltip" class="offline-tooltip" role="tooltip" hidden></div>
+      </div>
       <button id="langToggleBtn" class="lang-toggle" type="button" aria-label="Toggle language">EN</button>
     </div>
   </header>
@@ -34,17 +56,90 @@
   <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="false"></div>
 
   <nav class="tab-bar" role="tablist" aria-label="Transfer Mode">
-    <button class="tab-btn active" role="tab" aria-selected="true" data-tab="tx" data-i18n="tabTx">
+    <button
+      type="button"
+      id="tab-tx"
+      class="tab-btn active"
+      role="tab"
+      aria-selected="true"
+      aria-controls="panel-tx"
+      tabindex="0"
+      data-tab="tx"
+      data-i18n="tabTx"
+    >
       Transmitter (TX)
     </button>
-    <button class="tab-btn" role="tab" aria-selected="false" data-tab="rx" data-i18n="tabRx">
+    <button
+      type="button"
+      id="tab-rx"
+      class="tab-btn"
+      role="tab"
+      aria-selected="false"
+      aria-controls="panel-rx"
+      tabindex="-1"
+      data-tab="rx"
+      data-i18n="tabRx"
+    >
       Receiver (RX)
     </button>
   </nav>
 
   <main class="main-content">
+    <section
+      id="wasmStatusBanner"
+      class="engine-banner"
+      data-state="loading"
+      role="status"
+      aria-live="polite"
+    >
+      <div class="engine-banner-body">
+        <span class="engine-banner-icon" aria-hidden="true">
+          <svg
+            class="engine-icon-spinner"
+            viewBox="0 0 24 24"
+            width="20"
+            height="20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <circle cx="12" cy="12" r="9" stroke-opacity="0.25"></circle>
+            <path d="M21 12a9 9 0 0 0-9-9"></path>
+          </svg>
+          <svg
+            class="engine-icon-error"
+            viewBox="0 0 24 24"
+            width="20"
+            height="20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <circle cx="12" cy="12" r="9"></circle>
+            <line x1="12" y1="8" x2="12" y2="12"></line>
+            <line x1="12" y1="16" x2="12.01" y2="16"></line>
+          </svg>
+        </span>
+        <div class="engine-banner-copy">
+          <h2 id="wasmStatusTitle" class="engine-banner-title">
+            Initializing Rust/WebAssembly engine...
+          </h2>
+          <p id="wasmStatusDetail" class="engine-banner-detail">
+            Tabs and controls are ready. File encoding and QR decoding will unlock once startup completes.
+          </p>
+        </div>
+      </div>
+      <button id="wasmRetryBtn" class="engine-retry-btn" type="button" hidden>
+        RETRY ENGINE
+      </button>
+    </section>
+
     <!-- TRANSMITTER PANEL -->
-    <section id="panel-tx" class="tab-panel active" role="tabpanel">
+    <section id="panel-tx" class="tab-panel active" role="tabpanel" aria-labelledby="tab-tx">
       <div class="hud-grid">
         <div class="hud-card">
           <h1 class="card-title">Optical Transmitter (TX)</h1>
@@ -152,8 +247,20 @@
 
         <div class="hud-card">
           <div class="qr-stage">
-            <canvas id="txQrCanvas" width="420" height="420"></canvas>
+            <canvas
+              id="txQrCanvas"
+              width="420"
+              height="420"
+              role="img"
+              aria-label="Optical transmitter QR code display"
+              aria-describedby="txQrCanvasDesc"
+            >
+              AirGap optical transmitter QR code viewport. Select a file to generate a RaptorQ QR stream.
+            </canvas>
           </div>
+          <p id="txQrCanvasDesc" class="sr-only">
+            Idle placeholder displayed. Select or drop a file to initialize the Rust/WASM RaptorQ fountain encoder.
+          </p>
 
           <div class="telemetry-grid">
             <div class="telemetry-box">
@@ -178,7 +285,7 @@
     </section>
 
     <!-- RECEIVER PANEL -->
-    <section id="panel-rx" class="tab-panel" role="tabpanel">
+    <section id="panel-rx" class="tab-panel" role="tabpanel" aria-labelledby="tab-rx">
       <div class="hud-grid">
         <div class="hud-card">
           <h2 class="card-title" data-i18n="rxTitle">Optical Receiver (RX)</h2>
@@ -188,7 +295,7 @@
 
           <div id="rxCameraStage" class="camera-stage" data-camera-state="idle">
             <video id="rxVideo" playsinline autoplay muted></video>
-            <div class="camera-reticle-overlay">
+            <div class="camera-reticle-overlay" aria-hidden="true">
               <div id="rxCameraReticle" class="camera-reticle">
                 <div id="rxCameraStoppedOverlay" class="camera-stopped-overlay" data-i18n="rxCameraAutoStopped">
                   Camera auto-stopped at 100%
@@ -271,23 +378,36 @@
             </div>
           </div>
 
-          <button id="rxBtnStartCam" class="btn-primary" data-i18n="rxStartCam">START CAMERA SCANNER</button>
-          <button id="rxBtnStopCam" class="btn-primary btn-danger" style="display: none" data-i18n="rxStopCam">
+          <button type="button" id="rxBtnStartCam" class="btn-primary" data-i18n="rxStartCam">START CAMERA SCANNER</button>
+          <button type="button" id="rxBtnStopCam" class="btn-primary btn-danger" style="display: none" data-i18n="rxStopCam">
             STOP CAMERA
           </button>
 
           <div class="btn-row two-col">
-            <button id="rxBtnTorch" class="btn-secondary" disabled data-i18n="rxTorch">TORCH / FLASH</button>
-            <button id="rxBtnReset" class="btn-secondary" data-i18n="rxResetBtn">RESET / NEW TRANSFER</button>
+            <button type="button" id="rxBtnTorch" class="btn-secondary" disabled aria-disabled="true" aria-pressed="false" data-i18n="rxTorch">TORCH / FLASH</button>
+            <button type="button" id="rxBtnInvert" class="btn-secondary" disabled aria-disabled="true" aria-pressed="false">INVERT COLORS (DARK MODE)</button>
           </div>
 
-          <label class="btn-secondary snapshot-label">
-            <span data-i18n="rxUploadSnapshot">Upload QR Snapshot / Image</span>
-            <input type="file" id="rxSnapshotInput" accept="image/*" multiple style="display: none" />
-          </label>
+          <div class="btn-row two-col">
+            <button type="button" id="rxBtnSnapshot" class="btn-secondary snapshot-btn" data-i18n="rxUploadSnapshot">
+              Upload QR Snapshot / Image
+            </button>
+            <button type="button" id="rxBtnReset" class="btn-secondary" data-i18n="rxResetBtn">RESET / NEW TRANSFER</button>
+          </div>
+          <input
+            type="file"
+            id="rxSnapshotInput"
+            accept="image/*"
+            multiple
+            tabindex="-1"
+            aria-hidden="true"
+            hidden
+          />
           <p id="rxSnapshotSummary" class="snapshot-summary" data-i18n="rxSnapshotHint">
             Select one or more QR photos to decode without a camera
           </p>
+
+          <div id="rxSnapshotFeedback" class="snapshot-feedback" role="status" aria-live="polite"></div>
 
           <p id="rxStatusText" class="status-line" data-i18n="rxStatusWaiting">
             Camera ready. Start the camera scanner or decode QR snapshot images.
@@ -304,10 +424,18 @@
           </div>
 
           <div class="progress-header">
-            <span data-i18n="rxProgressHeading">Reconstruction Progress</span>
+            <span id="rxProgressTitle" data-i18n="rxProgressHeading">Reconstruction Progress</span>
             <strong id="rxProgressLabel">0%</strong>
           </div>
-          <div class="progress-track">
+          <div
+            id="rxProgressTrack"
+            class="progress-track"
+            role="progressbar"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+            aria-labelledby="rxProgressTitle"
+          >
             <div id="rxProgressBar" class="progress-fill"></div>
           </div>
 
@@ -354,7 +482,7 @@
           </div>
 
           <div id="rxCompletionCard" class="completion-card">
-            <div class="completion-header" data-i18n="rxCompletionHeader">100% RECONSTRUCTION COMPLETE! SHA-256 VERIFIED</div>
+            <div id="rxCompletionHeader" class="completion-header" data-i18n="rxCompletionHeader">100% RECONSTRUCTION COMPLETE! SHA-256 VERIFIED</div>
             <div id="rxCompletionMeta" class="meta-card" style="display: block; margin-bottom: 12px;">
               <div class="meta-row">
                 <span class="meta-label">Filename</span>
@@ -369,8 +497,12 @@
                 <span id="rxCompletionSize" class="meta-val">—</span>
               </div>
               <div class="meta-row">
-                <span class="meta-label">SHA-256</span>
+                <span class="meta-label">Expected SHA-256</span>
                 <span id="rxCompletionSha" class="meta-val">—</span>
+              </div>
+              <div id="rxCompletionComputedRow" class="meta-row" style="display: none;">
+                <span class="meta-label">Computed SHA-256</span>
+                <span id="rxCompletionComputedSha" class="meta-val">—</span>
               </div>
             </div>
             <div id="rxExtractedSection" class="rx-extracted-section" style="display: none;">
@@ -423,6 +555,9 @@
   <footer class="footer-bar">
     AirGap Protocol · Zero External Network Requests · 100% Client-Side Rust/WASM PWA
   </footer>
+
+  <div id="a11yLivePolite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="a11yLiveAssertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
 
   <script type="module" src="/src/main.ts"></script>
 </body>
