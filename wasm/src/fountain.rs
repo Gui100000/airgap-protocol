@@ -251,7 +251,7 @@ impl FountainReceiver {
             self.session_id = Some(session_id);
             self.decoder = Some(Decoder::new(oti));
             let sym = oti.symbol_size() as u64;
-            self.estimated_total = ((oti.transfer_length() + sym - 1) / sym).max(1) as u32;
+            self.estimated_total = oti.transfer_length().div_ceil(sym).max(1) as u32;
             session_changed = true;
         }
 
