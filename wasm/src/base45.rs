@@ -27,9 +27,9 @@ fn decode_char(b: u8) -> Option<u32> {
 /// Encodes arbitrary bytes into an RFC 9285 Base45 ASCII string.
 pub fn encode(input: &[u8]) -> String {
     let mut out = String::with_capacity((input.len() * 3) / 2 + 2);
-    let mut chunks = input.chunks_exact(2);
+    let (chunks, remainder) = input.as_chunks::<2>();
 
-    for pair in &mut chunks {
+    for pair in chunks {
         let val = ((pair[0] as u32) << 8) | (pair[1] as u32);
         let e = val / (45 * 45);
         let rem = val % (45 * 45);
@@ -40,7 +40,7 @@ pub fn encode(input: &[u8]) -> String {
         out.push(ALPHABET[e as usize] as char);
     }
 
-    if let Some(&last) = chunks.remainder().first() {
+    if let Some(&last) = remainder.first() {
         let val = last as u32;
         let d = val / 45;
         let c = val % 45;
@@ -59,9 +59,9 @@ pub fn decode(input: &str) -> Result<Vec<u8>, String> {
     }
 
     let mut out = Vec::with_capacity((bytes.len() * 2) / 3 + 1);
-    let mut chunks = bytes.chunks_exact(3);
+    let (chunks, rem) = bytes.as_chunks::<3>();
 
-    for triple in &mut chunks {
+    for triple in chunks {
         let c = decode_char(triple[0]).ok_or_else(|| "Invalid Base45 character".to_string())?;
         let d = decode_char(triple[1]).ok_or_else(|| "Invalid Base45 character".to_string())?;
         let e = decode_char(triple[2]).ok_or_else(|| "Invalid Base45 character".to_string())?;
@@ -73,7 +73,6 @@ pub fn decode(input: &str) -> Result<Vec<u8>, String> {
         out.push((val & 0xFF) as u8);
     }
 
-    let rem = chunks.remainder();
     if rem.len() == 2 {
         let c = decode_char(rem[0]).ok_or_else(|| "Invalid Base45 character".to_string())?;
         let d = decode_char(rem[1]).ok_or_else(|| "Invalid Base45 character".to_string())?;

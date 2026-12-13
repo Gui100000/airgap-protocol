@@ -25,7 +25,12 @@
     return EXP_TABLE[LOG_TABLE[x] + LOG_TABLE[y]];
   }
 
+  const RS_POLY_CACHE = new Map();
+
   function rsGeneratorPoly(degree) {
+    const cached = RS_POLY_CACHE.get(degree);
+    if (cached) return cached;
+
     let poly = new Uint8Array([1]);
     for (let i = 0; i < degree; i++) {
       const next = new Uint8Array(poly.length + 1);
@@ -36,6 +41,7 @@
       }
       poly = next;
     }
+    RS_POLY_CACHE.set(degree, poly);
     return poly;
   }
 
@@ -400,8 +406,8 @@
       const qrPixelSpan = moduleCount * cellSize;
       const actualSize = targetSize; // Maintain fixed constant canvas resolution!
 
-      canvas.width = actualSize;
-      canvas.height = actualSize;
+      if (canvas.width !== actualSize) canvas.width = actualSize;
+      if (canvas.height !== actualSize) canvas.height = actualSize;
       const ctx = canvas.getContext('2d', { alpha: false });
       ctx.imageSmoothingEnabled = false;
 
@@ -413,15 +419,28 @@
       const startX = Math.floor((actualSize - qrPixelSpan) / 2);
       const startY = Math.floor((actualSize - qrPixelSpan) / 2);
 
-      // 3. Render pure black modules with exact integer bounds
+      // 3. Render pure black modules with exact integer bounds, batching horizontal runs
       ctx.fillStyle = '#000000';
       for (let r = 0; r < moduleCount; r++) {
+        const row = this.modules[r];
         const y = startY + r * cellSize;
-        for (let c = 0; c < moduleCount; c++) {
-          if (this.modules[r][c]) {
-            const x = startX + c * cellSize;
-            ctx.fillRect(x, y, cellSize, cellSize);
+        let c = 0;
+        while (c < moduleCount) {
+          if (!row[c]) {
+            c++;
+            continue;
           }
+          const runStart = c;
+          c++;
+          while (c < moduleCount && row[c]) {
+            c++;
+          }
+          ctx.fillRect(
+            startX + runStart * cellSize,
+            y,
+            (c - runStart) * cellSize,
+            cellSize
+          );
         }
       }
     }
