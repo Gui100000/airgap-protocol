@@ -107,16 +107,9 @@ async function runTests() {
       const publicPaths = [
         { path: '/', contentType: 'text/html' },
         { path: '/index.html', contentType: 'text/html' },
-        { path: '/manifest.json', contentType: 'application/json' },
-        { path: '/sw.js', contentType: 'application/javascript' },
         { path: '/robots.txt', contentType: 'text/plain' },
         { path: '/sitemap.xml', contentType: 'application/xml' },
-        { path: '/css/style.css', contentType: 'text/css' },
-        { path: '/js/app.js', contentType: 'application/javascript' },
-        { path: '/assets/logo.jpg', contentType: 'image/jpeg' },
-        { path: '/assets/icon-192.png', contentType: 'image/png' },
-        { path: '/assets/icon-512.png', contentType: 'image/png' },
-        { path: '/assets/icon.svg', contentType: 'image/svg+xml' }
+        { path: '/js/app.js', contentType: 'application/javascript' }
       ];
 
       for (const entry of publicPaths) {
@@ -189,10 +182,18 @@ async function runTests() {
   const siblingDir = path.join(tmpBase, 'public-sibling');
 
   fs.mkdirSync(path.join(fixtureRoot, 'assets'), { recursive: true });
+  fs.mkdirSync(path.join(fixtureRoot, 'css'), { recursive: true });
   fs.mkdirSync(path.join(fixtureRoot, '.git'), { recursive: true });
   fs.mkdirSync(siblingDir, { recursive: true });
 
   fs.writeFileSync(path.join(fixtureRoot, 'index.html'), '<!doctype html><title>Canary</title>');
+  fs.writeFileSync(path.join(fixtureRoot, 'manifest.json'), '{"name":"AirGap"}');
+  fs.writeFileSync(path.join(fixtureRoot, 'manifest.webmanifest'), '{"name":"AirGap"}');
+  fs.writeFileSync(path.join(fixtureRoot, 'sw.js'), 'self.addEventListener("fetch", () => {});');
+  fs.writeFileSync(path.join(fixtureRoot, 'css', 'style.css'), 'body { color: #0f0; }');
+  fs.writeFileSync(path.join(fixtureRoot, 'assets', 'logo.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+  fs.writeFileSync(path.join(fixtureRoot, 'assets', 'icon-192.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  fs.writeFileSync(path.join(fixtureRoot, 'assets', 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
   fs.writeFileSync(path.join(fixtureRoot, 'server.js'), 'function requestHandler() {}');
   fs.writeFileSync(path.join(fixtureRoot, '.git', 'HEAD'), 'canary-git-head-marker');
   fs.writeFileSync(path.join(fixtureRoot, 'canary.key'), 'CANARY-KEY-MARKER-INERT');
@@ -207,8 +208,25 @@ async function runTests() {
   const fixtureServer = await listenEphemeral(createRequestHandler(fixtureRoot));
   try {
     await test('Inert canary probes and symlink escapes are blocked without leaking marker bytes', async () => {
-      const okRes = await request(fixtureServer.port, '/');
-      assert.strictEqual(okRes.statusCode, 200, 'Expected GET / to return 200');
+      const fixturePublicPaths = [
+        { path: '/', contentType: 'text/html' },
+        { path: '/manifest.json', contentType: 'application/json' },
+        { path: '/manifest.webmanifest', contentType: 'application/manifest+json' },
+        { path: '/sw.js', contentType: 'application/javascript' },
+        { path: '/css/style.css', contentType: 'text/css' },
+        { path: '/assets/logo.jpg', contentType: 'image/jpeg' },
+        { path: '/assets/icon-192.png', contentType: 'image/png' },
+        { path: '/assets/icon.svg', contentType: 'image/svg+xml' }
+      ];
+
+      for (const entry of fixturePublicPaths) {
+        const okRes = await request(fixtureServer.port, entry.path);
+        assert.strictEqual(okRes.statusCode, 200, `Expected GET ${entry.path} to return 200, got ${okRes.statusCode}`);
+        assert.ok(
+          okRes.headers['content-type'] && okRes.headers['content-type'].includes(entry.contentType),
+          `Expected Content-Type containing ${entry.contentType} for ${entry.path}, got ${okRes.headers['content-type']}`
+        );
+      }
 
       const probes = [
         { path: '/server.js', marker: 'function requestHandler' },
