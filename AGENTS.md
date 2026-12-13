@@ -1,6 +1,6 @@
 # AGENTS.md — AirGap Protocol Engineering & Verification Guide
 
-This file documents the exact local setup, verification commands, and engineering guardrails for coding agents and contributors working on **AirGap Protocol**.
+This file documents the exact local setup, verification commands, lockfile maintenance rules, and engineering guardrails for coding agents and contributors working on **AirGap Protocol**.
 
 ## 1. Enable Versioned Git Hooks (One-Time Setup)
 
@@ -15,39 +15,61 @@ On every commit, `.githooks/pre-commit` automatically runs:
 2. `node tests/test-fountain.js`
 3. `node tests/test-qr.js`
 
-## 2. Exact Local Commands Matching CI (`.github/workflows/ci.yml`)
+## 2. Local CI Parity Verification Commands (`.github/workflows/ci.yml`)
 
-Run all of these commands locally before opening or updating a pull request:
+Before pushing changes or opening a pull request, run the exact verification steps enforced by `.github/workflows/ci.yml`:
 
-```bash
-# Static analysis, security, i18n parity, sw.js integrity, and Git hygiene (CI job: static-checks)
-node scripts/check-static.js
+1. **Run zero-dependency static analysis, security, and Git hygiene checks (CI job: `static-checks`):**
+   ```bash
+   node scripts/check-static.js
+   ```
 
-# Legacy JS fountain code & QR matrix test suites (CI job: verify-legacy)
-node tests/test-fountain.js
-node tests/test-qr.js
+2. **Install pinned Node.js dependencies (Node.js 22.x):**
+   ```bash
+   npm ci
+   ```
 
-# Rust/WASM unit & integration tests (CI job: verify-rust-wasm-pwa)
-cargo test --manifest-path wasm/Cargo.toml
+3. **Run Rust/WASM unit and integration tests with lockfile enforcement (CI job: `verify-rust-wasm-pwa`):**
+   ```bash
+   cargo test --manifest-path wasm/Cargo.toml --locked
+   ```
+   (Equivalent npm script: `npm run test:rust`)
 
-# Frontend dependencies, WASM build, TypeScript typecheck & offline PWA bundle (CI job: verify-rust-wasm-pwa)
-npm install
-npm run build
-```
+4. **Build Rust/WASM, typecheck TypeScript, and build the offline Vite PWA (CI job: `verify-rust-wasm-pwa`):**
+   ```bash
+   npm run build
+   ```
+   Requires the `wasm32-unknown-unknown` Rust target (`rustup target add wasm32-unknown-unknown`).
+
+5. **Run legacy JavaScript verification suites (CI job: `verify-legacy`):**
+   ```bash
+   node tests/test-fountain.js
+   node tests/test-qr.js
+   ```
+   (Full local legacy + telemetry script: `npm run test:legacy`)
 
 ## 3. What `scripts/check-static.js` Enforces
 
 `scripts/check-static.js` uses only built-in Node.js modules (`fs`, `path`, `vm`, `child_process`) with zero external dependencies and exits non-zero on any violation:
 
-- **JavaScript syntax**: Runs `node --check` on every first-party `.js` file in the repository (excluding vendored `js/jsqr.js`).
-- **Zero-network policy**: Rejects `fetch(`, `XMLHttpRequest`, and `WebSocket` in first-party `js/` modules (excluding `js/jsqr.js`) and permits only `fetch(event.request)` inside `sw.js`.
+- **JavaScript syntax**: Runs `node --check` on every first-party `.js` and `.mjs` file in the repository.
+- **Zero-network policy**: Rejects `fetch(`, `XMLHttpRequest`, and `WebSocket` in first-party `src/` and `js/` runtime modules (and permits only `fetch(event.request)` if legacy `sw.js` is present).
 - **Content Security Policy**: Verifies `index.html` defines a `<meta http-equiv="Content-Security-Policy">` tag whose `connect-src` directive is strictly `'none'` or `'self'` (no external origins or wildcards).
-- **Service Worker cache integrity**: Evaluates `ASSETS_TO_CACHE` in `sw.js` and verifies every listed path exists on disk.
-- **Translation parity**: Loads `I18N_DICTIONARY` from `js/i18n.js`, enforces exact EN/IT key parity with non-empty strings, and verifies any `data-i18n*` keys in `index.html` exist in both locales.
+- **PWA / Service Worker cache integrity**: Verifies every asset listed in `vite.config.ts` `includeAssets` exists under `public/` (or validates `ASSETS_TO_CACHE` if legacy `sw.js` is present).
+- **i18n integrity**: If `js/i18n.js` is present, enforces exact EN/IT key parity and validates `data-i18n*` attributes in `index.html`; otherwise ensures `index.html` has no dangling `data-i18n*` references.
 - **Git hygiene**: Runs `git ls-files -i -c --exclude-standard` and fails if any `.gitignore`-matched file (such as `cert.pfx` or `key.key`) is tracked in the Git index.
 
-## 4. Engineering Guardrails
+## 4. Lockfile Maintenance
 
-- Keep `js/`, `tests/`, and `scripts/` free of external runtime dependencies.
-- Never track private certificates or keys (`cert.pfx`, `key.key`, `cert.key`, `cert.pem`); `server.js` automatically falls back to HTTP when `cert.pfx` is absent.
-- Do not weaken or skip failing checks or existing CI jobs.
+- Both `package-lock.json` and `wasm/Cargo.lock` are tracked in Git and enforced in CI (`npm ci` and `cargo test --locked`).
+- Whenever `package.json` dependencies change, regenerate and commit `package-lock.json` using Node.js 22.x (`npm install`).
+- Whenever `wasm/Cargo.toml` dependencies change, update and commit `wasm/Cargo.lock`.
+
+## 5. Repository Invariants & Engineering Guardrails
+
+- **100% Offline PWA**: Do not introduce external CDN scripts, fonts, telemetry, or runtime network requests. All assets and `.wasm` binaries must be precached by the Service Worker.
+- **Bit-Exact Integrity**: Reconstructed payloads must pass SHA-256 verification before completion.
+- **v3.0 vs Legacy v2.4**: Implement new features in the v3.0 Rust/WASM (`wasm/`) and Vite/TypeScript (`src/`) stack rather than legacy v2.4 files (`js/`).
+- **Zero-dependency scripts**: Keep `js/`, `tests/`, and `scripts/` free of external runtime dependencies.
+- **Private key hygiene**: Never track private certificates or keys (`cert.pfx`, `key.key`, `cert.key`, `cert.pem`); `server.js` automatically falls back to HTTP when `cert.pfx` is absent.
+- **No weakened checks**: Do not weaken or skip failing checks or existing CI jobs.

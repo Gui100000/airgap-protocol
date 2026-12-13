@@ -46,7 +46,38 @@ function collectFirstPartyJsFiles(dir, results = []) {
       continue;
     }
 
-    if (entry.isFile() && entry.name.endsWith('.js') && !VENDORED_FILES.has(relPath)) {
+    if (
+      entry.isFile() &&
+      (entry.name.endsWith('.js') || entry.name.endsWith('.mjs')) &&
+      !VENDORED_FILES.has(relPath)
+    ) {
+      results.push(relPath);
+    }
+  }
+  return results.sort();
+}
+
+function collectFilesByExt(dir, exts, results = []) {
+  if (!fs.existsSync(dir)) {
+    return results;
+  }
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const fullPath = path.join(dir, entry.name);
+    const relPath = toPosixPath(path.relative(ROOT_DIR, fullPath));
+
+    if (entry.isDirectory()) {
+      if (!IGNORED_DIRS.has(entry.name)) {
+        collectFilesByExt(fullPath, exts, results);
+      }
+      continue;
+    }
+
+    if (
+      entry.isFile() &&
+      exts.some((ext) => entry.name.endsWith(ext)) &&
+      !VENDORED_FILES.has(relPath)
+    ) {
       results.push(relPath);
     }
   }
@@ -58,14 +89,14 @@ function getLineNumber(source, index) {
 }
 
 /**
- * Check 1: Run `node --check` on all first-party JS files (excluding vendored js/jsqr.js).
+ * Check 1: Run `node --check` on all first-party JS/MJS files (excluding vendored files).
  */
 function checkJsSyntax() {
   const errors = [];
   const jsFiles = collectFirstPartyJsFiles(ROOT_DIR);
 
-  if (jsFiles.length < 15) {
-    errors.push(`Expected at least 15 first-party JS files, found ${jsFiles.length}.`);
+  if (jsFiles.length === 0) {
+    errors.push('Expected at least 1 first-party JS/MJS file, found 0.');
     return { name: 'JS Syntax (node --check)', count: jsFiles.length, errors };
   }
 
@@ -90,18 +121,15 @@ function checkJsSyntax() {
 }
 
 /**
- * Check 2: Reject fetch(, XMLHttpRequest, and WebSocket in js/ (excluding js/jsqr.js),
- * while allowing only Service Worker `fetch(event.request)` in sw.js.
+ * Check 2: Reject fetch(, XMLHttpRequest, and WebSocket in first-party runtime modules
+ * under src/ and js/ (excluding vendored files), while allowing only Service Worker
+ * `fetch(event.request)` in legacy sw.js if present.
  */
 function checkZeroNetwork() {
   const errors = [];
-  const jsDir = path.join(ROOT_DIR, 'js');
-  const jsModules = fs
-    .readdirSync(jsDir)
-    .filter((name) => name.endsWith('.js'))
-    .map((name) => `js/${name}`)
-    .filter((relPath) => !VENDORED_FILES.has(relPath))
-    .sort();
+  const jsModules = collectFilesByExt(path.join(ROOT_DIR, 'js'), ['.js', '.mjs']);
+  const tsModules = collectFilesByExt(path.join(ROOT_DIR, 'src'), ['.ts', '.tsx', '.js', '.mjs']);
+  const runtimeModules = [...tsModules, ...jsModules];
 
   const forbiddenPatterns = [
     { label: 'fetch(', regex: /\bfetch\s*\(/g },
@@ -109,7 +137,7 @@ function checkZeroNetwork() {
     { label: 'WebSocket', regex: /\bWebSocket\b/g },
   ];
 
-  for (const relPath of jsModules) {
+  for (const relPath of runtimeModules) {
     const content = fs.readFileSync(path.join(ROOT_DIR, relPath), 'utf8');
     for (const { label, regex } of forbiddenPatterns) {
       regex.lastIndex = 0;
@@ -121,9 +149,10 @@ function checkZeroNetwork() {
     }
   }
 
-  // Check sw.js: forbid XMLHttpRequest / WebSocket, and allow only fetch(event.request)
+  // Check legacy sw.js if present: forbid XMLHttpRequest / WebSocket, and allow only fetch(event.request)
   const swPath = path.join(ROOT_DIR, 'sw.js');
-  if (fs.existsSync(swPath)) {
+  const hasSw = fs.existsSync(swPath);
+  if (hasSw) {
     const swContent = fs.readFileSync(swPath, 'utf8');
     for (const { label, regex } of forbiddenPatterns.slice(1)) {
       regex.lastIndex = 0;
@@ -147,8 +176,12 @@ function checkZeroNetwork() {
     }
   }
 
+  const scopeDesc = hasSw
+    ? `${tsModules.length} src/ + ${jsModules.length} js/ modules + sw.js`
+    : `${tsModules.length} src/ + ${jsModules.length} js/ modules`;
+
   return {
-    name: `Zero-Network Policy (${jsModules.length} js/ modules + sw.js)`,
+    name: `Zero-Network Policy (${scopeDesc})`,
     errors,
   };
 }
@@ -210,75 +243,145 @@ function checkIndexCsp() {
 }
 
 /**
- * Check 4: Verify all paths listed in sw.js ASSETS_TO_CACHE exist on disk.
+ * Check 4: Verify all precached PWA assets exist on disk.
+ * Checks legacy sw.js ASSETS_TO_CACHE if present; otherwise validates vite.config.ts includeAssets under public/.
  */
 function checkSwCacheAssets() {
   const errors = [];
   const swPath = path.join(ROOT_DIR, 'sw.js');
-  const swSource = fs.readFileSync(swPath, 'utf8');
 
-  const sandbox = {
-    self: {
-      addEventListener: () => {},
-      skipWaiting: () => {},
-      clients: { claim: () => {} },
-    },
-    caches: {
-      open: () => Promise.resolve({ addAll: () => {}, put: () => {} }),
-      keys: () => Promise.resolve([]),
-      delete: () => Promise.resolve(true),
-      match: () => Promise.resolve(undefined),
-    },
-    console,
-    __ASSETS_TO_CACHE__: null,
-  };
+  if (fs.existsSync(swPath)) {
+    const swSource = fs.readFileSync(swPath, 'utf8');
 
-  try {
-    vm.runInNewContext(
-      `${swSource}\n;__ASSETS_TO_CACHE__ = typeof ASSETS_TO_CACHE !== 'undefined' ? ASSETS_TO_CACHE : null;`,
-      sandbox,
-      { filename: 'sw.js' }
-    );
-  } catch (err) {
-    errors.push(`Failed to evaluate sw.js: ${err.message}`);
-    return { name: 'Service Worker Cache Integrity (sw.js)', errors };
-  }
+    const sandbox = {
+      self: {
+        addEventListener: () => {},
+        skipWaiting: () => {},
+        clients: { claim: () => {} },
+      },
+      caches: {
+        open: () => Promise.resolve({ addAll: () => {}, put: () => {} }),
+        keys: () => Promise.resolve([]),
+        delete: () => Promise.resolve(true),
+        match: () => Promise.resolve(undefined),
+      },
+      console,
+      __ASSETS_TO_CACHE__: null,
+    };
 
-  const assets = sandbox.__ASSETS_TO_CACHE__;
-  if (!Array.isArray(assets) || assets.length === 0) {
-    errors.push('sw.js does not define a non-empty ASSETS_TO_CACHE array.');
-    return { name: 'Service Worker Cache Integrity (sw.js)', errors };
-  }
-
-  for (const asset of assets) {
-    if (typeof asset !== 'string' || asset.trim() === '') {
-      errors.push(`sw.js ASSETS_TO_CACHE contains invalid entry: ${JSON.stringify(asset)}`);
-      continue;
+    try {
+      vm.runInNewContext(
+        `${swSource}\n;__ASSETS_TO_CACHE__ = typeof ASSETS_TO_CACHE !== 'undefined' ? ASSETS_TO_CACHE : null;`,
+        sandbox,
+        { filename: 'sw.js' }
+      );
+    } catch (err) {
+      errors.push(`Failed to evaluate sw.js: ${err.message}`);
+      return { name: 'Service Worker Cache Integrity (sw.js)', errors };
     }
+
+    const assets = sandbox.__ASSETS_TO_CACHE__;
+    if (!Array.isArray(assets) || assets.length === 0) {
+      errors.push('sw.js does not define a non-empty ASSETS_TO_CACHE array.');
+      return { name: 'Service Worker Cache Integrity (sw.js)', errors };
+    }
+
+    for (const asset of assets) {
+      if (typeof asset !== 'string' || asset.trim() === '') {
+        errors.push(`sw.js ASSETS_TO_CACHE contains invalid entry: ${JSON.stringify(asset)}`);
+        continue;
+      }
+      const cleanPath = asset.split(/[?#]/)[0];
+      const resolved = path.resolve(ROOT_DIR, cleanPath);
+      if (!resolved.startsWith(ROOT_DIR)) {
+        errors.push(`sw.js cache path escapes repository root: "${asset}"`);
+        continue;
+      }
+      if (!fs.existsSync(resolved)) {
+        errors.push(`sw.js cache path does not exist on disk: "${asset}"`);
+      }
+    }
+
+    return {
+      name: `Service Worker Cache Integrity (${assets.length} paths in sw.js)`,
+      errors,
+    };
+  }
+
+  // v3.0 Vite PWA: verify includeAssets declared in vite.config.ts exist under public/
+  const viteConfigPath = path.join(ROOT_DIR, 'vite.config.ts');
+  if (!fs.existsSync(viteConfigPath)) {
+    errors.push('Neither sw.js nor vite.config.ts was found to verify PWA precached assets.');
+    return { name: 'PWA Cache Asset Integrity', errors };
+  }
+
+  const viteConfig = fs.readFileSync(viteConfigPath, 'utf8');
+  const includeMatch = viteConfig.match(/\bincludeAssets\s*:\s*\[([\s\S]*?)\]/);
+  if (!includeMatch) {
+    errors.push('vite.config.ts is missing VitePWA includeAssets array.');
+    return { name: 'PWA Cache Asset Integrity (vite.config.ts)', errors };
+  }
+
+  const assets = [];
+  const stringLiteralRegex = /['"]([^'"]+)['"]/g;
+  let m;
+  while ((m = stringLiteralRegex.exec(includeMatch[1])) !== null) {
+    assets.push(m[1]);
+  }
+
+  if (assets.length === 0) {
+    errors.push('vite.config.ts includeAssets array is empty.');
+    return { name: 'PWA Cache Asset Integrity (vite.config.ts)', errors };
+  }
+
+  const publicDir = path.join(ROOT_DIR, 'public');
+  const publicPrefix = publicDir + path.sep;
+  for (const asset of assets) {
     const cleanPath = asset.split(/[?#]/)[0];
-    const resolved = path.resolve(ROOT_DIR, cleanPath);
-    if (!resolved.startsWith(ROOT_DIR)) {
-      errors.push(`sw.js cache path escapes repository root: "${asset}"`);
+    const resolved = path.resolve(publicDir, cleanPath);
+    if (resolved !== publicDir && !resolved.startsWith(publicPrefix)) {
+      errors.push(`vite.config.ts includeAssets path escapes public/: "${asset}"`);
       continue;
     }
     if (!fs.existsSync(resolved)) {
-      errors.push(`sw.js cache path does not exist on disk: "${asset}"`);
+      errors.push(`vite.config.ts includeAssets path does not exist under public/: "${asset}"`);
     }
   }
 
   return {
-    name: `Service Worker Cache Integrity (${assets.length} paths in sw.js)`,
+    name: `PWA Cache Asset Integrity (${assets.length} includeAssets in vite.config.ts)`,
     errors,
   };
 }
 
 /**
- * Check 5: Load I18N_DICTIONARY from js/i18n.js and verify exact EN/IT key parity
- * and that all data-i18n* attributes in index.html exist in both dictionaries.
+ * Check 5: Verify i18n dictionary parity (if js/i18n.js exists) and ensure index.html
+ * has no unresolved or dangling data-i18n* attributes.
  */
 function checkI18nParity() {
   const errors = [];
+  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'index.html'), 'utf8');
+  const attrRegex = /\bdata-i18n(?:-[a-z-]+)?\s*=\s*(?:"([^"]+)"|'([^']+)')/g;
+  const htmlKeys = new Set();
+  let match;
+  while ((match = attrRegex.exec(indexHtml)) !== null) {
+    const key = (match[1] ?? match[2] ?? '').trim();
+    if (key) {
+      htmlKeys.add(key);
+    }
+  }
+
   const i18nPath = path.join(ROOT_DIR, 'js', 'i18n.js');
+  if (!fs.existsSync(i18nPath)) {
+    for (const key of htmlKeys) {
+      errors.push(`index.html references data-i18n key "${key}" but js/i18n.js is not present.`);
+    }
+    return {
+      name: `i18n Integrity (${htmlKeys.size} data-i18n refs in index.html)`,
+      errors,
+    };
+  }
+
   const i18nSource = fs.readFileSync(i18nPath, 'utf8');
 
   const sandbox = {
@@ -325,18 +428,6 @@ function checkI18nParity() {
     }
     if (typeof dict.it[key] !== 'string' || dict.it[key].trim() === '') {
       errors.push(`i18n key "${key}" in "it" must be a non-empty string.`);
-    }
-  }
-
-  // Verify any data-i18n* attributes in index.html exist in both en and it
-  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'index.html'), 'utf8');
-  const attrRegex = /\bdata-i18n(?:-[a-z-]+)?\s*=\s*(?:"([^"]+)"|'([^']+)')/g;
-  const htmlKeys = new Set();
-  let match;
-  while ((match = attrRegex.exec(indexHtml)) !== null) {
-    const key = (match[1] ?? match[2] ?? '').trim();
-    if (key) {
-      htmlKeys.add(key);
     }
   }
 
