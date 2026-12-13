@@ -152,6 +152,9 @@ function createTransmitterHarness() {
       classList: {
         add() {},
         remove() {},
+        toggle() {
+          return false;
+        },
         contains() {
           return false;
         },
@@ -199,6 +202,34 @@ function createTransmitterHarness() {
     fileName: sourcePath,
   }).outputText;
 
+  function loadLocalTsModule(relPath) {
+    const fullPath = path.join(__dirname, '../src', relPath);
+    const code = ts.transpileModule(fs.readFileSync(fullPath, 'utf8'), {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+      },
+      fileName: fullPath,
+    }).outputText;
+    const mod = { exports: {} };
+    vm.runInNewContext(
+      code,
+      {
+        module: mod,
+        exports: mod.exports,
+        document: sandbox.document,
+        navigator: sandbox.navigator,
+        Math,
+        Number,
+        Boolean,
+        Error,
+        console,
+      },
+      { filename: `src/${relPath}` },
+    );
+    return mod.exports;
+  }
+
   const moduleObj = { exports: {} };
   const sandbox = {
     module: moduleObj,
@@ -224,6 +255,12 @@ function createTransmitterHarness() {
         return {
           showToast() {},
         };
+      }
+      if (specifier === './transmitter-state.ts') {
+        return loadLocalTsModule('transmitter-state.ts');
+      }
+      if (specifier === './wake-lock.ts') {
+        return loadLocalTsModule('wake-lock.ts');
       }
       if (specifier === './zip.ts') {
         return {
