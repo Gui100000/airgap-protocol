@@ -3,6 +3,7 @@ export type Lang = 'en' | 'it';
 const DICTIONARY: Record<Lang, Record<string, string>> = {
   en: {
     // Header & Navigation
+    langButtonLabel: 'EN',
     brandTitle: 'AIRGAP PROTOCOL',
     offlineAirgapped: '100% AIR-GAPPED (OFFLINE)',
     offlineReady: '100% OFFLINE READY',
@@ -46,9 +47,24 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     modeAutoStop: 'Auto-stop at 100%',
     modeContinuous: 'Continuous recovery',
 
+    // Optical QR Focus Mode
+    btnMaximizeQr: 'Maximize QR',
+    qrFocusTitle: 'Optical QR Focus Mode',
+    btnCloseModal: 'Close',
+    etaLabel: 'Estimated Time:',
+    badgeStreaming: 'STREAMING',
+    badgePaused: 'PAUSED',
+    badgeReady: 'READY',
+    badgeIdle: 'IDLE',
+    settingsLockedToast:
+      'Transfer settings are locked while transferring. Click Stop to make changes. Frame rate (FPS) remains live-adjustable.',
+    placeholderTitle: 'AIRGAP OPTICAL VIEWPORT',
+    placeholderSubtitle: 'Select a file to begin your offline transfer',
+
     // Advanced Settings
     advancedSettings: 'Advanced Settings',
     fpsLabel: 'Frame Rate (FPS)',
+    txFpsLabel: 'Frame Rate (FPS)',
     txHighFpsWarning: 'Warning: >25 FPS is not recommended on smartphones with slower cameras.',
     chunkLabel: 'Data per QR Frame',
     chunkOpt500: '500 B / frame (Easy scan)',
@@ -182,6 +198,7 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
   },
   it: {
     // Header & Navigation
+    langButtonLabel: 'IT',
     brandTitle: 'AIRGAP PROTOCOL',
     offlineAirgapped: '100% AIR-GAPPED (OFFLINE)',
     offlineReady: '100% PRONTO OFFLINE',
@@ -225,9 +242,24 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     modeAutoStop: 'Stop automatico al 100%',
     modeContinuous: 'Recupero continuo',
 
+    // Optical QR Focus Mode
+    btnMaximizeQr: 'Espandi QR',
+    qrFocusTitle: 'Modalità Focus QR',
+    btnCloseModal: 'Chiudi',
+    etaLabel: 'Tempo Stimato:',
+    badgeStreaming: 'IN INVIO',
+    badgePaused: 'IN PAUSA',
+    badgeReady: 'PRONTO',
+    badgeIdle: 'IN ATTESA',
+    settingsLockedToast:
+      'Le impostazioni di trasferimento sono bloccate durante l’invio. Premi Stop per modificarle. La frequenza (FPS) resta regolabile live.',
+    placeholderTitle: 'VIEWPORT OTTICO AIRGAP',
+    placeholderSubtitle: 'Seleziona un file per avviare il trasferimento offline',
+
     // Advanced Settings
     advancedSettings: 'Impostazioni Avanzate',
     fpsLabel: 'Frequenza Frame (FPS)',
+    txFpsLabel: 'Frequenza Frame (FPS)',
     txHighFpsWarning: 'Avviso: >25 FPS non è consigliato su smartphone con fotocamere più lente.',
     chunkLabel: 'Dati per Frame QR',
     chunkOpt500: '500 B / frame (Scansione facile)',

@@ -374,9 +374,19 @@
           </div>
         </div>
 
-        <div class="hud-card tx-preview-card">
+        <div class="hud-card tx-preview-card tx-qr-card">
+          <div class="qr-card-toolbar">
+            <span class="qr-card-label" data-i18n="qrFocusTitle">Optical QR Focus Mode</span>
+            <button id="txBtnMaximizeQr" class="btn-maximize-qr" type="button">
+              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span data-i18n="btnMaximizeQr">Maximize QR</span>
+            </button>
+          </div>
+
           <div class="qr-stage-wrap">
-            <div class="qr-stage">
+            <div id="txStandardQrStage" class="qr-stage">
               <canvas
                 id="txQrCanvas"
                 width="420"
@@ -686,6 +696,64 @@
       </div>
     </section>
   </main>
+
+  <!-- OPTICAL QR FOCUS MODE MODAL (Pure CSS, Zero Fullscreen API) -->
+  <div
+    id="qrFocusModal"
+    class="qr-focus-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="qrFocusTitle"
+    hidden
+  >
+    <div class="qr-focus-card">
+      <div class="qr-focus-header">
+        <div class="qr-focus-header-left">
+          <h2 id="qrFocusTitle" class="qr-focus-title" data-i18n="qrFocusTitle">
+            Optical QR Focus Mode
+          </h2>
+          <span id="txFocusStatusPill" class="qr-focus-pill" data-state="idle">
+            <span class="qr-focus-dot" aria-hidden="true"></span>
+            <span id="txFocusStatusText">IDLE</span>
+          </span>
+        </div>
+        <button id="txFocusCloseBtn" class="qr-focus-close" type="button">
+          <span aria-hidden="true">✕</span>
+          <span data-i18n="btnCloseModal">Close</span>
+        </button>
+      </div>
+
+      <div class="qr-focus-stage-wrap">
+        <div id="txFocusQrStage" class="qr-focus-quiet-zone"></div>
+      </div>
+
+      <div class="qr-focus-controls">
+        <button id="txFocusStartPauseBtn" class="qr-focus-action-btn" type="button" disabled data-i18n="btnStartTransfer">
+          START TRANSFER
+        </button>
+
+        <div class="qr-focus-slider-group">
+          <label class="qr-focus-slider-label" for="txFocusFpsSlider" data-i18n="fpsLabel">
+            Frame Rate (FPS)
+          </label>
+          <input
+            type="range"
+            id="txFocusFpsSlider"
+            class="cyber-slider"
+            min="1"
+            max="30"
+            value="15"
+          />
+          <span id="txFocusFpsValue" class="qr-focus-fps-val">15 FPS</span>
+        </div>
+
+        <div class="qr-focus-eta">
+          <span data-i18n="etaLabel">Estimated Time:</span>
+          <strong id="txFocusEta">0:00</strong>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <footer class="footer-bar" data-i18n="footerText">
     AirGap Protocol · 100% Offline · Zero External Network Requests

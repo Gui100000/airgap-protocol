@@ -60,11 +60,12 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function formatDuration(totalSeconds: number): string {
-  const secs = Math.max(0, Math.ceil(totalSeconds));
-  const mins = Math.floor(secs / 60);
-  const rem = secs % 60;
-  return `${mins}:${rem.toString().padStart(2, '0')}`;
+function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
+  const total = Math.ceil(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
 function fromTransferableFrame(frame: TransferableQrFrame): QrFrame {
@@ -90,6 +91,7 @@ export class TransmitterController {
   private dropzone: HTMLElement;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+  private standardQrStage: HTMLElement | null;
 
   private metaCard: HTMLElement;
   private fileListSection: HTMLElement | null;
@@ -125,6 +127,7 @@ export class TransmitterController {
   private stepControls: HTMLElement | null;
   private btnStepPrev: HTMLButtonElement;
   private btnStepNext: HTMLButtonElement;
+  private btnMaximizeQr: HTMLButtonElement | null;
 
   // Status & 4-card Telemetry
   private statusText: HTMLElement;
@@ -142,6 +145,17 @@ export class TransmitterController {
   private recoveryStatus: HTMLElement | null;
   private recoveryResults: HTMLElement | null;
 
+  // Focus Modal elements
+  private focusModal: HTMLElement | null;
+  private focusQrStage: HTMLElement | null;
+  private focusCloseBtn: HTMLButtonElement | null;
+  private focusStartPauseBtn: HTMLButtonElement | null;
+  private focusFpsSlider: HTMLInputElement | null;
+  private focusFpsValue: HTMLElement | null;
+  private focusStatusPill: HTMLElement | null;
+  private focusStatusText: HTMLElement | null;
+  private focusEta: HTMLElement | null;
+
   private selectedFiles: File[] = [];
   private worker: Worker;
   private generation = 0;
@@ -155,6 +169,7 @@ export class TransmitterController {
   private lastZipUrl: string | null = null;
 
   private metadata: TxMetadata | null = null;
+  private lastFrame: QrFrame | null = null;
 
   private state: TransmitterState = createInitialTransmitterState();
 
@@ -175,18 +190,24 @@ export class TransmitterController {
     { generation: number; isInitialPreview: boolean; resolve: (frame: QrFrame | null) => void }
   >();
   private activeProfile: TransferProfileId | 'custom' = 'balanced';
+  private isFocusOpen = false;
   private targetFps = 15;
   private autoStopAt100 = true;
   private highFpsWarned = false;
   private lastCanvasPhase: string | null = null;
   private timerId: number | null = null;
+  private resizeRafId: number | null = null;
   private wakeLockManager = new WakeLockManager();
   private pausedAt100 = false;
+  private handleLangChange = () => {
+    this.refreshLocalizedText();
+  };
 
   constructor(options?: TransmitterControllerOptions) {
     this.fileInput = document.getElementById('txFileInput') as HTMLInputElement;
     this.dropzone = document.getElementById('txDropzone') as HTMLElement;
     this.canvas = document.getElementById('txQrCanvas') as HTMLCanvasElement;
+    this.standardQrStage = document.getElementById('txStandardQrStage');
     const ctx = this.canvas.getContext('2d');
     if (!ctx) throw new Error('Transmitter canvas 2D context unavailable');
     this.ctx = ctx;
@@ -226,6 +247,7 @@ export class TransmitterController {
     this.stepControls = document.getElementById('txStepControls');
     this.btnStepPrev = document.getElementById('txBtnStepPrev') as HTMLButtonElement;
     this.btnStepNext = document.getElementById('txBtnStepNext') as HTMLButtonElement;
+    this.btnMaximizeQr = document.getElementById('txBtnMaximizeQr') as HTMLButtonElement | null;
 
     this.statusText = document.getElementById('txStatusText') as HTMLElement;
     this.statFrame = document.getElementById('txStatFrame') as HTMLElement;
@@ -240,6 +262,18 @@ export class TransmitterController {
     this.btnCompressImage = document.getElementById('txBtnCompressImage') as HTMLButtonElement | null;
     this.recoveryStatus = document.getElementById('txRecoveryStatus');
     this.recoveryResults = document.getElementById('txRecoveryResults');
+
+    this.focusModal = document.getElementById('qrFocusModal');
+    this.focusQrStage = document.getElementById('txFocusQrStage');
+    this.focusCloseBtn = document.getElementById('txFocusCloseBtn') as HTMLButtonElement | null;
+    this.focusStartPauseBtn = document.getElementById(
+      'txFocusStartPauseBtn',
+    ) as HTMLButtonElement | null;
+    this.focusFpsSlider = document.getElementById('txFocusFpsSlider') as HTMLInputElement | null;
+    this.focusFpsValue = document.getElementById('txFocusFpsValue');
+    this.focusStatusPill = document.getElementById('txFocusStatusPill');
+    this.focusStatusText = document.getElementById('txFocusStatusText');
+    this.focusEta = document.getElementById('txFocusEta');
 
     this.worker = options?.createWorker
       ? options.createWorker()
@@ -265,14 +299,13 @@ export class TransmitterController {
     };
 
     this.applyProfile('balanced', false);
+    this.syncFpsDisplays();
     this.updateFpsWarning();
     this.bindEvents();
     this.updateUiState();
     this.drawIdlePlaceholder();
 
-    window.addEventListener('airgap:langchange', () => {
-      this.refreshLocalizedText();
-    });
+    window.addEventListener('airgap:langchange', this.handleLangChange);
   }
 
   private postToWorker(msg: EncodeWorkerRequest, transfer: Transferable[] = []): void {
@@ -355,11 +388,11 @@ export class TransmitterController {
       });
     }
 
-    // Granular controls inside Advanced Settings
-    this.fpsSlider.addEventListener('input', () => {
-      if (this.isSettingsLocked()) return;
-      this.targetFps = Number(this.fpsSlider.value) || 15;
-      this.fpsValue.textContent = `${this.targetFps} FPS`;
+    // Granular FPS controls (main panel + Focus Mode live slider)
+    const handleFpsChange = (rawValue: string) => {
+      const parsed = Math.max(1, Math.min(30, Number(rawValue) || 15));
+      this.targetFps = parsed;
+      this.syncFpsDisplays();
       this.updateFpsWarning();
       if (this.targetFps > 25) {
         if (!this.highFpsWarned) {
@@ -374,7 +407,26 @@ export class TransmitterController {
         this.highFpsWarned = false;
       }
       this.syncProfileSelectionFromControls();
+      if (this.state.phase === 'playing') {
+        this.restartTimer();
+        this.setStatus(
+          appI18n.t('txStatusStreaming', { fps: this.targetFps }),
+          'silent',
+          'tx-status',
+        );
+      }
       this.updateThroughputAndEta();
+    };
+
+    this.fpsSlider.addEventListener('input', () => {
+      if (this.isSettingsLocked()) return;
+      handleFpsChange(this.fpsSlider.value);
+    });
+
+    this.focusFpsSlider?.addEventListener('input', () => {
+      if (this.focusFpsSlider) {
+        handleFpsChange(this.focusFpsSlider.value);
+      }
     });
 
     if (this.sizeErrorDismiss && this.sizeErrorBanner) {
@@ -413,13 +465,16 @@ export class TransmitterController {
     }
 
     // Playback controls
-    this.btnStartPause.addEventListener('click', () => {
+    const togglePlayPause = () => {
       if (this.state.phase === 'playing') {
         this.pause();
       } else if (this.state.phase === 'ready' || this.state.phase === 'paused') {
         this.start();
       }
-    });
+    };
+
+    this.btnStartPause.addEventListener('click', togglePlayPause);
+    this.focusStartPauseBtn?.addEventListener('click', togglePlayPause);
 
     if (this.btnStop) {
       this.btnStop.addEventListener('click', () => {
@@ -451,6 +506,39 @@ export class TransmitterController {
         void this.handleInlineCompress();
       });
     }
+
+    // Optical QR Focus Mode modal controls
+    this.btnMaximizeQr?.addEventListener('click', () => {
+      this.openFocusModal();
+    });
+
+    this.focusCloseBtn?.addEventListener('click', () => {
+      this.closeFocusModal();
+    });
+
+    this.focusModal?.addEventListener('click', (e) => {
+      if (e.target === this.focusModal) {
+        this.closeFocusModal();
+      }
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.isFocusOpen) {
+        e.preventDefault();
+        this.closeFocusModal();
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      if (typeof window.requestAnimationFrame !== 'function') return;
+      if (this.resizeRafId !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(this.resizeRafId);
+      }
+      this.resizeRafId = window.requestAnimationFrame(() => {
+        this.resizeRafId = null;
+        this.redrawCurrentOrPlaceholder();
+      });
+    });
   }
 
   private isSettingsLocked(): boolean {
@@ -546,6 +634,78 @@ export class TransmitterController {
       density: appI18n.t(densityKey),
       mode: appI18n.t(modeKey),
     });
+  }
+
+  private syncFpsDisplays(): void {
+    const valStr = String(this.targetFps);
+    const label = `${this.targetFps} FPS`;
+    this.fpsSlider.value = valStr;
+    if (this.focusFpsSlider) this.focusFpsSlider.value = valStr;
+    this.fpsValue.textContent = label;
+    if (this.focusFpsValue) this.focusFpsValue.textContent = label;
+  }
+
+  private syncFocusStatusBadge(): void {
+    if (!this.focusStatusPill || !this.focusStatusText) return;
+    let state: 'streaming' | 'paused' | 'ready' | 'idle' = 'idle';
+    let prefix = appI18n.t('badgeIdle');
+
+    if (this.state.phase === 'playing') {
+      state = 'streaming';
+      prefix = appI18n.t('badgeStreaming');
+    } else if (this.state.phase === 'paused' && this.encoderReady) {
+      state = 'paused';
+      prefix = appI18n.t('badgePaused');
+    } else if (this.encoderReady) {
+      state = 'ready';
+      prefix = appI18n.t('badgeReady');
+    }
+
+    this.focusStatusPill.dataset.state = state;
+
+    if (this.lastFrame && this.metadata) {
+      const k = Math.max(1, this.metadata.totalSourcePackets);
+      const frameNum = this.lastFrame.packetIndex + 1;
+      const pct = this.lastFrame.isRepair
+        ? 100
+        : Math.min(100, Math.round((frameNum / k) * 100));
+      this.focusStatusText.textContent = `${prefix} · #${frameNum} (${pct}%)`;
+    } else {
+      this.focusStatusText.textContent = prefix;
+    }
+  }
+
+  openFocusModal(): void {
+    if (this.isFocusOpen || !this.focusModal || !this.focusQrStage) return;
+    this.isFocusOpen = true;
+    this.focusModal.hidden = false;
+    document.body?.classList.add('qr-focus-open');
+    this.focusQrStage.appendChild(this.canvas);
+    this.syncFpsDisplays();
+    this.updateUiState();
+    this.updateThroughputAndEta();
+    this.redrawCurrentOrPlaceholder();
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => {
+        if (this.isFocusOpen) {
+          this.redrawCurrentOrPlaceholder();
+        }
+      });
+    }
+  }
+
+  closeFocusModal(): void {
+    if (!this.isFocusOpen || !this.focusModal || !this.standardQrStage) return;
+    this.isFocusOpen = false;
+    this.standardQrStage.appendChild(this.canvas);
+    this.focusModal.hidden = true;
+    document.body?.classList.remove('qr-focus-open');
+    this.redrawCurrentOrPlaceholder();
+    this.btnMaximizeQr?.focus();
+  }
+
+  isFocusModalOpen(): boolean {
+    return this.isFocusOpen;
   }
 
   private updateFpsWarning(): void {
@@ -765,6 +925,7 @@ export class TransmitterController {
     this.clearLookaheadBuffer();
     this.encoderReady = false;
     this.metadata = null;
+    this.lastFrame = null;
     this.state = transitionReset();
     this.updateUiState();
 
@@ -1000,6 +1161,7 @@ export class TransmitterController {
     if (!this.metadata) {
       this.statRate.textContent = '0.0 KB/s';
       if (this.statEta) this.statEta.textContent = '0:00';
+      if (this.focusEta) this.focusEta.textContent = '0:00';
       return;
     }
     const kbps = (this.metadata.symbolSize * this.targetFps) / 1024;
@@ -1009,7 +1171,9 @@ export class TransmitterController {
     const remainingFrames =
       this.state.phase === 'ready' ? k : Math.max(0, k - (this.state.currentIndex + 1));
     const etaSeconds = this.targetFps > 0 ? remainingFrames / this.targetFps : 0;
-    if (this.statEta) this.statEta.textContent = formatDuration(etaSeconds);
+    const etaStr = formatDuration(etaSeconds);
+    if (this.statEta) this.statEta.textContent = etaStr;
+    if (this.focusEta) this.focusEta.textContent = etaStr;
   }
 
   private updateUiState(): void {
@@ -1023,20 +1187,31 @@ export class TransmitterController {
     if (this.stopAt100Toggle) this.stopAt100Toggle.disabled = locked;
     if (this.settingsLockedHint) this.settingsLockedHint.hidden = !locked;
 
+    const syncFocusAction = (disabled: boolean, label: string) => {
+      if (this.focusStartPauseBtn) {
+        this.focusStartPauseBtn.disabled = disabled;
+        this.focusStartPauseBtn.textContent = label;
+      }
+      this.syncFocusStatusBadge();
+    };
+
     if (this.state.phase === 'idle') {
+      const label = appI18n.t('btnStartTransfer');
       this.btnStartPause.disabled = true;
-      this.btnStartPause.textContent = appI18n.t('btnStartTransfer');
+      this.btnStartPause.textContent = label;
       this.btnStartPause.classList.remove('active-stream');
       if (this.secondaryControls) this.secondaryControls.hidden = true;
       if (this.btnStop) this.btnStop.hidden = true;
       this.btnReset.hidden = true;
       if (this.stepControls) this.stepControls.hidden = true;
+      syncFocusAction(true, label);
       return;
     }
 
     if (this.state.phase === 'ready') {
+      const label = appI18n.t('btnStartTransfer');
       this.btnStartPause.disabled = false;
-      this.btnStartPause.textContent = appI18n.t('btnStartTransfer');
+      this.btnStartPause.textContent = label;
       this.btnStartPause.classList.remove('active-stream');
       if (this.secondaryControls) {
         this.secondaryControls.hidden = false;
@@ -1045,12 +1220,14 @@ export class TransmitterController {
       if (this.btnStop) this.btnStop.hidden = true;
       this.btnReset.hidden = false;
       if (this.stepControls) this.stepControls.hidden = true;
+      syncFocusAction(false, label);
       return;
     }
 
     if (this.state.phase === 'playing') {
+      const label = appI18n.t('btnPause');
       this.btnStartPause.disabled = false;
-      this.btnStartPause.textContent = appI18n.t('btnPause');
+      this.btnStartPause.textContent = label;
       this.btnStartPause.classList.add('active-stream');
       if (this.secondaryControls) {
         this.secondaryControls.hidden = false;
@@ -1059,12 +1236,14 @@ export class TransmitterController {
       if (this.btnStop) this.btnStop.hidden = false;
       this.btnReset.hidden = true;
       if (this.stepControls) this.stepControls.hidden = true;
+      syncFocusAction(false, label);
       return;
     }
 
     // PAUSED
+    const label = appI18n.t('btnResumeTransfer');
     this.btnStartPause.disabled = false;
-    this.btnStartPause.textContent = appI18n.t('btnResumeTransfer');
+    this.btnStartPause.textContent = label;
     this.btnStartPause.classList.remove('active-stream');
     if (this.secondaryControls) {
       this.secondaryControls.hidden = false;
@@ -1074,6 +1253,7 @@ export class TransmitterController {
     this.btnReset.hidden = false;
     if (this.stepControls) this.stepControls.hidden = false;
     this.btnStepPrev.disabled = this.state.currentIndex === 0;
+    syncFocusAction(false, label);
   }
 
   start(): void {
@@ -1190,6 +1370,7 @@ export class TransmitterController {
     this.currentFile = null;
     this.metadata = null;
     this.pausedAt100 = false;
+    this.lastFrame = null;
     this.lastCanvasPhase = null;
     this.fileInput.value = '';
     if (this.fileListContainer) {
@@ -1205,6 +1386,7 @@ export class TransmitterController {
     this.statFrame.textContent = appI18n.t('statFrameReady');
     if (this.statProgress) this.statProgress.textContent = '0%';
     if (this.statEta) this.statEta.textContent = '0:00';
+    if (this.focusEta) this.focusEta.textContent = '0:00';
     this.statRate.textContent = '0.0 KB/s';
     this.setStatus(appI18n.t('txStatusIdle'), 'polite', 'tx-status');
     this.drawIdlePlaceholder();
@@ -1308,6 +1490,7 @@ export class TransmitterController {
 
   private renderFrame(frame: QrFrame, isInitialPreview = false): void {
     if (!this.metadata) return;
+    this.lastFrame = frame;
     this.drawQrMatrix(frame);
 
     const k = Math.max(1, this.metadata.totalSourcePackets);
@@ -1326,12 +1509,16 @@ export class TransmitterController {
 
     const remainingFrames = isInitialPreview ? k : Math.max(0, k - (frame.packetIndex + 1));
     const etaSeconds = this.targetFps > 0 ? remainingFrames / this.targetFps : 0;
-    if (this.statEta) this.statEta.textContent = formatDuration(etaSeconds);
+    const etaStr = formatDuration(etaSeconds);
+    if (this.statEta) this.statEta.textContent = etaStr;
+    if (this.focusEta) this.focusEta.textContent = etaStr;
 
     const kbps = (this.metadata.symbolSize * this.targetFps) / 1024;
     this.statRate.textContent = `${kbps.toFixed(1)} KB/s`;
 
     const phase = frame.isRepair ? 'repair' : 'systematic';
+    this.syncFocusStatusBadge();
+    // Update canvas description only on phase transition (never every 60 FPS frame)
     if (this.state.phase === 'playing' && phase !== this.lastCanvasPhase) {
       this.lastCanvasPhase = phase;
       const phaseDetail = frame.isRepair
@@ -1610,10 +1797,42 @@ export class TransmitterController {
     }
   }
 
+  private getTargetCanvasSize(): number {
+    const container = this.canvas.parentElement;
+    const fallback = this.isFocusOpen ? 560 : 420;
+    if (!container) return fallback;
+
+    const rect = container.getBoundingClientRect();
+    const styles = window.getComputedStyle(container);
+    const padX =
+      (Number.parseFloat(styles.paddingLeft) || 0) + (Number.parseFloat(styles.paddingRight) || 0);
+    const padY =
+      (Number.parseFloat(styles.paddingTop) || 0) + (Number.parseFloat(styles.paddingBottom) || 0);
+    const innerWidth = Math.floor(rect.width - padX);
+    const innerHeight = Math.floor(rect.height - padY);
+    const measured = Math.min(innerWidth, innerHeight > 0 ? innerHeight : innerWidth);
+
+    if (!Number.isFinite(measured) || measured < 120) {
+      return fallback;
+    }
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const minSize = this.isFocusOpen ? 580 : 420;
+    return Math.min(1200, Math.max(minSize, Math.round(measured * dpr)));
+  }
+
+  private redrawCurrentOrPlaceholder(): void {
+    if (this.lastFrame) {
+      this.drawQrMatrix(this.lastFrame);
+    } else {
+      this.drawIdlePlaceholder();
+    }
+  }
+
   private drawQrMatrix(frame: QrFrame): void {
     const quietZone = 4;
     const totalModules = frame.width + quietZone * 2;
-    const targetPx = 480;
+    const targetPx = this.getTargetCanvasSize();
     const scale = Math.max(2, Math.floor(targetPx / totalModules));
     const canvasDim = totalModules * scale;
 
@@ -1648,7 +1867,8 @@ export class TransmitterController {
     const size = 25;
     const quiet = 2;
     const total = size + quiet * 2;
-    const scale = 14;
+    const targetPx = this.getTargetCanvasSize();
+    const scale = Math.max(10, Math.floor(targetPx / total));
     const dim = total * scale;
 
     this.canvas.width = dim;
@@ -1695,6 +1915,7 @@ export class TransmitterController {
   getMetadata(): TxMetadata | null {
     return this.metadata;
   }
+
   getState(): TxState {
     switch (this.state.phase) {
       case 'idle':
@@ -1708,7 +1929,18 @@ export class TransmitterController {
     }
   }
 
+  getCurrentIndex(): number {
+    return this.state.currentIndex;
+  }
+
+  getTargetFps(): number {
+    return this.targetFps;
+  }
+
   destroy(): void {
+    if (typeof window.removeEventListener === 'function') {
+      window.removeEventListener('airgap:langchange', this.handleLangChange);
+    }
     this.reset();
     this.wakeLockManager.dispose();
     this.worker.terminate();

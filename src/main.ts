@@ -13,8 +13,8 @@ declare global {
     __AIRGAP_APP__?: {
       tx: TransmitterController;
       rx: ReceiverController;
-      i18n: typeof appI18n;
       reducedMotion: ReducedMotionController;
+      i18n: typeof appI18n;
     };
   }
 }
@@ -163,7 +163,10 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
   const tablist = document.querySelector<HTMLElement>('.tab-bar [role="tablist"]');
   new AriaTablist(tablist, {
     onChange: (tab) => {
-      if (tab !== 'tx') tx.pause();
+      if (tab !== 'tx') {
+        tx.closeFocusModal();
+        tx.pause();
+      }
       if (
         tab !== 'rx' &&
         rx.getRxState() !== 'COMPLETED_VERIFIED' &&
@@ -183,11 +186,19 @@ function setupLanguageToggle(): void {
   const langBtn = document.getElementById('langToggleBtn');
   if (!langBtn) return;
 
-  langBtn.textContent = appI18n.currentLang.toUpperCase();
+  const syncLangButton = () => {
+    langBtn.textContent = appI18n.currentLang.toUpperCase();
+    langBtn.setAttribute(
+      'aria-label',
+      appI18n.currentLang === 'en' ? 'Switch language to Italian' : 'Passa la lingua a Inglese',
+    );
+  };
+
+  syncLangButton();
   langBtn.addEventListener('click', () => {
     const next = appI18n.currentLang === 'en' ? 'it' : 'en';
     appI18n.setLanguage(next);
-    langBtn.textContent = next.toUpperCase();
+    syncLangButton();
     window.dispatchEvent(new CustomEvent('airgap:langchange', { detail: next }));
   });
 }
@@ -311,7 +322,7 @@ function bootstrap(): void {
   const rx = new ReceiverController();
   setupTabs(tx, rx);
 
-  window.__AIRGAP_APP__ = { tx, rx, i18n: appI18n, reducedMotion };
+  window.__AIRGAP_APP__ = { tx, rx, reducedMotion, i18n: appI18n };
 
   setupEngineStatusBanner(tx, rx);
 }
