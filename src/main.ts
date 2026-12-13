@@ -162,7 +162,16 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
 
   setupRovingTablist(buttons, panels, (tab) => {
     if (tab !== 'tx') tx.pause();
-    if (tab !== 'rx' && rx.getRxState() !== 'COMPLETED') rx.stopCamera('tab-hidden');
+    if (
+      tab !== 'rx' &&
+      rx.getRxState() !== 'COMPLETED_VERIFIED' &&
+      rx.getRxState() !== 'COMPLETED_MISMATCH'
+    ) {
+      rx.stopCamera('tab-hidden');
+    }
+    if (tab === 'rx') {
+      rx.renderConstellation();
+    }
   });
 }
 

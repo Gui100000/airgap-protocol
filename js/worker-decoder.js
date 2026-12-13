@@ -138,19 +138,23 @@ self.onmessage = async function(e) {
             session.hasEmittedFirstResolved = true;
           }
 
-          self.postMessage({
-            type: 'DECODER_PROGRESS',
-            payload: {
-              fileId: session.fileId,
-              resolvedCount: solverStatus.resolvedCount,
-              totalBlocksK: solverStatus.totalBlocksK,
-              rank: solverStatus.rank,
-              progressRatio: solverStatus.progressRatio,
-              packetsReceived: session.packetsReceived,
-              isComplete: solverStatus.isComplete,
-              blockStates: session.solver.blockStates.slice()
-            }
-          });
+          const blockStatesCopy = session.solver.blockStates.slice();
+          self.postMessage(
+            {
+              type: 'DECODER_PROGRESS',
+              payload: {
+                fileId: session.fileId,
+                resolvedCount: solverStatus.resolvedCount,
+                totalBlocksK: solverStatus.totalBlocksK,
+                rank: solverStatus.rank,
+                progressRatio: solverStatus.progressRatio,
+                packetsReceived: session.packetsReceived,
+                isComplete: solverStatus.isComplete,
+                blockStates: blockStatesCopy
+              }
+            },
+            [blockStatesCopy.buffer]
+          );
         }
 
         // Check completion

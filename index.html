@@ -384,13 +384,16 @@
           </button>
 
           <div class="btn-row two-col">
-            <button type="button" id="rxBtnTorch" class="btn-secondary" disabled aria-pressed="false" data-i18n="rxTorch">TORCH / FLASH</button>
-            <button type="button" id="rxBtnReset" class="btn-secondary" data-i18n="rxResetBtn">RESET / NEW TRANSFER</button>
+            <button type="button" id="rxBtnTorch" class="btn-secondary" disabled aria-disabled="true" aria-pressed="false" data-i18n="rxTorch">TORCH / FLASH</button>
+            <button type="button" id="rxBtnInvert" class="btn-secondary" disabled aria-disabled="true" aria-pressed="false">INVERT COLORS (DARK MODE)</button>
           </div>
 
-          <button type="button" id="rxBtnSnapshot" class="btn-secondary snapshot-btn" data-i18n="rxUploadSnapshot">
-            Upload QR Snapshot / Image
-          </button>
+          <div class="btn-row two-col">
+            <button type="button" id="rxBtnSnapshot" class="btn-secondary snapshot-btn" data-i18n="rxUploadSnapshot">
+              Upload QR Snapshot / Image
+            </button>
+            <button type="button" id="rxBtnReset" class="btn-secondary" data-i18n="rxResetBtn">RESET / NEW TRANSFER</button>
+          </div>
           <input
             type="file"
             id="rxSnapshotInput"
@@ -403,6 +406,8 @@
           <p id="rxSnapshotSummary" class="snapshot-summary" data-i18n="rxSnapshotHint">
             Select one or more QR photos to decode without a camera
           </p>
+
+          <div id="rxSnapshotFeedback" class="snapshot-feedback" role="status" aria-live="polite"></div>
 
           <p id="rxStatusText" class="status-line" data-i18n="rxStatusWaiting">
             Camera ready. Start the camera scanner or decode QR snapshot images.
@@ -477,7 +482,7 @@
           </div>
 
           <div id="rxCompletionCard" class="completion-card">
-            <div class="completion-header" data-i18n="rxCompletionHeader">100% RECONSTRUCTION COMPLETE! SHA-256 VERIFIED</div>
+            <div id="rxCompletionHeader" class="completion-header" data-i18n="rxCompletionHeader">100% RECONSTRUCTION COMPLETE! SHA-256 VERIFIED</div>
             <div id="rxCompletionMeta" class="meta-card" style="display: block; margin-bottom: 12px;">
               <div class="meta-row">
                 <span class="meta-label">Filename</span>
@@ -492,8 +497,12 @@
                 <span id="rxCompletionSize" class="meta-val">—</span>
               </div>
               <div class="meta-row">
-                <span class="meta-label">SHA-256</span>
+                <span class="meta-label">Expected SHA-256</span>
                 <span id="rxCompletionSha" class="meta-val">—</span>
+              </div>
+              <div id="rxCompletionComputedRow" class="meta-row" style="display: none;">
+                <span class="meta-label">Computed SHA-256</span>
+                <span id="rxCompletionComputedSha" class="meta-val">—</span>
               </div>
             </div>
             <div id="rxExtractedSection" class="rx-extracted-section" style="display: none;">

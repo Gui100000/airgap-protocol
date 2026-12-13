@@ -26,7 +26,7 @@ class AirgapApp {
     this._txCanvasPhase = null;
 
     // Receiver State
-    this.rxState = 'STANDBY'; // STANDBY, SCANNING, RECEIVING, COMPLETED
+    this.rxState = 'STANDBY'; // STANDBY, SCANNING, RECEIVING, COMPLETED_VERIFIED, COMPLETED_MISMATCH, ERROR
     this.rxMeta = null;
     this.rxStartTime = 0;
     this.rxPacketsHistory = [];
@@ -264,6 +264,13 @@ class AirgapApp {
     setTimeout(() => this._playTone(659.25, 'triangle', 0.12, 0.15), 120);
     setTimeout(() => this._playTone(783.99, 'triangle', 0.15, 0.18), 240);
     setTimeout(() => this._playTone(1046.50, 'triangle', 0.35, 0.22), 360);
+  }
+
+  _playErrorTone() {
+    this._vibrate([120, 80, 120]);
+    if (!this.audioEnabled) return;
+    this._playTone(220, 'sawtooth', 0.22, 0.18);
+    setTimeout(() => this._playTone(165, 'sawtooth', 0.32, 0.20), 240);
   }
 
   // --- I18N & THEME ---
@@ -955,6 +962,8 @@ class AirgapApp {
     const camSelect = document.getElementById('rxCameraSelect');
     const fileUpload = document.getElementById('rxSnapshotInput');
     const btnDownload = document.getElementById('btnDownloadReconstructed');
+    const btnResetSession = document.getElementById('btnResetRxSession');
+    const btnNewTransfer = document.getElementById('btnRxNewTransfer');
     const btnResetRx = document.getElementById('btnResetRx');
     const btnNewTransferRx = document.getElementById('btnNewTransferRx');
 
@@ -962,6 +971,7 @@ class AirgapApp {
       this._onOpticalPacketDetected(packetBuffer);
     });
 
+    this._syncRxCameraControls(false);
     this._initConstellationResizeObserver();
 
     const rxErrorBanner = document.getElementById('rxErrorBanner');
@@ -983,12 +993,16 @@ class AirgapApp {
         const cameraWrapper = document.querySelector('.camera-wrapper');
         if (cameraWrapper) cameraWrapper.classList.add('scanning');
         this._requestWakeLock();
+        this._syncRxCameraControls(true);
         this._updateRxUIState();
         btnStartCam.style.display = 'none';
         btnStopCam.style.display = 'inline-block';
         Logger.info('RX', 'Optical video scanner started.');
         this._refreshCameraList();
       } catch (err) {
+        this.rxState = 'ERROR';
+        this._syncRxCameraControls(false);
+        this._updateRxUIState();
         Logger.error('RX', 'Camera permission error: ' + err.message);
         if (rxErrorBanner) {
           const msgEl = rxErrorBanner.querySelector ? rxErrorBanner.querySelector('[data-banner-message]') : null;
@@ -1007,6 +1021,7 @@ class AirgapApp {
     });
 
     btnTorch.addEventListener('click', async () => {
+      if (!this.scanner.isScanning) return;
       this._vibrate(10);
       const active = await this.scanner.toggleTorch();
       btnTorch.classList.toggle('active', active);
@@ -1017,10 +1032,25 @@ class AirgapApp {
     });
 
     btnInvert.addEventListener('click', () => {
+      if (!this.scanner.isScanning) return;
       this._vibrate(10);
       this.scanner.setInvertScanning(!this.scanner.isInverted);
       btnInvert.classList.toggle('active', this.scanner.isInverted);
     });
+
+    if (btnResetSession) {
+      btnResetSession.addEventListener('click', () => {
+        this._vibrate(15);
+        this._requestResetReceiverSession();
+      });
+    }
+
+    if (btnNewTransfer) {
+      btnNewTransfer.addEventListener('click', () => {
+        this._vibrate(15);
+        this._requestResetReceiverSession();
+      });
+    }
 
     camSelect.addEventListener('change', () => {
       if (this.scanner.isScanning) {
@@ -1042,6 +1072,7 @@ class AirgapApp {
             decodedCount++;
           } else {
             failedCount++;
+            Logger.warn('RX', `No valid QR code detected in uploaded snapshot: ${file.name}`);
           }
         } catch (err) {
           failedCount++;
@@ -1051,17 +1082,35 @@ class AirgapApp {
 
       e.target.value = '';
 
+      const total = files.length;
+      if (failedCount === 0 && decodedCount > 0) {
+        this._setRxSnapshotFeedback(
+          i18n.t('rxSnapshotDecodedAll', { decoded: decodedCount, total }),
+          'success'
+        );
+      } else if (decodedCount > 0 && failedCount > 0) {
+        this._setRxSnapshotFeedback(
+          i18n.t('rxSnapshotDecodedPartial', { decoded: decodedCount, failed: failedCount, total }),
+          'warning'
+        );
+      } else {
+        this._setRxSnapshotFeedback(
+          i18n.t('rxSnapshotDecodedNone', { failed: failedCount, total }),
+          'warning'
+        );
+      }
+
       const statusText = document.getElementById('rxStatusText');
       if (decodedCount === 0) {
-        const msg = i18n.t('rxSnapshotBatchZero', { total: files.length });
+        const msg = i18n.t('rxSnapshotBatchZero', { total });
         if (statusText) {
           statusText.textContent = msg;
           statusText.classList.add('status-warn');
         }
-        Logger.warn('RX', `No valid QR code detected in ${files.length} uploaded snapshot(s).`);
+        Logger.warn('RX', `No valid QR code detected in ${total} uploaded snapshot(s).`);
       } else {
         const msg = i18n.t('rxSnapshotBatchSummary', {
-          total: files.length,
+          total,
           decoded: decodedCount,
           failed: failedCount
         });
@@ -1122,10 +1171,57 @@ class AirgapApp {
     }
   }
 
+  _syncRxCameraControls(isScanning) {
+    const wrapper = typeof document.querySelector === 'function'
+      ? document.querySelector('#panel-rx .camera-wrapper')
+      : null;
+    if (wrapper) {
+      wrapper.classList.toggle('scanning', Boolean(isScanning));
+    }
+    const btnTorch = document.getElementById('btnTorchToggle');
+    const btnInvert = document.getElementById('btnInvertToggle');
+    if (btnTorch) {
+      btnTorch.disabled = !isScanning;
+      btnTorch.setAttribute('aria-disabled', String(!isScanning));
+      if (!isScanning) btnTorch.classList.remove('active');
+    }
+    if (btnInvert) {
+      btnInvert.disabled = !isScanning;
+      btnInvert.setAttribute('aria-disabled', String(!isScanning));
+      if (!isScanning) btnInvert.classList.remove('active');
+    }
+  }
+
+  _setRxSnapshotFeedback(message, variant) {
+    const el = document.getElementById('rxSnapshotFeedback');
+    if (!el) return;
+    if (!message || !variant) {
+      el.textContent = '';
+      el.className = 'snapshot-feedback';
+      return;
+    }
+    el.textContent = message;
+    el.className = `snapshot-feedback visible ${variant}`;
+  }
+
+  _requestResetReceiverSession() {
+    if (this.rxWorker) {
+      this.rxWorker.postMessage({ type: 'RESET_DECODER' });
+    } else {
+      this._onDecoderResetDone();
+    }
+  }
+
+  _onDecoderResetDone() {
+    this._resetReceiverState();
+    this._setRxSnapshotFeedback('', null);
+  }
+
   _stopReceiverCamera(nextState = 'STANDBY') {
     if (this.scanner) {
       this.scanner.stopCamera();
     }
+    this._syncRxCameraControls(false);
     this.rxState = nextState;
     const cameraWrapper = document.querySelector('.camera-wrapper');
     if (cameraWrapper) cameraWrapper.classList.remove('scanning');
@@ -1336,7 +1432,13 @@ class AirgapApp {
         Logger.warn('RX', `Corrupted optical frame dropped (#${this.rxDroppedCount}).`);
         break;
 
+      case 'DECODER_RESET_DONE':
+        this._onDecoderResetDone();
+        break;
+
       case 'DECODER_ERROR':
+        this.rxState = 'ERROR';
+        this._updateRxUIState();
         Logger.error('RX', 'Decoder error: ' + payload.error);
         break;
     }
@@ -1393,7 +1495,6 @@ class AirgapApp {
         this.rxLastMarkedCount = clampedResolved;
       }
     }
-
     const missing = totalBlocksK - resolvedCount;
     document.getElementById('rxTelemetrySolved').textContent = `${resolvedCount} / ${totalBlocksK} (${Math.round((resolvedCount / totalBlocksK) * 100)}%)`;
     document.getElementById('rxTelemetryMissing').textContent = missing;
@@ -1584,8 +1685,7 @@ class AirgapApp {
   }
 
   _onDecodingComplete(result) {
-    this._stopReceiverCamera('COMPLETED');
-    this._playChimeSuccess();
+    this._stopReceiverCamera(result.hashMatched ? 'COMPLETED_VERIFIED' : 'COMPLETED_MISMATCH');
 
     this.rxCompletedBlob = new Blob([result.reconstructedBuffer], { type: result.mimeType });
     this.rxCompletedName = result.fileName;
@@ -1593,11 +1693,44 @@ class AirgapApp {
     const banner = document.getElementById('rxCompletionBanner');
     const title = document.getElementById('rxCompletionTitle');
     const shaText = document.getElementById('rxCompletionSha');
+    const btnDownload = document.getElementById('btnDownloadReconstructed');
 
-    const statusMsg = i18n.t('rxStatusComplete');
-    title.textContent = statusMsg;
-    shaText.textContent = `SHA-256: ${result.sha256} ${result.hashMatched ? '✓ (Bit-Exact)' : '⚠️ (Mismatch)'}`;
-    banner.classList.add('active');
+    const statusMsg = result.hashMatched
+      ? i18n.t('rxStatusComplete')
+      : i18n.t('rxVerificationFailed');
+
+    if (result.hashMatched) {
+      this.rxState = 'COMPLETED_VERIFIED';
+      this._updateRxUIState({ silent: true });
+      this._playChimeSuccess();
+      if (banner) {
+        banner.classList.remove('mismatch');
+        banner.classList.add('active');
+      }
+      if (title) title.textContent = statusMsg;
+      if (shaText) shaText.textContent = `SHA-256: ${result.sha256} ✓ (Bit-Exact)`;
+      if (btnDownload) {
+        btnDownload.textContent = i18n.t('btnDownload');
+        btnDownload.classList.remove('btn-danger');
+      }
+      Logger.success('RX', `100% RECOVERY COMPLETE in ${(result.durationMs / 1000).toFixed(2)}s! SHA-256: ${result.sha256}`);
+    } else {
+      this.rxState = 'COMPLETED_MISMATCH';
+      this._updateRxUIState({ silent: true });
+      this._playErrorTone();
+      if (banner) {
+        banner.classList.add('active', 'mismatch');
+      }
+      if (title) title.textContent = statusMsg;
+      if (shaText) {
+        shaText.textContent = `Expected SHA-256: ${result.expectedSha256 || 'N/A'} | Actual SHA-256: ${result.sha256} ⚠️ (Mismatch)`;
+      }
+      if (btnDownload) {
+        btnDownload.textContent = i18n.t('btnDownloadUnverified');
+        btnDownload.classList.add('btn-danger');
+      }
+      Logger.error('RX', `CRITICAL SHA-256 MISMATCH! Expected: ${result.expectedSha256 || 'N/A'}, Actual: ${result.sha256}`);
+    }
 
     if (typeof AirgapA11y !== 'undefined') {
       const verification = result.hashMatched
@@ -1614,8 +1747,6 @@ class AirgapApp {
         AirgapA11y.announceAssertive(announceText, 'rx-complete', { forceRepeat: true });
       }
     }
-
-    Logger.success('RX', `100% RECOVERY COMPLETE in ${(result.durationMs / 1000).toFixed(2)}s! SHA-256: ${result.sha256}`);
   }
 
   _updateRxUIState(options) {
@@ -1630,8 +1761,14 @@ class AirgapApp {
       case 'RECEIVING':
         statusMsg = i18n.t('rxStatusReceiving');
         break;
-      case 'COMPLETED':
+      case 'COMPLETED_VERIFIED':
         statusMsg = i18n.t('rxStatusComplete');
+        break;
+      case 'COMPLETED_MISMATCH':
+        statusMsg = i18n.t('rxStatusMismatch');
+        break;
+      case 'ERROR':
+        statusMsg = i18n.t('rxStatusError');
         break;
     }
     if (statusText && statusMsg) {
