@@ -51,7 +51,7 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     btnStepNext: 'STEP +1',
     btnReset: 'RESET',
     txStatusIdle: 'Select a file, paste clipboard, or enter text to initialize the Rust/WASM RaptorQ encoder.',
-    txStatusEncoding: 'Packaging payload & initializing RaptorQ WASM encoder...',
+    txStatusEncoding: 'Packaging file & initializing RaptorQ WASM encoder...',
     txStatusReady: 'Ready to stream {packets} source blocks + unlimited RaptorQ repair packets.',
     txStatusStreaming: 'Streaming RaptorQ fountain codes at {fps} FPS. Receiver can join at any frame.',
     txStatusPaused: 'Paused at frame #{frame}.',
