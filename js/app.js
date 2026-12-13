@@ -31,6 +31,7 @@ class AirgapApp {
     // Receiver State
     this.rxState = 'STANDBY'; // STANDBY, SCANNING, RECEIVING, WAITING_FOR_MANIFEST, COMPLETED, VERIFICATION_FAILED, ERROR
     this.rxMeta = null;
+    this.rxFileId = null;
     this.rxStartTime = 0;
     this.rxPacketsHistory = [];
     this.rxCompletedBlob = null;
@@ -1315,6 +1316,7 @@ class AirgapApp {
     }
 
     this.rxMeta = null;
+    this.rxFileId = null;
     this.rxStartTime = 0;
     this.rxPacketsHistory = [];
     this.rxCompletedBlob = null;
@@ -1465,13 +1467,24 @@ class AirgapApp {
         this._resetReceiverState();
         break;
 
-      case 'MANIFEST_ACQUIRED':
+      case 'MANIFEST_ACQUIRED': {
         if (!payload || !this._isValidTotalBlocksK(payload.totalBlocksK)) {
           Logger.warn('RX', `Rejected manifest with invalid totalBlocksK: ${payload ? payload.totalBlocksK : payload}`);
           break;
         }
+        const isNewFile =
+          this.rxFileId !== null &&
+          payload.fileId !== undefined &&
+          this.rxFileId !== payload.fileId;
         this.rxMeta = payload;
-        if (!this.rxBlockMap || this.rxBlockMap.length !== payload.totalBlocksK) {
+        if (payload.fileId !== undefined) {
+          this.rxFileId = payload.fileId;
+        }
+        const resetConstellation =
+          !this.rxBlockMap ||
+          this.rxBlockMap.length !== payload.totalBlocksK ||
+          isNewFile;
+        if (resetConstellation) {
           this._cancelPendingRxTelemetry();
           this.rxBlockMap = new Uint8Array(payload.totalBlocksK);
           this.rxLastMarkedCount = 0;
@@ -1483,6 +1496,7 @@ class AirgapApp {
         }
         Logger.success('RX', `Manifest received: ${payload.fileName} (${AirgapUtilities.formatBytes(payload.fileSize)}, K=${payload.totalBlocksK})`);
         break;
+      }
 
       case 'DECODER_PROGRESS':
         this._scheduleRxTelemetryUpdate(payload);
@@ -1539,9 +1553,16 @@ class AirgapApp {
       0,
       Math.min(totalBlocksK, Number.isFinite(progress.resolvedCount) ? Math.floor(progress.resolvedCount) : 0)
     );
+    const isNewFile =
+      this.rxFileId !== null &&
+      progress.fileId !== undefined &&
+      this.rxFileId !== progress.fileId;
+    if (progress.fileId !== undefined) {
+      this.rxFileId = progress.fileId;
+    }
 
     if (!this.rxDirtyIndices) this.rxDirtyIndices = [];
-    if (!this.rxBlockMap || this.rxBlockMap.length !== totalBlocksK) {
+    if (!this.rxBlockMap || this.rxBlockMap.length !== totalBlocksK || isNewFile) {
       this.rxBlockMap = new Uint8Array(totalBlocksK);
       this.rxLastMarkedCount = 0;
       this.rxLastDrawnCount = 0;
@@ -1838,6 +1859,9 @@ class AirgapApp {
   _updateRxUIState(options) {
     const silent = options && options.silent;
     const statusText = document.getElementById('rxStatusText');
+    if (statusText && statusText.style) {
+      statusText.style.color = '';
+    }
     let statusMsg = '';
     switch (this.rxState) {
       case 'STANDBY':
@@ -1849,6 +1873,9 @@ class AirgapApp {
         break;
       case 'WAITING_FOR_MANIFEST':
         statusMsg = i18n.t('rxStatusWaitingManifest');
+        if (statusText && statusText.style) {
+          statusText.style.color = 'var(--neon-amber, #ffb703)';
+        }
         break;
       case 'COMPLETED':
       case 'COMPLETED_VERIFIED':
