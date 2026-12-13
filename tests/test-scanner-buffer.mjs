@@ -178,7 +178,8 @@ async function runTests() {
     );
     assert.deepEqual(decodeFrameCalls[1].transfer, [allocatedBuffers[1]]);
 
-    env.scanner.destroy();
+    env.scanner.stopCamera();
+    env.worker.terminate();
     console.log('✅ PASSED');
     passed++;
   }
@@ -222,7 +223,8 @@ async function runTests() {
     assert.equal(result.backend, 'Rust/WASM (rqrr)');
     assert.equal(result.durationMs, 2.5);
 
-    env.scanner.destroy();
+    env.scanner.stopCamera();
+    env.worker.terminate();
     console.log('✅ PASSED');
     passed++;
   }
@@ -276,7 +278,8 @@ async function runTests() {
     assert.equal(result.text, 'AG1:IMAGEFILE');
     assert.equal(result.backend, 'BarcodeDetector');
 
-    env.scanner.destroy();
+    env.scanner.stopCamera();
+    env.worker.terminate();
     console.log('✅ PASSED');
     passed++;
   }
@@ -340,7 +343,8 @@ async function runTests() {
     const res = await decodePromise;
     assert.equal(res.text, null);
 
-    env.scanner.destroy();
+    env.scanner.stopCamera();
+    env.worker.terminate();
     console.log('✅ PASSED');
     passed++;
   }
