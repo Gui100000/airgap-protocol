@@ -1,3 +1,5 @@
+import { appI18n } from './i18n.ts';
+import { showToast } from './toast.ts';
 import type {
   EccLevel,
   EncodeWorkerRequest,
@@ -6,11 +8,15 @@ import type {
   TransferableQrFrame,
   TxMetadata,
 } from './types.ts';
+import { createZipBundle } from './zip.ts';
 
 const LOOKAHEAD_CAPACITY = 16;
 const LOOKAHEAD_LOW_WATER = 8;
 const LOOKAHEAD_BATCH_SIZE = 4;
 const LOOKAHEAD_RAMP_BATCH_SIZE = 2;
+
+const MAX_TX_BYTES = 100 * 1024 * 1024;
+const WARN_TX_BYTES = 30 * 1024 * 1024;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -43,6 +49,8 @@ export class TransmitterController {
   private ctx: CanvasRenderingContext2D;
 
   private metaCard: HTMLElement;
+  private fileListSection: HTMLElement | null;
+  private fileListContainer: HTMLElement | null;
   private metaFilename: HTMLElement;
   private metaMime: HTMLElement;
   private metaSize: HTMLElement;
@@ -52,6 +60,10 @@ export class TransmitterController {
 
   private fpsSlider: HTMLInputElement;
   private fpsValue: HTMLElement;
+  private fpsWarning: HTMLElement | null;
+  private sizeErrorBanner: HTMLElement | null;
+  private sizeErrorDismiss: HTMLButtonElement | null;
+  private sizeWarningBanner: HTMLElement | null;
   private chunkSelect: HTMLSelectElement;
   private eccSelect: HTMLSelectElement;
 
@@ -66,11 +78,11 @@ export class TransmitterController {
   private statRate: HTMLElement;
   private statQrDim: HTMLElement;
 
+  private selectedFiles: File[] = [];
   private worker: Worker;
   private generation = 0;
   private encoderReady = false;
   private resumeAfterInit = false;
-
   private currentFile: { bytes: Uint8Array; name: string; mime: string } | null = null;
   private metadata: TxMetadata | null = null;
 
@@ -106,6 +118,8 @@ export class TransmitterController {
     this.ctx = ctx;
 
     this.metaCard = document.getElementById('txMetaCard') as HTMLElement;
+    this.fileListSection = document.getElementById('txFileListSection');
+    this.fileListContainer = document.getElementById('txFileListContainer');
     this.metaFilename = document.getElementById('txMetaFilename') as HTMLElement;
     this.metaMime = document.getElementById('txMetaMime') as HTMLElement;
     this.metaSize = document.getElementById('txMetaSize') as HTMLElement;
@@ -115,6 +129,10 @@ export class TransmitterController {
 
     this.fpsSlider = document.getElementById('txFpsSlider') as HTMLInputElement;
     this.fpsValue = document.getElementById('txFpsValue') as HTMLElement;
+    this.fpsWarning = document.getElementById('txFpsWarning');
+    this.sizeErrorBanner = document.getElementById('txSizeErrorBanner');
+    this.sizeErrorDismiss = document.getElementById('txSizeErrorDismiss') as HTMLButtonElement | null;
+    this.sizeWarningBanner = document.getElementById('txSizeWarningBanner');
     this.chunkSelect = document.getElementById('txChunkSelect') as HTMLSelectElement;
     this.eccSelect = document.getElementById('txEccSelect') as HTMLSelectElement;
 
@@ -145,6 +163,7 @@ export class TransmitterController {
     };
 
     this.targetFps = Number(this.fpsSlider.value) || 10;
+    this.updateFpsWarning();
     this.bindEvents();
     this.drawIdlePlaceholder();
   }
@@ -155,9 +174,10 @@ export class TransmitterController {
 
   private bindEvents(): void {
     this.fileInput.addEventListener('change', () => {
-      const file = this.fileInput.files?.[0];
-      if (file) {
-        void this.loadFile(file);
+      const files = this.fileInput.files ? Array.from(this.fileInput.files) : [];
+      this.fileInput.value = '';
+      if (files.length > 0) {
+        void this.loadFiles(files);
       }
     });
 
@@ -171,36 +191,57 @@ export class TransmitterController {
     this.dropzone.addEventListener('drop', (e) => {
       e.preventDefault();
       this.dropzone.classList.remove('dragover');
-      const file = e.dataTransfer?.files?.[0];
-      if (file) {
-        void this.loadFile(file);
+      const files = e.dataTransfer?.files;
+      if (!files || files.length === 0) {
+        this.statusText.textContent =
+          'No file detected in drop. Drop file(s), click to browse, or paste (Ctrl+V).';
+        return;
       }
+      void this.loadFiles(Array.from(files));
     });
 
     // Support Ctrl+V / Cmd+V clipboard paste when TX tab is active
     window.addEventListener('paste', (e) => {
       const txPanel = document.getElementById('panel-tx');
       if (!txPanel || !txPanel.classList.contains('active')) return;
-      const itemFile = e.clipboardData?.files?.[0];
-      if (itemFile) {
-        void this.loadFile(itemFile);
+      if (this.isPlaying) {
+        this.statusText.textContent =
+          'Stream is active — pause the QR stream before pasting new content.';
+        return;
+      }
+      const itemFiles = e.clipboardData?.files;
+      if (itemFiles && itemFiles.length > 0) {
+        void this.loadFiles(Array.from(itemFiles));
         return;
       }
       const text = e.clipboardData?.getData('text/plain');
       if (text && text.length > 0) {
+        this.selectedFiles = [];
         const bytes = new TextEncoder().encode(text);
         void this.loadBytes(bytes, 'clipboard.txt', 'text/plain');
+        return;
       }
+      this.statusText.textContent =
+        'Clipboard does not contain a supported file or plain text.';
     });
 
     this.fpsSlider.addEventListener('input', () => {
       this.targetFps = Number(this.fpsSlider.value) || 10;
       this.fpsValue.textContent = `${this.targetFps} FPS`;
+      this.updateFpsWarning();
       if (this.isPlaying) {
         this.restartTimer();
       }
       this.updateThroughputEstimate();
     });
+
+    if (this.sizeErrorDismiss && this.sizeErrorBanner) {
+      this.sizeErrorDismiss.addEventListener('click', () => {
+        if (this.sizeErrorBanner) {
+          this.sizeErrorBanner.style.display = 'none';
+        }
+      });
+    }
 
     const rebuildEncoder = () => {
       if (this.currentFile) {
@@ -246,21 +287,146 @@ export class TransmitterController {
     });
   }
 
+  private updateFpsWarning(): void {
+    if (!this.fpsWarning) return;
+    this.fpsWarning.style.display = this.targetFps > 25 ? 'block' : 'none';
+  }
+
+  private showSizeError(byteSize: number): void {
+    const formatted = formatBytes(byteSize);
+    const bannerMsg = appI18n.t('errorOver100Mb', { size: formatted });
+    const toastMsg = appI18n.t('toastUploadSkipped', { size: formatted });
+
+    if (this.sizeErrorBanner) {
+      const msgEl = this.sizeErrorBanner.querySelector<HTMLElement>('[data-banner-message]');
+      if (msgEl) {
+        msgEl.textContent = bannerMsg;
+      } else {
+        this.sizeErrorBanner.textContent = bannerMsg;
+      }
+      this.sizeErrorBanner.style.display = 'flex';
+    }
+    this.fileInput.value = '';
+    showToast(toastMsg, 'error');
+  }
+
+  private clearSizeBanners(): void {
+    if (this.sizeErrorBanner) this.sizeErrorBanner.style.display = 'none';
+    if (this.sizeWarningBanner) this.sizeWarningBanner.style.display = 'none';
+  }
+
   async loadFile(file: File): Promise<void> {
-    const buffer = await file.arrayBuffer();
-    await this.loadBytes(
-      new Uint8Array(buffer),
-      file.name,
-      file.type || 'application/octet-stream',
-    );
+    await this.loadFiles([file]);
+  }
+
+  async loadFiles(files: File[]): Promise<void> {
+    if (files.length === 0) return;
+
+    const totalSize = files.reduce((sum, f) => sum + f.size, 0);
+    if (totalSize > MAX_TX_BYTES) {
+      this.showSizeError(totalSize);
+      return;
+    }
+
+    this.selectedFiles = [...files];
+
+    if (files.length === 1) {
+      const file = files[0];
+      const buffer = await file.arrayBuffer();
+      await this.loadBytes(
+        new Uint8Array(buffer),
+        file.name,
+        file.type || 'application/octet-stream',
+      );
+      return;
+    }
+
+    this.pause();
+    this.statusText.textContent = `Packing ${files.length} files into standard Store-mode ZIP archive...`;
+    const zipBytes = await createZipBundle(files);
+    const bundleName = `bundle_${files.length}_files.zip`;
+    await this.loadBytes(zipBytes, bundleName, 'application/zip');
+  }
+
+  private removeSelectedFileAt(index: number): void {
+    const remaining = this.selectedFiles.filter((_, idx) => idx !== index);
+    if (remaining.length === 0) {
+      this.reset();
+    } else {
+      void this.loadFiles(remaining);
+    }
+  }
+
+  private renderSelectedFileList(): void {
+    if (!this.fileListContainer || !this.fileListSection) return;
+    this.fileListContainer.textContent = '';
+    if (this.selectedFiles.length <= 1) {
+      this.fileListSection.style.display = 'none';
+      return;
+    }
+
+    this.selectedFiles.forEach((file, idx) => {
+      const row = document.createElement('div');
+      row.className = 'file-list-item';
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'file-list-name';
+      nameSpan.setAttribute('title', file.name);
+      nameSpan.textContent = file.name;
+
+      const sizeSpan = document.createElement('span');
+      sizeSpan.className = 'file-list-size';
+      sizeSpan.textContent = formatBytes(file.size);
+
+      const removeBtn = document.createElement('button');
+      removeBtn.className = 'btn-remove-file';
+      removeBtn.setAttribute('type', 'button');
+      removeBtn.setAttribute('title', 'Remove file');
+      removeBtn.setAttribute('aria-label', `Remove ${file.name}`);
+      removeBtn.textContent = '✕';
+      removeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.removeSelectedFileAt(idx);
+      });
+
+      row.appendChild(nameSpan);
+      row.appendChild(sizeSpan);
+      row.appendChild(removeBtn);
+      this.fileListContainer!.appendChild(row);
+    });
+
+    this.fileListSection.style.display = 'block';
   }
 
   async loadBytes(bytes: Uint8Array, name: string, mime: string): Promise<void> {
+    if (bytes.byteLength > MAX_TX_BYTES) {
+      this.showSizeError(bytes.byteLength);
+      return;
+    }
+
+    this.clearSizeBanners();
+    if (bytes.byteLength > WARN_TX_BYTES && this.sizeWarningBanner) {
+      const msgEl = this.sizeWarningBanner.querySelector<HTMLElement>('[data-banner-message]');
+      const warnText = appI18n.t('warnOver30Mb');
+      if (msgEl) {
+        msgEl.textContent = warnText;
+      } else {
+        this.sizeWarningBanner.textContent = warnText;
+      }
+      this.sizeWarningBanner.style.display = 'flex';
+    }
+
     this.resumeAfterInit = false;
     this.pause();
     this.currentFile = { bytes, name, mime };
     this.statusText.textContent = 'Packaging file & initializing RaptorQ WASM encoder...';
     await this.initializeEncoder();
+  }
+
+  async retryPendingFile(): Promise<void> {
+    if (this.currentFile && !this.encoderReady) {
+      await this.initializeEncoder();
+    }
   }
 
   private initializeEncoder(): Promise<boolean> {
@@ -471,6 +637,7 @@ export class TransmitterController {
 
   private renderMetadata(meta: TxMetadata): void {
     this.metaCard.style.display = 'block';
+    this.renderSelectedFileList();
     this.metaFilename.textContent = meta.filename;
     this.metaMime.textContent = meta.mimeType;
     this.metaSize.textContent = `${formatBytes(meta.originalSize)} (${meta.originalSize.toLocaleString()} B)`;
@@ -555,11 +722,19 @@ export class TransmitterController {
       type: 'dispose',
       generation,
     });
+    this.selectedFiles = [];
 
     this.currentFile = null;
     this.metadata = null;
     this.currentIndex = 0;
     this.fileInput.value = '';
+    if (this.fileListContainer) {
+      this.fileListContainer.textContent = '';
+    }
+    if (this.fileListSection) {
+      this.fileListSection.style.display = 'none';
+    }
+    this.clearSizeBanners();
     this.metaCard.style.display = 'none';
     this.btnStartPause.disabled = true;
     this.btnStepPrev.disabled = true;
