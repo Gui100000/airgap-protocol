@@ -46,6 +46,13 @@ class AirgapApp {
     this.wakeLock = null;
 
     // Audio & Preferences
+    this.storageKeys = {
+      theme: 'airgap_theme',
+      sound: 'airgap_sound',
+      volume: 'airgap_volume'
+    };
+    this.allowedThemes = ['default', 'matrix', 'amber', 'crimson'];
+    this.theme = 'default';
     this.audioEnabled = false;
     this.audioVolume = 0.30;
     this.audioCtx = null;
@@ -159,6 +166,9 @@ class AirgapApp {
     // Initialize i18n
     i18n.init();
     this._bindI18nButtons();
+
+    // Load persisted user preferences (theme, sound, volume)
+    this._loadPreferences();
 
     // Initialize Web Workers
     this._initWorkers();
@@ -1357,6 +1367,11 @@ class AirgapApp {
     const drawW = Math.max(1, cellW - 2);
     const drawH = Math.max(1, cellH - 2);
 
+    const computedAccent = (typeof getComputedStyle === 'function' && document.body)
+      ? getComputedStyle(document.body).getPropertyValue('--neon-cyan').trim()
+      : '';
+    const fountainColor = computedAccent || '#00f0ff';
+
     const drawCell = (b) => {
       const col = b % cols;
       const row = Math.floor(b / cols);
@@ -1382,7 +1397,7 @@ class AirgapApp {
       if (state === 1) {
         ctx.fillStyle = '#39ff14';
       } else if (state === 2) {
-        ctx.fillStyle = '#00f0ff';
+        ctx.fillStyle = fountainColor;
       } else {
         ctx.fillStyle = '#1c2128';
       }
@@ -1773,6 +1788,53 @@ class AirgapApp {
   // ==========================================
   // SETTINGS & LOGS
   // ==========================================
+  _loadPreferences() {
+    let storedTheme = null;
+    let storedSound = null;
+    let storedVolume = null;
+
+    try {
+      storedTheme = localStorage.getItem(this.storageKeys.theme);
+      storedSound = localStorage.getItem(this.storageKeys.sound);
+      storedVolume = localStorage.getItem(this.storageKeys.volume);
+    } catch (e) {
+      // Restricted browser mode: fall back to safe defaults
+    }
+
+    this.theme = (typeof storedTheme === 'string' && this.allowedThemes.includes(storedTheme))
+      ? storedTheme
+      : 'default';
+
+    if (storedSound === 'true') {
+      this.audioEnabled = true;
+    } else if (storedSound === 'false') {
+      this.audioEnabled = false;
+    } else {
+      this.audioEnabled = false;
+    }
+
+    let volumePercent = 30;
+    if (typeof storedVolume === 'string' && storedVolume.trim() !== '') {
+      const parsed = Number(storedVolume);
+      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 100) {
+        volumePercent = Math.round(parsed);
+      }
+    }
+    this.audioVolume = volumePercent / 100;
+
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.setAttribute('data-theme', this.theme);
+    }
+  }
+
+  _savePreference(key, value) {
+    try {
+      localStorage.setItem(key, String(value));
+    } catch (e) {
+      // Ignore storage errors in restricted browser modes
+    }
+  }
+
   _bindSettingsAndLogs() {
     const themeSelect = document.getElementById('prefThemeSelect');
     const soundToggle = document.getElementById('prefSoundToggle');
@@ -1782,40 +1844,71 @@ class AirgapApp {
     const btnExportLogs = document.getElementById('btnExportLogs');
     const logFilter = document.getElementById('logsFilterSelect');
 
-    themeSelect.addEventListener('change', (e) => {
-      this._vibrate(10);
-      document.body.setAttribute('data-theme', e.target.value);
-    });
-
-    soundToggle.addEventListener('change', (e) => {
-      this._vibrate(10);
-      this.audioEnabled = e.target.checked;
-    });
-
-    if (volumeSlider) {
-      volumeSlider.addEventListener('input', (e) => {
-        this.audioVolume = parseInt(e.target.value, 10) / 100;
-        if (volumeVal) volumeVal.textContent = `${e.target.value}%`;
+    // Sync DOM controls with loaded preferences
+    const volumePercent = Math.round(this.audioVolume * 100);
+    if (themeSelect) {
+      themeSelect.value = this.theme;
+      themeSelect.addEventListener('change', (e) => {
+        this._vibrate(10);
+        const nextTheme = this.allowedThemes.includes(e.target.value) ? e.target.value : 'default';
+        this.theme = nextTheme;
+        if (document.body) {
+          document.body.setAttribute('data-theme', nextTheme);
+        }
+        this._savePreference(this.storageKeys.theme, nextTheme);
+        if (this.rxBlockMap) {
+          this._renderConstellation(true);
+        }
       });
     }
 
-    btnClearLogs.addEventListener('click', () => {
-      this._vibrate(15);
-      if (confirm(i18n.t('confirmClearLogs'))) {
-        Logger.clear();
-      }
-    });
+    if (soundToggle) {
+      soundToggle.checked = this.audioEnabled;
+      soundToggle.addEventListener('change', (e) => {
+        this._vibrate(10);
+        this.audioEnabled = Boolean(e.target.checked);
+        this._savePreference(this.storageKeys.sound, this.audioEnabled);
+      });
+    }
 
-    btnExportLogs.addEventListener('click', () => {
-      this._vibrate(15);
-      const details = Logger.downloadLogFile();
-      this.showToast(i18n.t('exportLogSuccess', { lines: details.linesCount, sizeKB: details.sizeKB, format: details.format }), 'success');
-    });
+    if (volumeVal) {
+      volumeVal.textContent = `${volumePercent}%`;
+    }
 
-    logFilter.addEventListener('change', () => {
-      this._vibrate(10);
-      this._refreshLogViewer();
-    });
+    if (volumeSlider) {
+      volumeSlider.value = String(volumePercent);
+      volumeSlider.addEventListener('input', (e) => {
+        const parsed = parseInt(e.target.value, 10);
+        const safePercent = (Number.isFinite(parsed) && parsed >= 0 && parsed <= 100) ? parsed : 30;
+        this.audioVolume = safePercent / 100;
+        if (volumeVal) volumeVal.textContent = `${safePercent}%`;
+        this._savePreference(this.storageKeys.volume, safePercent);
+      });
+    }
+
+    if (btnClearLogs) {
+      btnClearLogs.addEventListener('click', () => {
+        this._vibrate(15);
+        if (confirm(i18n.t('confirmClearLogs'))) {
+          Logger.clear();
+        }
+      });
+    }
+
+    if (btnExportLogs) {
+      btnExportLogs.addEventListener('click', () => {
+        this._vibrate(15);
+        const details = Logger.downloadLogFile();
+        this.showToast(i18n.t('exportLogSuccess', { lines: details.linesCount, sizeKB: details.sizeKB, format: details.format }), 'success');
+      });
+    }
+
+    if (logFilter) {
+      logFilter.addEventListener('change', () => {
+        this._vibrate(10);
+        this._refreshLogViewer();
+      });
+    }
   }
 
   _initLogViewer() {
