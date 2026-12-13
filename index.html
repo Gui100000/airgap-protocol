@@ -25,14 +25,19 @@
         <div class="brand-sub">Rust/WASM RaptorQ · LZ4 · SHA-256</div>
       </div>
     </div>
-    <span id="pwaOfflineBadge" class="offline-badge" data-state="loading">CACHING ASSETS...</span>
+    <div class="header-actions">
+      <span id="pwaOfflineBadge" class="offline-badge" data-state="loading">CACHING ASSETS...</span>
+      <button id="langToggleBtn" class="lang-toggle" type="button" aria-label="Toggle language">EN</button>
+    </div>
   </header>
 
+  <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="false"></div>
+
   <nav class="tab-bar" role="tablist" aria-label="Transfer Mode">
-    <button class="tab-btn active" role="tab" aria-selected="true" data-tab="tx">
+    <button class="tab-btn active" role="tab" aria-selected="true" data-tab="tx" data-i18n="tabTx">
       Transmitter (TX)
     </button>
-    <button class="tab-btn" role="tab" aria-selected="false" data-tab="rx">
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="rx" data-i18n="tabRx">
       Receiver (RX)
     </button>
   </nav>
@@ -100,13 +105,26 @@
             Packages any file with metadata + SHA-256, compresses with LZ4, and emits an endless RaptorQ fountain QR stream.
           </p>
 
+          <div id="txSizeErrorBanner" class="inline-banner inline-banner-error" role="alert" style="display: none">
+            <span class="banner-text" data-banner-message></span>
+            <button id="txSizeErrorDismiss" class="banner-dismiss" type="button" aria-label="Dismiss error">×</button>
+          </div>
+
+          <div id="txSizeWarningBanner" class="inline-banner inline-banner-warn" role="status" style="display: none">
+            <span class="banner-text" data-banner-message></span>
+          </div>
+
           <div id="txDropzone" class="dropzone">
-            <input type="file" id="txFileInput" aria-label="Select file to transmit" />
-            <div class="dropzone-title">Drop any file here, click to browse, or paste (Ctrl+V)</div>
-            <div class="dropzone-hint">Any file type · 100% client-side in Rust/WebAssembly</div>
+            <input type="file" id="txFileInput" multiple aria-label="Select file(s) to transmit" />
+            <div class="dropzone-title">Drop file(s) here, click to browse, or paste (Ctrl+V)</div>
+            <div class="dropzone-hint">Single or multiple files (auto-packed as .zip) · up to 30 MB recommended, max 100 MB · 100% client-side in Rust/WebAssembly</div>
           </div>
 
           <div id="txMetaCard" class="meta-card">
+            <div id="txFileListSection" class="tx-file-list-section" style="display: none;">
+              <div class="tx-file-list-heading">Files in Transfer Bundle</div>
+              <div id="txFileListContainer" class="file-list-container"></div>
+            </div>
             <div class="meta-row">
               <span class="meta-label">Filename</span>
               <span id="txMetaFilename" class="meta-val">—</span>
@@ -146,6 +164,9 @@
               max="30"
               value="10"
             />
+            <p id="txFpsWarning" class="fps-warning" data-i18n="txHighFpsWarning" style="display: none">
+              Warning: &gt;25 FPS is not recommended on smartphones with slower cameras.
+            </p>
           </div>
 
           <div class="controls-two-col">
@@ -213,15 +234,18 @@
     <section id="panel-rx" class="tab-panel" role="tabpanel">
       <div class="hud-grid">
         <div class="hud-card">
-          <h2 class="card-title">Optical Receiver (RX)</h2>
-          <p class="card-subtitle">
+          <h2 class="card-title" data-i18n="rxTitle">Optical Receiver (RX)</h2>
+          <p class="card-subtitle" data-i18n="rxSubtitle">
             Scans animated QR frames in a dedicated Web Worker. Join at any point — dropped frames never require restarting.
           </p>
 
           <div id="rxCameraStage" class="camera-stage" data-camera-state="idle">
             <video id="rxVideo" playsinline autoplay muted></video>
             <div class="camera-reticle-overlay">
-              <div class="camera-reticle">
+              <div id="rxCameraReticle" class="camera-reticle">
+                <div id="rxCameraStoppedOverlay" class="camera-stopped-overlay" data-i18n="rxCameraAutoStopped">
+                  Camera auto-stopped at 100%
+                </div>
                 <div id="rxScanline" class="scanline"></div>
               </div>
             </div>
@@ -280,44 +304,60 @@
           </div>
 
           <div class="control-group">
-            <label class="control-label" for="rxBackendSelect">QR Decoder Backend</label>
+            <label class="control-label" for="rxBackendSelect" data-i18n="rxBackendLabel">QR Decoder Backend</label>
             <select id="rxBackendSelect" class="select-input">
               <option value="auto" selected>Hybrid: BarcodeDetector → Rust/WASM (rqrr)</option>
               <option value="wasm">Force Rust/WASM (rqrr)</option>
             </select>
           </div>
 
-          <button id="rxBtnStartCam" class="btn-primary">START CAMERA SCANNER</button>
-          <button id="rxBtnStopCam" class="btn-primary btn-danger" style="display: none">
+          <div id="rxErrorBanner" class="inline-banner inline-banner-error rx-error-banner" role="alert" style="display: none">
+            <div class="rx-error-body">
+              <span class="banner-text" data-banner-message data-i18n="errorCameraHttpsGuidance">
+                Camera unavailable or permission denied. Ensure this page is served over HTTPS (or localhost) and camera access is allowed, or upload a QR snapshot image instead.
+              </span>
+            </div>
+            <div class="rx-error-actions">
+              <button id="rxBtnErrorSnapshot" type="button" class="btn-secondary btn-inline-action" data-i18n="btnUseSnapshotFallback">
+                Upload QR Snapshot Instead
+              </button>
+            </div>
+          </div>
+
+          <button id="rxBtnStartCam" class="btn-primary" data-i18n="rxStartCam">START CAMERA SCANNER</button>
+          <button id="rxBtnStopCam" class="btn-primary btn-danger" style="display: none" data-i18n="rxStopCam">
             STOP CAMERA
           </button>
 
           <div class="btn-row two-col">
-            <button id="rxBtnTorch" class="btn-secondary" disabled>TORCH</button>
-            <button id="rxBtnReset" class="btn-secondary">RESET SESSION</button>
+            <button id="rxBtnTorch" class="btn-secondary" disabled data-i18n="rxTorch">TORCH / FLASH</button>
+            <button id="rxBtnReset" class="btn-secondary" data-i18n="rxResetBtn">RESET / NEW TRANSFER</button>
           </div>
 
           <label class="btn-secondary snapshot-label">
-            Decode QR Snapshot Image(s)
+            <span data-i18n="rxUploadSnapshot">Upload QR Snapshot / Image</span>
             <input type="file" id="rxSnapshotInput" accept="image/*" multiple style="display: none" />
           </label>
+          <p id="rxSnapshotSummary" class="snapshot-summary" data-i18n="rxSnapshotHint">
+            Select one or more QR photos to decode without a camera
+          </p>
 
-          <p id="rxStatusText" class="status-line">
+          <p id="rxStatusText" class="status-line" data-i18n="rxStatusWaiting">
             Camera ready. Start the camera scanner or decode QR snapshot images.
           </p>
         </div>
 
         <div class="hud-card">
-          <h3 class="card-title">Reconstruction Telemetry</h3>
-          <p class="card-subtitle">Real-time RaptorQ fountain decoding &amp; SHA-256 verification.</p>
+          <h3 class="card-title" data-i18n="rxTelemetryTitle">Reconstruction Telemetry</h3>
+          <p class="card-subtitle" data-i18n="rxTelemetrySubtitle">Real-time RaptorQ fountain decoding &amp; SHA-256 verification.</p>
 
           <div class="backend-bar">
-            <span>Active Decoder:</span>
+            <span data-i18n="rxActiveDecoder">Active Decoder:</span>
             <span id="rxBackendBadge" class="backend-pill" data-backend="wasm">Initializing...</span>
           </div>
 
           <div class="progress-header">
-            <span>Reconstruction Progress</span>
+            <span data-i18n="rxProgressHeading">Reconstruction Progress</span>
             <strong id="rxProgressLabel">0%</strong>
           </div>
           <div class="progress-track">
@@ -326,26 +366,49 @@
 
           <div class="telemetry-grid">
             <div class="telemetry-box">
-              <div class="telemetry-label">Scan Rate</div>
+              <div class="telemetry-label" data-i18n="rxStatScanRate">Scan Rate</div>
               <div id="rxStatScanFps" class="telemetry-val">0 FPS</div>
             </div>
             <div class="telemetry-box">
-              <div class="telemetry-label">Unique Packets</div>
+              <div class="telemetry-label" data-i18n="rxStatUnique">Unique Packets</div>
               <div id="rxStatUnique" class="telemetry-val">0 / 0</div>
             </div>
             <div class="telemetry-box">
-              <div class="telemetry-label">Duplicates Ignored</div>
+              <div class="telemetry-label" data-i18n="rxStatDuplicates">Duplicates Ignored</div>
               <div id="rxStatDuplicates" class="telemetry-val">0</div>
             </div>
             <div class="telemetry-box">
-              <div class="telemetry-label">Session ID</div>
+              <div class="telemetry-label" data-i18n="rxStatSession">Session ID</div>
               <div id="rxStatSession" class="telemetry-val">—</div>
             </div>
           </div>
 
+          <div class="constellation-section">
+            <div class="constellation-title" data-i18n="rxConstellationTitle">
+              Fountain Block Constellation (GF(2) Matrix)
+            </div>
+            <div class="constellation-stage">
+              <canvas id="rxConstellationCanvas" aria-label="Fountain Block Constellation Matrix"></canvas>
+            </div>
+            <div class="constellation-legend">
+              <span class="legend-item">
+                <span class="legend-dot dot-systematic"></span>
+                <span data-i18n="legendSystematic">Systematic (Raw)</span>
+              </span>
+              <span class="legend-item">
+                <span class="legend-dot dot-fountain"></span>
+                <span data-i18n="legendFountain">Fountain (Repaired)</span>
+              </span>
+              <span class="legend-item">
+                <span class="legend-dot dot-pending"></span>
+                <span data-i18n="legendMissing">Pending / Missing</span>
+              </span>
+            </div>
+          </div>
+
           <div id="rxCompletionCard" class="completion-card">
-            <div class="completion-header">SHA-256 VERIFIED — BIT-EXACT RECONSTRUCTION</div>
-            <div class="meta-card" style="display: block; margin-bottom: 12px;">
+            <div class="completion-header" data-i18n="rxCompletionHeader">100% RECONSTRUCTION COMPLETE! SHA-256 VERIFIED</div>
+            <div id="rxCompletionMeta" class="meta-card" style="display: block; margin-bottom: 12px;">
               <div class="meta-row">
                 <span class="meta-label">Filename</span>
                 <span id="rxCompletionFile" class="meta-val">—</span>
@@ -362,6 +425,10 @@
                 <span class="meta-label">SHA-256</span>
                 <span id="rxCompletionSha" class="meta-val">—</span>
               </div>
+            </div>
+            <div id="rxExtractedSection" class="rx-extracted-section" style="display: none;">
+              <div id="rxExtractedHeading" class="rx-extracted-heading"></div>
+              <div id="rxExtractedFileList" class="rx-extracted-list"></div>
             </div>
             <div id="rxTextPreviewSection" class="text-preview-section" style="display: none;">
               <div class="text-preview-header">
@@ -394,7 +461,10 @@
                   <polyline points="7 10 12 15 17 10"></polyline>
                   <line x1="12" y1="15" x2="12" y2="3"></line>
                 </svg>
-                <span id="rxBtnDownloadLabel">DOWNLOAD RECONSTRUCTED FILE</span>
+                <span id="rxBtnDownloadLabel" data-i18n="rxDownloadBtn">SAVE RECONSTRUCTED FILE</span>
+              </button>
+              <button id="rxBtnNewTransfer" class="btn-secondary completion-btn" type="button" data-i18n="rxNewTransferBtn">
+                NEW TRANSFER
               </button>
             </div>
           </div>

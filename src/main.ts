@@ -1,4 +1,5 @@
 import { registerSW } from 'virtual:pwa-register';
+import { appI18n } from './i18n.ts';
 import { ReceiverController } from './receiver.ts';
 import './styles.css';
 import { TransmitterController } from './transmitter.ts';
@@ -55,7 +56,7 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
 
   const activate = (tab: string) => {
     if (tab !== 'tx') tx.pause();
-    if (tab !== 'rx') rx.stopCamera('tab-hidden');
+    if (tab !== 'rx' && rx.getRxState() !== 'COMPLETED') rx.stopCamera('tab-hidden');
 
     buttons.forEach((btn) => {
       const isActive = btn.dataset.tab === tab;
@@ -73,6 +74,41 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
       if (tab) activate(tab);
     });
   });
+}
+
+function setupLanguageToggle(): void {
+  appI18n.init();
+  const langBtn = document.getElementById('langToggleBtn');
+  if (!langBtn) return;
+
+  langBtn.textContent = appI18n.currentLang.toUpperCase();
+  langBtn.addEventListener('click', () => {
+    const next = appI18n.currentLang === 'en' ? 'it' : 'en';
+    appI18n.setLanguage(next);
+    langBtn.textContent = next.toUpperCase();
+    window.dispatchEvent(new CustomEvent('airgap:langchange', { detail: next }));
+  });
+}
+
+function syncTopNavHeight(): void {
+  const topNav = document.querySelector<HTMLElement>('.top-nav');
+  if (!topNav) return;
+
+  const updateHeight = () => {
+    const height = Math.ceil(topNav.getBoundingClientRect().height);
+    if (height > 0) {
+      document.documentElement.style.setProperty('--top-nav-height', `${height}px`);
+    }
+  };
+
+  updateHeight();
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(topNav);
+  } else {
+    window.addEventListener('resize', updateHeight);
+  }
 }
 
 function formatWasmFailureMessage(err: unknown): string {
@@ -164,7 +200,9 @@ function setupEngineStatusBanner(tx: TransmitterController, rx: ReceiverControll
 }
 
 function bootstrap(): void {
+  syncTopNavHeight();
   setupOfflineBadge();
+  setupLanguageToggle();
 
   const tx = new TransmitterController();
   const rx = new ReceiverController();

@@ -76,6 +76,7 @@ export interface IngestStatus {
   progress: number;
   complete: boolean;
   isRepair: boolean;
+  blockStates: number[];
 }
 
 export interface ReconstructedFile {
