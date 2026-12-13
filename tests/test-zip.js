@@ -9,8 +9,6 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { AirgapUtilities } = require('../js/utilities.js');
-const { I18N_DICTIONARY } = require('../js/i18n.js');
 
 let passedTests = 0;
 let failedTests = 0;
@@ -34,7 +32,7 @@ function bytesEqual(a, b) {
  * (bypassing createZipBundle's disambiguation) to test path-traversal sanitization
  * and error handling in extractZipBundle.
  */
-function buildRawZip(rawEntries) {
+function buildRawZip(rawEntries, crc32Fn) {
   const encoder = new TextEncoder();
   const parts = [];
   const meta = [];
@@ -43,7 +41,7 @@ function buildRawZip(rawEntries) {
   for (const e of rawEntries) {
     const nameBytes = encoder.encode(e.name);
     const data = e.data instanceof Uint8Array ? e.data : encoder.encode(e.data);
-    const crc = e.crcOverride !== undefined ? e.crcOverride : AirgapUtilities._crc32(data);
+    const crc = e.crcOverride !== undefined ? e.crcOverride : crc32Fn(data);
     const method = e.method !== undefined ? e.method : 0;
     const gpFlag = e.gpFlag !== undefined ? e.gpFlag : 0x0800;
 
@@ -130,6 +128,9 @@ async function runTest(name, fn) {
 }
 
 async function main() {
+  const { createZipBundle, extractZipBundle, crc32 } = await import('../src/zip.ts');
+  const { appI18n } = await import('../src/i18n.ts');
+
   console.log('====================================================');
   console.log('📦 AIRGAP PROTOCOL - ZIP BUNDLER & EXTRACTOR TESTS');
   console.log('====================================================\n');
@@ -147,11 +148,10 @@ async function main() {
       { name: 'empty.bin', blob: new Blob([new Uint8Array(0)]) }
     ];
 
-    const zipBlob = await AirgapUtilities.createZipBundle(inputFiles);
-    assert(zipBlob.type === 'application/zip', `Expected application/zip, got ${zipBlob.type}`);
+    const zipBytes = await createZipBundle(inputFiles);
+    assert(zipBytes instanceof Uint8Array && zipBytes.length > 0, 'Expected non-empty Uint8Array');
 
-    const zipBytes = new Uint8Array(await zipBlob.arrayBuffer());
-    const view = new DataView(zipBytes.buffer);
+    const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
 
     // Check Local File Header signature, UTF-8 flag (0x0800), and Store mode (0)
     assert(view.getUint32(0, true) === 0x04034b50, 'Missing local file header signature');
@@ -167,7 +167,7 @@ async function main() {
     assert(view.getUint16(cdOffset + 10, true) === 0, 'Central header must use Store mode (method 0)');
 
     // Extract and verify bit-exact contents
-    const extracted = await AirgapUtilities.extractZipBundle(zipBlob);
+    const extracted = extractZipBundle(zipBytes);
     assert(extracted.length === 3, `Expected 3 entries, got ${extracted.length}`);
     assert(extracted[0].name === 'quarterly-report.pdf', `Unexpected name: ${extracted[0].name}`);
     assert(extracted[0].size === binaryPayload.length, 'Size mismatch for binary entry');
@@ -183,7 +183,7 @@ async function main() {
 
   // TEST 2: Duplicate filename disambiguation
   await runTest('Duplicate filename disambiguation (case-insensitive & extensionless)', async () => {
-    const zipBlob = await AirgapUtilities.createZipBundle([
+    const zipBytes = await createZipBundle([
       { name: 'report.pdf', blob: new Blob(['v1']) },
       { name: 'report.pdf', blob: new Blob(['v2']) },
       { name: 'REPORT.PDF', blob: new Blob(['v3']) },
@@ -193,7 +193,7 @@ async function main() {
       { name: '.gitignore', blob: new Blob(['g2']) }
     ]);
 
-    const extracted = await AirgapUtilities.extractZipBundle(zipBlob);
+    const extracted = extractZipBundle(zipBytes);
     const names = extracted.map((e) => e.name);
     assert(
       JSON.stringify(names) === JSON.stringify([
@@ -217,12 +217,12 @@ async function main() {
     const xssName = '<img src=x onerror=alert(1)>.txt';
     const unicodeName = '日本語-résumé-🚀.txt';
 
-    const zipBlob = await AirgapUtilities.createZipBundle([
+    const zipBytes = await createZipBundle([
       { name: xssName, blob: new Blob(['safe content']) },
       { name: unicodeName, blob: new Blob(['こんにちは世界']) }
     ]);
 
-    const extracted = await AirgapUtilities.extractZipBundle(zipBlob);
+    const extracted = extractZipBundle(zipBytes);
     assert(extracted.length === 2, 'Expected 2 extracted entries');
     assert(extracted[0].name === xssName, `XSS filename altered: ${extracted[0].name}`);
     assert(extracted[1].name === unicodeName, `Unicode filename altered: ${extracted[1].name}`);
@@ -231,16 +231,15 @@ async function main() {
 
   // TEST 4: CRC-32 mismatch rejection
   await runTest('CRC-32 mismatch detection rejects corrupted ZIP entries', async () => {
-    const zipBlob = await AirgapUtilities.createZipBundle([
+    const zipBytes = await createZipBundle([
       { name: 'secret.txt', blob: new Blob(['hello airgap world']) }
     ]);
-    const zipBytes = new Uint8Array(await zipBlob.arrayBuffer());
     // Flip a byte inside the file payload (local header is 30 + 10 = 40 bytes)
     zipBytes[42] ^= 0xff;
 
     let threw = false;
     try {
-      await AirgapUtilities.extractZipBundle(zipBytes);
+      extractZipBundle(zipBytes);
     } catch (err) {
       threw = /CRC32_MISMATCH/.test(err.message);
     }
@@ -251,11 +250,11 @@ async function main() {
   await runTest('Unsupported compression method (Deflate) rejected cleanly', async () => {
     const deflateZip = buildRawZip([
       { name: 'compressed.txt', data: 'fake deflate bytes', method: 8 }
-    ]);
+    ], crc32);
 
     let threw = false;
     try {
-      await AirgapUtilities.extractZipBundle(deflateZip);
+      extractZipBundle(deflateZip);
     } catch (err) {
       threw = /UNSUPPORTED_COMPRESSION_METHOD_8/.test(err.message);
     }
@@ -271,9 +270,9 @@ async function main() {
       { name: 'nested/sub/dir/notes.txt', data: 'nested note' },
       { name: 'dir_only/', data: '' },
       { name: '../../../', data: 'weird-entry' }
-    ]);
+    ], crc32);
 
-    const extracted = await AirgapUtilities.extractZipBundle(maliciousZip);
+    const extracted = extractZipBundle(maliciousZip);
     const names = extracted.map((e) => e.name);
     assert(
       JSON.stringify(names) === JSON.stringify([
@@ -293,15 +292,23 @@ async function main() {
 
   // TEST 7: Bilingual EN/IT i18n strings exist
   await runTest('English and Italian i18n keys for receiver ZIP extraction exist', async () => {
+    const results = {};
     for (const lang of ['en', 'it']) {
-      const dict = I18N_DICTIONARY[lang];
-      assert(typeof dict.rxExtractedFilesHeading === 'string' && dict.rxExtractedFilesHeading.includes('{count}'),
+      appI18n.currentLang = lang;
+      const heading = appI18n.t('rxExtractedFilesHeading', { count: 3 });
+      const saveFile = appI18n.t('btnSaveFile');
+      const saveAll = appI18n.t('btnSaveAllZip');
+      assert(typeof heading === 'string' && heading.includes('3') && heading !== 'rxExtractedFilesHeading',
         `Missing rxExtractedFilesHeading in ${lang}`);
-      assert(typeof dict.btnSaveFile === 'string' && dict.btnSaveFile.length > 0,
+      assert(typeof saveFile === 'string' && saveFile.length > 0 && saveFile !== 'btnSaveFile',
         `Missing btnSaveFile in ${lang}`);
-      assert(typeof dict.btnSaveAllZip === 'string' && dict.btnSaveAllZip.length > 0,
+      assert(typeof saveAll === 'string' && saveAll.length > 0 && saveAll !== 'btnSaveAllZip',
         `Missing btnSaveAllZip in ${lang}`);
+      results[lang] = { heading, saveFile, saveAll };
     }
+    assert(results.en.heading !== results.it.heading, 'EN and IT headings should differ');
+    assert(results.en.saveFile !== results.it.saveFile, 'EN and IT save labels should differ');
+    assert(results.en.saveAll !== results.it.saveAll, 'EN and IT save-all labels should differ');
   });
 
   // TEST 8: Native OS unzip verification (when unzip binary is installed)
@@ -312,14 +319,14 @@ async function main() {
       return;
     }
 
-    const zipBlob = await AirgapUtilities.createZipBundle([
+    const zipBytes = await createZipBundle([
       { name: 'doc.txt', blob: new Blob(['AirGap ZIP OS verification']) },
       { name: 'doc.txt', blob: new Blob(['Duplicate file payload']) },
       { name: 'café-日本語.txt', blob: new Blob(['UTF-8 payload ✓']) }
     ]);
     const tmpZip = path.join(os.tmpdir(), `airgap-test-${Date.now()}.zip`);
     try {
-      fs.writeFileSync(tmpZip, Buffer.from(await zipBlob.arrayBuffer()));
+      fs.writeFileSync(tmpZip, Buffer.from(zipBytes));
       const res = spawnSync('unzip', ['-t', tmpZip], { encoding: 'utf8' });
       assert(res.status === 0, `unzip -t failed (code ${res.status}): ${res.stdout} ${res.stderr}`);
       assert(res.stdout.includes('No errors detected'), `Unexpected unzip output: ${res.stdout}`);
