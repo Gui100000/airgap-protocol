@@ -493,9 +493,4 @@ export class OpticalScanner {
       }
     }
   }
-
-  destroy(): void {
-    this.stopCamera();
-    this.worker.terminate();
-  }
 }

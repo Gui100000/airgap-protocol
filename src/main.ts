@@ -75,7 +75,29 @@ function setupTabs(tx: TransmitterController, rx: ReceiverController): void {
   });
 }
 
+function syncTopNavHeight(): void {
+  const topNav = document.querySelector<HTMLElement>('.top-nav');
+  if (!topNav) return;
+
+  const updateHeight = () => {
+    const height = Math.ceil(topNav.getBoundingClientRect().height);
+    if (height > 0) {
+      document.documentElement.style.setProperty('--top-nav-height', `${height}px`);
+    }
+  };
+
+  updateHeight();
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(topNav);
+  } else {
+    window.addEventListener('resize', updateHeight);
+  }
+}
+
 async function bootstrap(): Promise<void> {
+  syncTopNavHeight();
   setupOfflineBadge();
   await ensureWasmReady();
 
