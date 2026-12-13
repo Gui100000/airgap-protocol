@@ -129,7 +129,10 @@ pub fn unpack_file(container: &[u8]) -> Result<UnpackedFile, String> {
     let meta_end = 9usize
         .checked_add(meta_len)
         .ok_or_else(|| "Metadata length overflow".to_string())?;
-    if container.len() < meta_end + 4 {
+    let payload_start = meta_end
+        .checked_add(4)
+        .ok_or_else(|| "Metadata length overflow".to_string())?;
+    if container.len() < payload_start {
         return Err("Container truncated in metadata section".to_string());
     }
 
@@ -150,7 +153,6 @@ pub fn unpack_file(container: &[u8]) -> Result<UnpackedFile, String> {
         container[meta_end + 3],
     ]) as usize;
 
-    let payload_start = meta_end + 4;
     let payload_end = payload_start
         .checked_add(payload_len)
         .ok_or_else(|| "Payload length overflow".to_string())?;
