@@ -7,8 +7,19 @@ import {
   type SplitResult,
 } from './file-recovery.ts';
 import { i18n } from './i18n.ts';
-import type { EccLevel, QrFrame, TxMetadata } from './types.ts';
-import { ensureWasmReady, WasmTransmitter } from './wasm-bridge.ts';
+import type {
+  EccLevel,
+  EncodeWorkerRequest,
+  EncodeWorkerResponse,
+  QrFrame,
+  TransferableQrFrame,
+  TxMetadata,
+} from './types.ts';
+
+const LOOKAHEAD_CAPACITY = 16;
+const LOOKAHEAD_LOW_WATER = 8;
+const LOOKAHEAD_BATCH_SIZE = 4;
+const LOOKAHEAD_RAMP_BATCH_SIZE = 2;
 
 export type TxState = 'IDLE' | 'READY' | 'STREAMING' | 'PAUSED';
 export type TransferProfileId = 'fast' | 'balanced' | 'reliable';
@@ -40,6 +51,24 @@ function formatDuration(totalSeconds: number): string {
   const mins = Math.floor(secs / 60);
   const rem = secs % 60;
   return `${mins}:${rem.toString().padStart(2, '0')}`;
+}
+
+function fromTransferableFrame(frame: TransferableQrFrame): QrFrame {
+  return {
+    packetIndex: frame.packetIndex,
+    sessionId: frame.sessionId,
+    sourceBlock: frame.sourceBlock,
+    esi: frame.esi,
+    isRepair: frame.isRepair,
+    wireBytes: frame.wireBytes,
+    width: frame.width,
+    modules: new Uint8Array(frame.modulesBuffer),
+    qrText: frame.qrText,
+  };
+}
+
+export interface TransmitterControllerOptions {
+  createWorker?: () => Worker;
 }
 
 export class TransmitterController {
@@ -93,6 +122,11 @@ export class TransmitterController {
   private recoveryStatus: HTMLElement;
   private recoveryResults: HTMLElement;
 
+  private worker: Worker;
+  private generation = 0;
+  private encoderReady = false;
+  private resumeAfterInit = false;
+
   private currentFile: { bytes: Uint8Array; name: string; mime: string } | null = null;
   private oversizedFile: File | null = null;
   private oversizedSeverity: 'warning' | 'error' | null = null;
@@ -100,8 +134,24 @@ export class TransmitterController {
   private lastCompressedResult: OptimizedImageResult | null = null;
   private lastZipUrl: string | null = null;
 
-  private wasmTx: WasmTransmitter | null = null;
   private metadata: TxMetadata | null = null;
+
+  private lookaheadSlots: Array<QrFrame | null> = new Array<QrFrame | null>(
+    LOOKAHEAD_CAPACITY,
+  ).fill(null);
+  private lookaheadHead = 0;
+  private lookaheadTail = 0;
+  private lookaheadSize = 0;
+  private nextPrefetchIndex = 0;
+  private batchInFlight = false;
+
+  private pendingInitResolver: ((ready: boolean) => void) | null = null;
+  private frameRequestId = 0;
+  private latestFrameRequestId = 0;
+  private pendingFrameRequests = new Map<
+    number,
+    { generation: number; isInitialPreview: boolean; resolve: (frame: QrFrame | null) => void }
+  >();
 
   private txState: TxState = 'IDLE';
   private activeProfile: TransferProfileId | 'custom' = 'balanced';
@@ -112,7 +162,7 @@ export class TransmitterController {
   private wakeLock: WakeLockSentinel | null = null;
   private pausedAt100 = false;
 
-  constructor() {
+  constructor(options?: TransmitterControllerOptions) {
     this.fileInput = document.getElementById('txFileInput') as HTMLInputElement;
     this.dropzone = document.getElementById('txDropzone') as HTMLElement;
     this.canvas = document.getElementById('txQrCanvas') as HTMLCanvasElement;
@@ -163,6 +213,25 @@ export class TransmitterController {
     this.recoveryStatus = document.getElementById('txRecoveryStatus') as HTMLElement;
     this.recoveryResults = document.getElementById('txRecoveryResults') as HTMLElement;
 
+    this.worker = options?.createWorker
+      ? options.createWorker()
+      : new Worker(new URL('./workers/qr-encode.worker.ts', import.meta.url), {
+          type: 'module',
+        });
+    this.worker.onmessage = (event: MessageEvent<EncodeWorkerResponse>) => {
+      this.handleWorkerMessage(event.data);
+    };
+    this.worker.onerror = (err) => {
+      this.batchInFlight = false;
+      this.encoderReady = false;
+      this.txState = 'IDLE';
+      this.settlePendingRequests(false);
+      this.updateUiState();
+      this.statusText.textContent = i18n.t('txStatusError', {
+        error: err.message || 'Worker error',
+      });
+    };
+
     this.applyProfile('balanced', false);
     this.bindEvents();
     this.updateUiState();
@@ -171,6 +240,10 @@ export class TransmitterController {
     i18n.onChange(() => {
       this.refreshLocalizedText();
     });
+  }
+
+  private postToWorker(msg: EncodeWorkerRequest, transfer: Transferable[] = []): void {
+    this.worker.postMessage(msg, transfer);
   }
 
   private bindEvents(): void {
@@ -246,7 +319,16 @@ export class TransmitterController {
       if (this.isSettingsLocked()) return;
       this.syncProfileSelectionFromControls();
       if (this.currentFile) {
-        void this.initializeEncoder();
+        const shouldResume = this.txState === 'STREAMING' || this.resumeAfterInit;
+        this.pause();
+        this.resumeAfterInit = shouldResume;
+        const expectedGen = this.generation + 1;
+        void this.initializeEncoder().then((ready) => {
+          if (ready && this.generation === expectedGen && this.resumeAfterInit) {
+            this.resumeAfterInit = false;
+            this.start();
+          }
+        });
       }
     };
     this.chunkSelect.addEventListener('change', onEncoderParamChanged);
@@ -276,18 +358,18 @@ export class TransmitterController {
     });
 
     this.btnStepPrev.addEventListener('click', () => {
-      if (!this.wasmTx || this.txState !== 'PAUSED') return;
+      if (!this.encoderReady || this.txState !== 'PAUSED') return;
       this.currentIndex = Math.max(0, this.currentIndex - 1);
       this.pausedAt100 = false;
-      this.renderFrameAt(this.currentIndex);
+      void this.renderFrameAt(this.currentIndex);
       this.statusText.textContent = i18n.t('txStatusPaused', { frame: this.currentIndex + 1 });
     });
 
     this.btnStepNext.addEventListener('click', () => {
-      if (!this.wasmTx || this.txState !== 'PAUSED') return;
+      if (!this.encoderReady || this.txState !== 'PAUSED') return;
       this.currentIndex += 1;
       this.pausedAt100 = false;
-      this.renderFrameAt(this.currentIndex);
+      void this.renderFrameAt(this.currentIndex);
       this.statusText.textContent = i18n.t('txStatusPaused', { frame: this.currentIndex + 1 });
     });
 
@@ -422,53 +504,219 @@ export class TransmitterController {
   }
 
   async loadBytes(bytes: Uint8Array, name: string, mime: string): Promise<void> {
+    this.resumeAfterInit = false;
     this.stopTimerAndWakeLock();
     this.currentFile = { bytes, name, mime };
     this.statusText.textContent = i18n.t('txStatusPreparing');
     await this.initializeEncoder();
   }
 
-  private async initializeEncoder(): Promise<void> {
-    if (!this.currentFile) return;
+  private initializeEncoder(): Promise<boolean> {
+    if (!this.currentFile) return Promise.resolve(false);
 
-    try {
-      await ensureWasmReady();
-      if (this.wasmTx) {
-        this.wasmTx.free();
-        this.wasmTx = null;
-      }
+    this.settlePendingRequests(false);
+    this.clearLookaheadBuffer();
+    this.encoderReady = false;
+    this.metadata = null;
+    this.currentIndex = 0;
 
-      const chunkSize = Number(this.chunkSelect.value) || 650;
-      const ecc = (this.eccSelect.value || 'L') as EccLevel;
+    const generation = ++this.generation;
+    const chunkSize = Number(this.chunkSelect.value) || 650;
+    const eccLevel = (this.eccSelect.value || 'L') as EccLevel;
 
-      this.wasmTx = new WasmTransmitter(
-        this.currentFile.bytes,
-        this.currentFile.name,
-        this.currentFile.mime,
-        chunkSize,
-        ecc,
+    this.btnStartPause.disabled = true;
+    this.btnStepPrev.disabled = true;
+    this.btnStepNext.disabled = true;
+    this.btnReset.disabled = false;
+    this.statusText.textContent = i18n.t('txStatusPreparing');
+
+    // Copy into a dedicated ArrayBuffer so currentFile.bytes remains intact for
+    // subsequent chunk/ECC changes while transferring ownership to the worker.
+    const transferableBytes = this.currentFile.bytes.slice().buffer;
+
+    return new Promise<boolean>((resolve) => {
+      this.pendingInitResolver = resolve;
+      this.postToWorker(
+        {
+          type: 'init',
+          generation,
+          fileBytes: transferableBytes,
+          filename: this.currentFile!.name,
+          mimeType: this.currentFile!.mime,
+          chunkSize,
+          eccLevel,
+        },
+        [transferableBytes],
       );
+    });
+  }
 
-      this.metadata = this.wasmTx.metadata() as TxMetadata;
+  private handleWorkerMessage(msg: EncodeWorkerResponse): void {
+    if (msg.generation !== this.generation) {
+      // Stale response from an earlier load, chunk/ECC change, or reset.
+      const staleReqId =
+        msg.type === 'frame-result'
+          ? msg.requestId
+          : msg.type === 'error'
+            ? msg.requestId
+            : undefined;
+      if (staleReqId !== undefined) {
+        const pending = this.pendingFrameRequests.get(staleReqId);
+        if (pending) {
+          this.pendingFrameRequests.delete(staleReqId);
+          pending.resolve(null);
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'ready') {
+      this.metadata = msg.metadata;
+      this.encoderReady = true;
       this.currentIndex = 0;
       this.pausedAt100 = false;
       this.txState = 'READY';
+      this.clearLookaheadBuffer();
+
+      const frame0 = fromTransferableFrame(msg.initialFrame);
+      this.enqueueFrame(frame0);
+      this.nextPrefetchIndex = 1;
 
       this.renderMetadata(this.metadata);
       this.updateUiState();
 
-      // Render frame 0 so the user can align the receiver camera before starting.
-      this.renderFrameAt(0, true);
+      // Render frame 0 immediately so the user can align the receiver camera.
+      this.renderFrame(frame0, true);
       this.statusText.textContent = i18n.t('txStatusReady', {
         count: this.metadata.totalSourcePackets,
       });
-    } catch (err) {
-      this.txState = 'IDLE';
-      this.updateUiState();
-      this.statusText.textContent = i18n.t('txStatusError', {
-        error: err instanceof Error ? err.message : String(err),
-      });
+
+      const resolveInit = this.pendingInitResolver;
+      this.pendingInitResolver = null;
+      resolveInit?.(true);
+      return;
     }
+
+    if (msg.type === 'batch-result') {
+      this.batchInFlight = false;
+      for (const wireFrame of msg.frames) {
+        const frame = fromTransferableFrame(wireFrame);
+        if (frame.packetIndex < this.currentIndex) continue;
+        if (!this.enqueueFrame(frame)) break;
+      }
+      if (this.txState === 'STREAMING') {
+        this.maybeRefillBuffer();
+      }
+      return;
+    }
+
+    if (msg.type === 'frame-result') {
+      const pending = this.pendingFrameRequests.get(msg.requestId);
+      if (pending) {
+        this.pendingFrameRequests.delete(msg.requestId);
+      }
+
+      const frame = fromTransferableFrame(msg.frame);
+      if (msg.requestId === this.latestFrameRequestId) {
+        this.renderFrame(frame, pending?.isInitialPreview ?? false);
+      }
+      pending?.resolve(frame);
+      return;
+    }
+
+    if (msg.type === 'error') {
+      if (msg.requestId !== undefined) {
+        const pending = this.pendingFrameRequests.get(msg.requestId);
+        if (pending) {
+          this.pendingFrameRequests.delete(msg.requestId);
+          pending.resolve(null);
+        }
+      } else {
+        this.batchInFlight = false;
+        this.encoderReady = false;
+        this.txState = 'IDLE';
+        this.settlePendingRequests(false);
+        this.updateUiState();
+      }
+      this.statusText.textContent = i18n.t('txStatusError', { error: msg.message });
+    }
+  }
+
+  private settlePendingRequests(initResult: boolean): void {
+    if (this.pendingInitResolver) {
+      const resolveInit = this.pendingInitResolver;
+      this.pendingInitResolver = null;
+      resolveInit(initResult);
+    }
+    if (this.pendingFrameRequests.size > 0) {
+      for (const pending of this.pendingFrameRequests.values()) {
+        pending.resolve(null);
+      }
+      this.pendingFrameRequests.clear();
+    }
+  }
+
+  private enqueueFrame(frame: QrFrame): boolean {
+    if (this.lookaheadSize >= LOOKAHEAD_CAPACITY) {
+      return false;
+    }
+    this.lookaheadSlots[this.lookaheadTail] = frame;
+    this.lookaheadTail = (this.lookaheadTail + 1) % LOOKAHEAD_CAPACITY;
+    this.lookaheadSize += 1;
+    return true;
+  }
+
+  private dequeueFrame(): QrFrame | null {
+    if (this.lookaheadSize === 0) {
+      return null;
+    }
+    const frame = this.lookaheadSlots[this.lookaheadHead];
+    this.lookaheadSlots[this.lookaheadHead] = null;
+    this.lookaheadHead = (this.lookaheadHead + 1) % LOOKAHEAD_CAPACITY;
+    this.lookaheadSize -= 1;
+    return frame;
+  }
+
+  private peekFrame(): QrFrame | null {
+    if (this.lookaheadSize === 0) {
+      return null;
+    }
+    return this.lookaheadSlots[this.lookaheadHead];
+  }
+
+  private clearLookaheadBuffer(): void {
+    this.lookaheadSlots.fill(null);
+    this.lookaheadHead = 0;
+    this.lookaheadTail = 0;
+    this.lookaheadSize = 0;
+    this.nextPrefetchIndex = this.currentIndex;
+    this.batchInFlight = false;
+  }
+
+  private maybeRefillBuffer(): void {
+    if (!this.encoderReady || this.txState !== 'STREAMING' || this.batchInFlight) {
+      return;
+    }
+    if (this.lookaheadSize > LOOKAHEAD_LOW_WATER) {
+      return;
+    }
+    const availableSpace = LOOKAHEAD_CAPACITY - this.lookaheadSize;
+    if (availableSpace <= 0) {
+      return;
+    }
+    const desired =
+      this.lookaheadSize < 4 ? LOOKAHEAD_RAMP_BATCH_SIZE : LOOKAHEAD_BATCH_SIZE;
+    const count = Math.min(desired, availableSpace);
+    const startIndex = this.nextPrefetchIndex;
+    this.nextPrefetchIndex += count;
+    this.batchInFlight = true;
+
+    this.postToWorker({
+      type: 'encode-batch',
+      generation: this.generation,
+      startIndex,
+      count,
+    });
   }
 
   private renderMetadata(meta: TxMetadata): void {
@@ -569,16 +817,37 @@ export class TransmitterController {
   }
 
   start(): void {
-    if (!this.wasmTx || this.txState === 'STREAMING') return;
+    if (!this.encoderReady || this.txState === 'STREAMING') return;
+    this.resumeAfterInit = false;
     this.txState = 'STREAMING';
     this.pausedAt100 = false;
     this.updateUiState();
     this.statusText.textContent = i18n.t('txStatusStreaming', { fps: this.targetFps });
     void this.requestWakeLock();
+
+    // Align lookahead buffer with currentIndex before starting ticks.
+    while (this.lookaheadSize > 0) {
+      const head = this.peekFrame();
+      if (head && head.packetIndex < this.currentIndex) {
+        this.dequeueFrame();
+      } else {
+        break;
+      }
+    }
+    const head = this.peekFrame();
+    if (!head) {
+      this.nextPrefetchIndex = this.currentIndex;
+    } else if (head.packetIndex !== this.currentIndex) {
+      this.clearLookaheadBuffer();
+      this.nextPrefetchIndex = this.currentIndex;
+    }
+
+    this.maybeRefillBuffer();
     this.restartTimer();
   }
 
   pause(): void {
+    this.resumeAfterInit = false;
     if (this.txState !== 'STREAMING') return;
     this.stopTimerAndWakeLock();
     this.txState = 'PAUSED';
@@ -589,13 +858,16 @@ export class TransmitterController {
   }
 
   stop(): void {
-    if (!this.wasmTx) return;
+    if (!this.encoderReady) return;
+    this.resumeAfterInit = false;
     this.stopTimerAndWakeLock();
     this.currentIndex = 0;
     this.pausedAt100 = false;
     this.txState = 'READY';
+    this.clearLookaheadBuffer();
+    this.nextPrefetchIndex = 0;
     this.updateUiState();
-    this.renderFrameAt(0, true);
+    void this.renderFrameAt(0, true);
     if (this.metadata) {
       this.statusText.textContent = i18n.t('txStatusReady', {
         count: this.metadata.totalSourcePackets,
@@ -604,11 +876,17 @@ export class TransmitterController {
   }
 
   reset(): void {
+    this.resumeAfterInit = false;
     this.stopTimerAndWakeLock();
-    if (this.wasmTx) {
-      this.wasmTx.free();
-      this.wasmTx = null;
-    }
+    const generation = ++this.generation;
+    this.encoderReady = false;
+    this.settlePendingRequests(false);
+    this.clearLookaheadBuffer();
+    this.postToWorker({
+      type: 'dispose',
+      generation,
+    });
+
     this.currentFile = null;
     this.metadata = null;
     this.currentIndex = 0;
@@ -640,24 +918,88 @@ export class TransmitterController {
     }
     const intervalMs = Math.max(16, Math.round(1000 / this.targetFps));
     this.timerId = window.setInterval(() => {
-      if (this.txState !== 'STREAMING' || !this.wasmTx || !this.metadata) return;
-      const idx = this.currentIndex;
-      this.renderFrameAt(idx, false);
-      this.currentIndex = idx + 1;
+      if (this.txState !== 'STREAMING' || !this.encoderReady || !this.metadata) return;
 
-      if (this.autoStopAt100 && idx === this.metadata.totalSourcePackets - 1) {
+      while (this.lookaheadSize > 0) {
+        const head = this.peekFrame();
+        if (head && head.packetIndex < this.currentIndex) {
+          this.dequeueFrame();
+        } else {
+          break;
+        }
+      }
+
+      const next = this.peekFrame();
+      if (!next || next.packetIndex !== this.currentIndex) {
+        // Buffer empty or misaligned: skip advancing currentIndex without blocking UI thread.
+        if (next && next.packetIndex > this.currentIndex) {
+          this.clearLookaheadBuffer();
+          this.nextPrefetchIndex = this.currentIndex;
+        }
+        this.maybeRefillBuffer();
+        return;
+      }
+
+      const frame = this.dequeueFrame()!;
+      this.renderFrame(frame, false);
+      this.currentIndex += 1;
+
+      if (this.autoStopAt100 && frame.packetIndex === this.metadata.totalSourcePackets - 1) {
         this.stopTimerAndWakeLock();
         this.txState = 'PAUSED';
         this.pausedAt100 = true;
         this.updateUiState();
         this.statusText.textContent = i18n.t('txStatusComplete100');
+        return;
       }
+
+      this.maybeRefillBuffer();
     }, intervalMs);
   }
 
-  renderFrameAt(index: number, isInitialPreview = false): QrFrame | null {
-    if (!this.wasmTx || !this.metadata) return null;
-    const frame = this.wasmTx.frame_at(index) as QrFrame;
+  async renderFrameAt(index: number, isInitialPreview = false): Promise<QrFrame | null> {
+    if (!this.encoderReady || !this.metadata) return null;
+
+    // Serve directly from lookahead buffer if the requested index is already queued.
+    while (this.lookaheadSize > 0) {
+      const head = this.peekFrame();
+      if (!head) break;
+      if (head.packetIndex < index) {
+        this.dequeueFrame();
+      } else if (head.packetIndex === index) {
+        const buffered = this.dequeueFrame()!;
+        this.latestFrameRequestId = ++this.frameRequestId;
+        this.renderFrame(buffered, isInitialPreview);
+        return buffered;
+      } else {
+        // Seeking backward before the buffered window; drop stale forward frames.
+        this.clearLookaheadBuffer();
+        this.nextPrefetchIndex = index + 1;
+        break;
+      }
+    }
+
+    if (this.lookaheadSize === 0) {
+      this.nextPrefetchIndex = index + 1;
+    }
+
+    const generation = this.generation;
+    const requestId = ++this.frameRequestId;
+    this.latestFrameRequestId = requestId;
+
+    return new Promise<QrFrame | null>((resolve) => {
+      this.pendingFrameRequests.set(requestId, { generation, isInitialPreview, resolve });
+      this.postToWorker({
+        type: 'encode-frame',
+        generation,
+        index,
+        requestId,
+      });
+    });
+  }
+
+  private renderFrame(frame: QrFrame, isInitialPreview = false): void {
+    if (!this.metadata) return;
     this.drawQrMatrix(frame);
 
     const k = Math.max(1, this.metadata.totalSourcePackets);
@@ -680,8 +1022,6 @@ export class TransmitterController {
 
     const kbps = (this.metadata.symbolSize * this.targetFps) / 1024;
     this.statRate.textContent = `${kbps.toFixed(1)} KB/s`;
-
-    return frame;
   }
 
   // ---- Inline Oversized File Recovery ----
@@ -999,6 +1339,11 @@ export class TransmitterController {
 
   getState(): TxState {
     return this.txState;
+  }
+
+  destroy(): void {
+    this.reset();
+    this.worker.terminate();
   }
 
   private async requestWakeLock(): Promise<void> {

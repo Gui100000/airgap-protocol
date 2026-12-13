@@ -4,6 +4,42 @@ export type DecoderPreference = 'auto' | 'wasm';
 
 export type ActiveDecoderBackend = 'BarcodeDetector' | 'Rust/WASM (rqrr)';
 
+export type CameraErrorCode =
+  | 'permission-denied'
+  | 'not-found'
+  | 'in-use'
+  | 'overconstrained'
+  | 'unavailable'
+  | 'unknown';
+
+export interface CameraErrorInfo {
+  code: CameraErrorCode;
+  title: string;
+  detail: string;
+  statusMessage: string;
+}
+
+export interface ActiveCameraMetadata {
+  deviceId: string | null;
+  label: string | null;
+  torchSupported: boolean;
+  torchOn: boolean;
+}
+
+export type CameraIdleReason = 'initial' | 'stopped' | 'tab-hidden' | 'completed';
+
+export type CameraState =
+  | { status: 'idle'; reason: CameraIdleReason }
+  | { status: 'requesting'; switchingFromActive: boolean }
+  | {
+      status: 'active';
+      deviceId: string | null;
+      torchSupported: boolean;
+      torchOn: boolean;
+      notice?: string;
+    }
+  | { status: 'error'; error: CameraErrorInfo };
+
 export interface TxMetadata {
   filename: string;
   mimeType: string;
@@ -99,3 +135,91 @@ export type DecodeWorkerResponse =
   | DecodeWorkerReadyMsg
   | DecodeWorkerResultMsg
   | DecodeWorkerErrorMsg;
+
+export interface TransferableQrFrame {
+  packetIndex: number;
+  sessionId: number;
+  sourceBlock: number;
+  esi: number;
+  isRepair: boolean;
+  wireBytes: number;
+  width: number;
+  modulesBuffer: ArrayBuffer;
+  qrText: string;
+}
+
+export interface EncodeWorkerInitMsg {
+  type: 'init';
+  generation: number;
+  fileBytes: ArrayBuffer;
+  filename: string;
+  mimeType: string;
+  chunkSize: number;
+  eccLevel: EccLevel;
+}
+
+export interface EncodeWorkerBatchMsg {
+  type: 'encode-batch';
+  generation: number;
+  startIndex: number;
+  count: number;
+}
+
+export interface EncodeWorkerFrameMsg {
+  type: 'encode-frame';
+  generation: number;
+  index: number;
+  requestId: number;
+}
+
+export interface EncodeWorkerDisposeMsg {
+  type: 'dispose';
+  generation: number;
+}
+
+export type EncodeWorkerRequest =
+  | EncodeWorkerInitMsg
+  | EncodeWorkerBatchMsg
+  | EncodeWorkerFrameMsg
+  | EncodeWorkerDisposeMsg;
+
+export interface EncodeWorkerReadyMsg {
+  type: 'ready';
+  generation: number;
+  metadata: TxMetadata;
+  initialFrame: TransferableQrFrame;
+}
+
+export interface EncodeWorkerBatchResultMsg {
+  type: 'batch-result';
+  generation: number;
+  startIndex: number;
+  frames: TransferableQrFrame[];
+}
+
+export interface EncodeWorkerFrameResultMsg {
+  type: 'frame-result';
+  generation: number;
+  requestId: number;
+  frame: TransferableQrFrame;
+}
+
+export interface EncodeWorkerDisposedMsg {
+  type: 'disposed';
+  generation: number;
+}
+
+export interface EncodeWorkerErrorMsg {
+  type: 'error';
+  generation: number;
+  requestId?: number;
+  message: string;
+}
+
+export type EncodeWorkerResponse =
+  | EncodeWorkerReadyMsg
+  | EncodeWorkerBatchResultMsg
+  | EncodeWorkerFrameResultMsg
+  | EncodeWorkerDisposedMsg
+  | EncodeWorkerErrorMsg;
+
