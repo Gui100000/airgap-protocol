@@ -22,10 +22,10 @@ jobs:
 
     steps:
     - name: Checkout Code
-      uses: actions/checkout@v4
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
     - name: Setup Node.js ${{ matrix.node-version }}
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
       with:
         node-version: ${{ matrix.node-version }}
 
@@ -34,6 +34,15 @@ jobs:
 
     - name: Run Standalone QR Matrix Generator Test Suite
       run: node tests/test-qr.js
+
+    - name: Run Bounded Decompression Regression Test Suite
+      run: node tests/test-decompress-limits.js
+
+    - name: Run UI Validation, Toast & i18n Regression Suite
+      run: node tests/test-ui-validation.js
+
+    - name: Run CSP & HTTP Security Headers Test Suite
+      run: node tests/test-security-headers.js
 
     - name: Run Server Security & Public Asset Allowlist Test Suite
       run: node tests/test-server-security.js
@@ -46,15 +55,15 @@ jobs:
 
     steps:
     - name: Checkout Code
-      uses: actions/checkout@v4
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
     - name: Setup Rust Toolchain (with wasm32 target)
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       with:
         targets: wasm32-unknown-unknown
 
     - name: Cache Rust Dependencies & Build Artifacts
-      uses: Swatinem/rust-cache@v2
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         workspaces: wasm
 
@@ -62,7 +71,7 @@ jobs:
       run: cargo test --manifest-path wasm/Cargo.toml --locked
 
     - name: Setup Node.js 22.x
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
       with:
         node-version: 22.x
         cache: 'npm'
@@ -72,3 +81,6 @@ jobs:
 
     - name: Build Rust/WASM, Typecheck & Build Offline PWA
       run: npm run build
+
+    - name: Run ZIP Bundler & Extractor Test Suite
+      run: node tests/test-zip.js
