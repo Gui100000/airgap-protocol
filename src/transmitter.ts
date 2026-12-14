@@ -333,8 +333,7 @@ export class TransmitterController {
       this.dropzone.classList.remove('dragover');
       const files = e.dataTransfer?.files;
       if (!files || files.length === 0) {
-        this.statusText.textContent =
-          'No file detected in drop. Drop file(s), click to browse, or paste (Ctrl+V).';
+        this.statusText.textContent = appI18n.t('txDropNoFile');
         return;
       }
       void this.loadFiles(Array.from(files));
@@ -345,8 +344,7 @@ export class TransmitterController {
       const txPanel = document.getElementById('panel-tx');
       if (!txPanel || !txPanel.classList.contains('active')) return;
       if (this.state.phase === 'playing') {
-        this.statusText.textContent =
-          'Stream is active — pause the QR stream before pasting new content.';
+        this.statusText.textContent = appI18n.t('txPasteStreamActive');
         return;
       }
       const itemFiles = e.clipboardData?.files;
@@ -362,8 +360,7 @@ export class TransmitterController {
         void this.loadBytes(bytes, 'clipboard.txt', 'text/plain');
         return;
       }
-      this.statusText.textContent =
-        'Clipboard does not contain a supported file or plain text.';
+      this.statusText.textContent = appI18n.t('txPasteUnsupported');
     });
 
     // Transfer Profile segmented buttons
@@ -785,7 +782,7 @@ export class TransmitterController {
     this.hideRecoveryBanner();
     this.selectedFiles = [...files];
     this.pause();
-    this.statusText.textContent = `Packing ${files.length} files into standard Store-mode ZIP archive...`;
+    this.statusText.textContent = appI18n.t('txPackingZip', { count: files.length });
     const zipBytes = await createZipBundle(files);
     const bundleName = `bundle_${files.length}_files.zip`;
     await this.loadBytes(zipBytes, bundleName, 'application/zip');
@@ -824,8 +821,8 @@ export class TransmitterController {
       const removeBtn = document.createElement('button');
       removeBtn.className = 'btn-remove-file';
       removeBtn.setAttribute('type', 'button');
-      removeBtn.setAttribute('title', 'Remove file');
-      removeBtn.setAttribute('aria-label', `Remove ${file.name}`);
+      removeBtn.setAttribute('title', appI18n.t('txRemoveFileTitle'));
+      removeBtn.setAttribute('aria-label', appI18n.t('txRemoveFileAria', { name: file.name }));
       removeBtn.textContent = '✕';
       removeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -859,27 +856,42 @@ export class TransmitterController {
     detail?: string,
   ): void {
     const filename = this.metadata?.filename;
+    const displayFilename = filename ?? appI18n.t('txDefaultFileLabel');
+    const selectedFilename = filename ?? appI18n.t('txSelectedFileLabel');
     let description: string;
     let fallbackText: string;
 
     if (state === 'idle') {
-      description =
-        'Idle placeholder displayed. Select or drop a file to prepare your offline QR transfer.';
-      fallbackText =
-        'AirGap optical transmitter QR code viewport. Select a file to generate an animated QR stream.';
+      description = appI18n.t('txCanvasIdleDesc');
+      fallbackText = appI18n.t('txCanvasIdleFallback');
     } else if (state === 'ready') {
-      description = `Ready to transmit ${filename ?? 'file'}. ${detail ?? 'Showing initial QR frame for camera alignment.'}`;
-      fallbackText = `QR code ready for ${filename ?? 'selected file'}.`;
+      description = appI18n.t('txCanvasReadyDesc', {
+        filename: displayFilename,
+        detail: detail ?? appI18n.t('txCanvasReadyDefaultDetail'),
+      });
+      fallbackText = appI18n.t('txCanvasReadyFallback', { filename: selectedFilename });
     } else if (state === 'streaming') {
-      description = `Actively streaming QR frames for ${filename ?? 'file'} at ${this.targetFps} FPS.${detail ? ` ${detail}` : ''}`;
-      fallbackText = `Streaming QR frames for ${filename ?? 'selected file'}.`;
+      description = appI18n.t('txCanvasStreamingDesc', {
+        filename: displayFilename,
+        fps: this.targetFps,
+        detail: detail ? ` ${detail}` : '',
+      });
+      fallbackText = appI18n.t('txCanvasStreamingFallback', { filename: selectedFilename });
     } else {
-      description = `Transmission paused for ${filename ?? 'file'} at frame #${this.state.currentIndex + 1}.${detail ? ` ${detail}` : ''}`;
-      fallbackText = `Paused QR code frame #${this.state.currentIndex + 1} for ${filename ?? 'selected file'}.`;
+      const frame = this.state.currentIndex + 1;
+      description = appI18n.t('txCanvasPausedDesc', {
+        filename: displayFilename,
+        frame,
+        detail: detail ? ` ${detail}` : '',
+      });
+      fallbackText = appI18n.t('txCanvasPausedFallback', {
+        frame,
+        filename: selectedFilename,
+      });
     }
 
     updateCanvasDescription(this.canvas, {
-      label: 'Optical transmitter QR code display',
+      label: appI18n.t('txCanvasLabel'),
       descriptionId: 'txQrCanvasDesc',
       description,
       fallbackText,
@@ -1772,6 +1784,9 @@ export class TransmitterController {
     if (this.metadata) {
       this.renderMetadata(this.metadata);
     }
+    if (this.selectedFiles.length > 1) {
+      this.renderSelectedFileList();
+    }
     if (this.oversizedFile && this.oversizedSeverity) {
       this.renderRecoveryBanner();
       if (this.lastSplitResult) {
@@ -1784,16 +1799,20 @@ export class TransmitterController {
     if (this.state.phase === 'idle') {
       this.statFrame.textContent = appI18n.t('statFrameReady');
       this.statusText.textContent = appI18n.t('txStatusIdle');
+      this.updateCanvasA11y('idle');
     } else if (this.state.phase === 'ready' && this.metadata) {
       this.statusText.textContent = appI18n.t('txStatusReady', {
         count: this.metadata.totalSourcePackets,
       });
+      this.updateCanvasA11y('ready');
     } else if (this.state.phase === 'playing') {
       this.statusText.textContent = appI18n.t('txStatusStreaming', { fps: this.targetFps });
+      this.updateCanvasA11y('streaming');
     } else if (this.state.phase === 'paused') {
       this.statusText.textContent = this.pausedAt100
         ? appI18n.t('txStatusComplete100')
         : appI18n.t('txStatusPaused', { frame: this.state.currentIndex + 1 });
+      this.updateCanvasA11y('paused');
     }
   }
 

@@ -37,6 +37,7 @@
           class="motion-toggle"
           aria-pressed="false"
           title="Pause decorative animations"
+          data-i18n="motionOn"
         >
           MOTION: ON
         </button>
@@ -143,15 +144,15 @@
           </svg>
         </span>
         <div class="engine-banner-copy">
-          <h2 id="wasmStatusTitle" class="engine-banner-title">
+          <h2 id="wasmStatusTitle" class="engine-banner-title" data-i18n="wasmLoadingTitle">
             Initializing Rust/WebAssembly engine...
           </h2>
-          <p id="wasmStatusDetail" class="engine-banner-detail">
+          <p id="wasmStatusDetail" class="engine-banner-detail" data-i18n="wasmLoadingDetail">
             Tabs and controls are ready. File encoding and QR decoding will unlock once startup completes.
           </p>
         </div>
       </div>
-      <button id="wasmRetryBtn" class="engine-retry-btn" type="button" hidden>
+      <button id="wasmRetryBtn" class="engine-retry-btn" type="button" hidden data-i18n="wasmBtnRetry">
         RETRY ENGINE
       </button>
     </section>
@@ -217,7 +218,7 @@
             <!-- Selected File Metadata -->
             <div id="txMetaCard" class="meta-card">
               <div id="txFileListSection" class="tx-file-list-section" style="display: none;">
-                <div class="tx-file-list-heading">Files in Transfer Bundle</div>
+                <div class="tx-file-list-heading" data-i18n="txFileListHeading">Files in Transfer Bundle</div>
                 <div id="txFileListContainer" class="file-list-container"></div>
               </div>
               <div class="meta-row">
@@ -473,18 +474,18 @@
                     <line x1="1" y1="1" x2="23" y2="23"></line>
                   </svg>
                 </div>
-                <h3 id="rxOverlayTitle" class="camera-overlay-title">Camera scanner is off</h3>
-                <p id="rxOverlayDesc" class="camera-overlay-desc">
+                <h3 id="rxOverlayTitle" class="camera-overlay-title" data-i18n="rxOverlayIdleTitle">Camera scanner is off</h3>
+                <p id="rxOverlayDesc" class="camera-overlay-desc" data-i18n="rxOverlayIdleDesc">
                   Start the camera to scan live QR frames, or decode QR snapshot images directly.
                 </p>
                 <div class="camera-overlay-actions">
-                  <button id="rxBtnOverlayStart" class="btn-primary btn-overlay-action" type="button">
+                  <button id="rxBtnOverlayStart" class="btn-primary btn-overlay-action" type="button" data-i18n="rxBtnOverlayStart">
                     START CAMERA
                   </button>
-                  <button id="rxBtnOverlayRetry" class="btn-primary btn-overlay-action" type="button">
+                  <button id="rxBtnOverlayRetry" class="btn-primary btn-overlay-action" type="button" data-i18n="rxBtnOverlayRetry">
                     RETRY CAMERA
                   </button>
-                  <button id="rxBtnOverlaySnapshot" class="btn-secondary btn-overlay-action" type="button">
+                  <button id="rxBtnOverlaySnapshot" class="btn-secondary btn-overlay-action" type="button" data-i18n="rxBtnOverlaySnapshot">
                     DECODE SNAPSHOT
                   </button>
                 </div>
@@ -528,7 +529,7 @@
 
           <div class="btn-row two-col">
             <button type="button" id="rxBtnTorch" class="btn-secondary" disabled aria-disabled="true" aria-pressed="false" data-i18n="rxBtnTorch">TORCH</button>
-            <button type="button" id="rxBtnInvert" class="btn-secondary" disabled aria-disabled="true" aria-pressed="false">INVERT COLORS (DARK MODE)</button>
+            <button type="button" id="rxBtnInvert" class="btn-secondary" disabled aria-disabled="true" aria-pressed="false" data-i18n="rxBtnInvert">INVERT COLORS (DARK MODE)</button>
           </div>
 
           <div class="btn-row two-col">
@@ -646,7 +647,7 @@
                 <span id="rxCompletionSha" class="meta-val">—</span>
               </div>
               <div id="rxCompletionComputedRow" class="meta-row" style="display: none;">
-                <span class="meta-label">Computed SHA-256</span>
+                <span class="meta-label" data-i18n="rxCompletionComputedLabel">Computed SHA-256</span>
                 <span id="rxCompletionComputedSha" class="meta-val">—</span>
               </div>
             </div>
@@ -656,7 +657,7 @@
             </div>
             <div id="rxTextPreviewSection" class="text-preview-section" style="display: none;">
               <div class="text-preview-header">
-                <span id="rxTextPreviewLabel" class="text-preview-label">Text Preview (UTF-8)</span>
+                <span id="rxTextPreviewLabel" class="text-preview-label" data-i18n="rxTextPreviewTitle">Text Preview (UTF-8)</span>
               </div>
               <pre
                 id="rxTextPreview"
@@ -677,7 +678,7 @@
                   <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
                   <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
                 </svg>
-                <span id="rxBtnCopyLabel">COPY TEXT</span>
+                <span id="rxBtnCopyLabel" data-i18n="rxBtnCopyText">COPY TEXT</span>
               </button>
               <button id="rxBtnDownload" class="btn-primary btn-success completion-btn" type="button">
                 <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -714,7 +715,7 @@
           </h2>
           <span id="txFocusStatusPill" class="qr-focus-pill" data-state="idle">
             <span class="qr-focus-dot" aria-hidden="true"></span>
-            <span id="txFocusStatusText">IDLE</span>
+            <span id="txFocusStatusText" data-i18n="badgeIdle">IDLE</span>
           </span>
         </div>
         <button id="txFocusCloseBtn" class="qr-focus-close" type="button">

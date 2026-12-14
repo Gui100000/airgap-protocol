@@ -48,14 +48,8 @@ jobs:
             echo "$output"
             echo "Auto-merge (squash) enabled for $PR_URL."
           elif grep -qiE "clean status" <<< "$output"; then
-            echo "PR is already in clean status; falling back to immediate squash merge for $PR_URL."
-            if merge_output=$(gh pr merge --squash "$PR_URL" 2>&1); then
-              echo "$merge_output"
-              echo "Squash-merged $PR_URL immediately."
-            else
-              echo "::error::Failed to squash-merge clean PR $PR_URL: $merge_output"
-              exit 1
-            fi
+            echo "::notice::PR $PR_URL is in clean status (no required status checks blocking merge). Skipping immediate merge to avoid bypassing CI; merge manually or configure required status checks."
+            exit 0
           elif grep -qiE "auto-merge is not allowed|auto merge is not allowed" <<< "$output"; then
             echo "::notice::Auto-merge is not yet enabled in repository settings. Enable 'Allow auto-merge' under Settings -> General -> Pull Requests to allow automatic merging."
             echo "$output"
@@ -95,7 +89,6 @@ jobs:
 
           total_count=0
           enabled_prs=()
-          merged_prs=()
           skipped_prs=()
           failed_prs=()
 
@@ -138,14 +131,8 @@ jobs:
               echo "  Auto-merge (squash) enabled for PR #$pr_number."
               enabled_prs+=("#${pr_number}")
             elif grep -qiE "clean status" <<< "$output"; then
-              echo "  PR #$pr_number is already in clean status; attempting immediate squash merge..."
-              if merge_output=$(gh pr merge --repo "$GITHUB_REPOSITORY" "$pr_number" --squash 2>&1); then
-                echo "  Squash-merged PR #$pr_number immediately."
-                merged_prs+=("#${pr_number}")
-              else
-                echo "::warning::PR #$pr_number: fallback squash merge failed: $merge_output"
-                failed_prs+=("#${pr_number} (fallback merge failed)")
-              fi
+              echo "::notice::PR #$pr_number is in clean status (no required status checks blocking merge); skipping immediate merge to avoid bypassing CI."
+              skipped_prs+=("#${pr_number} (clean status)")
             elif grep -qiE "auto-merge is not allowed|auto merge is not allowed" <<< "$output"; then
               echo "::notice::PR #$pr_number: Auto-merge is not allowed in repository settings."
               skipped_prs+=("#${pr_number} (auto-merge disabled)")
@@ -153,7 +140,7 @@ jobs:
               echo "::notice::PR #$pr_number: Branch protection rules not configured."
               skipped_prs+=("#${pr_number} (no branch protection)")
             else
-              echo "::warning::PR #$pr_number: failed to enable auto-merge: $output"
+              echo "::error::PR #$pr_number: failed to enable auto-merge: $output"
               failed_prs+=("#${pr_number} (auto-merge failed)")
             fi
           done < <(jq -r --arg repo "$GITHUB_REPOSITORY" '
@@ -177,15 +164,11 @@ jobs:
           echo "=== Batch Auto-Merge Summary ==="
           echo "Total open PRs inspected : $total_count"
           echo "Auto-merge enabled       : ${#enabled_prs[@]}"
-          echo "Merged immediately       : ${#merged_prs[@]}"
           echo "Skipped                  : ${#skipped_prs[@]}"
           echo "Failed                   : ${#failed_prs[@]}"
 
           if (( ${#enabled_prs[@]} > 0 )); then
             echo "  Enabled : ${enabled_prs[*]}"
-          fi
-          if (( ${#merged_prs[@]} > 0 )); then
-            echo "  Merged  : ${merged_prs[*]}"
           fi
           if (( ${#skipped_prs[@]} > 0 )); then
             echo "  Skipped : ${skipped_prs[*]}"
@@ -202,15 +185,11 @@ jobs:
               echo "| --- | ---: |"
               echo "| Total open PRs inspected | $total_count |"
               echo "| Auto-merge enabled | ${#enabled_prs[@]} |"
-              echo "| Merged immediately | ${#merged_prs[@]} |"
               echo "| Skipped | ${#skipped_prs[@]} |"
               echo "| Failed | ${#failed_prs[@]} |"
               echo ""
               if (( ${#enabled_prs[@]} > 0 )); then
                 echo "- **Auto-merge enabled:** ${enabled_prs[*]}"
-              fi
-              if (( ${#merged_prs[@]} > 0 )); then
-                echo "- **Merged immediately:** ${merged_prs[*]}"
               fi
               if (( ${#skipped_prs[@]} > 0 )); then
                 echo "- **Skipped:** ${skipped_prs[*]}"
@@ -219,4 +198,9 @@ jobs:
                 echo "- **Failed:** ${failed_prs[*]}"
               fi
             } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if (( ${#failed_prs[@]} > 0 )); then
+            echo "::error::Batch auto-merge encountered ${#failed_prs[@]} failure(s): ${failed_prs[*]}"
+            exit 1
           fi
