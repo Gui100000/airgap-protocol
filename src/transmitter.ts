@@ -111,7 +111,6 @@ function fromTransferableFrame(frame: TransferableQrFrame): QrFrame {
     wireBytes: frame.wireBytes,
     width: frame.width,
     modules: new Uint8Array(frame.modulesBuffer),
-    qrText: frame.qrText,
   };
 }
 
