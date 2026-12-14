@@ -30,8 +30,10 @@ import type {
 import { WakeLockManager } from './wake-lock.ts';
 import { createZipBundle } from './zip.ts';
 
-export const SOFT_LIMIT_BYTES = 512 * 1024; // 512 KB
-export const HARD_LIMIT_BYTES = 10 * 1024 * 1024; // 10 MB
+export const MAX_FILE_SIZE_BYTES = 33 * 1024 * 1024; // 33 MiB hard optical transfer limit
+export const WARN_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MiB optical transfer warning threshold
+export const SOFT_LIMIT_BYTES = WARN_FILE_SIZE_BYTES;
+export const HARD_LIMIT_BYTES = MAX_FILE_SIZE_BYTES;
 
 const LOOKAHEAD_CAPACITY = 16;
 const LOOKAHEAD_LOW_WATER = 8;
@@ -49,9 +51,10 @@ const ERROR_ICON_SVG =
 
 const ENCODING_SPINNER_HTML = '<span class="guardrail-spinner"></span>';
 
-type PendingInput =
-  | { kind: 'files'; files: File[]; totalSize: number }
-  | { kind: 'bytes'; bytes: Uint8Array; name: string; mime: string };
+type PendingTransfer =
+  | { kind: 'file'; file: File; size: number; name: string }
+  | { kind: 'files'; files: File[]; size: number; name: string }
+  | { kind: 'bytes'; bytes: Uint8Array; size: number; name: string; mime: string };
 
 export type TxState = 'IDLE' | 'READY' | 'STREAMING' | 'PAUSED';
 export type TransferProfileId = 'fast' | 'balanced' | 'reliable';
@@ -75,22 +78,14 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function formatReadableDuration(totalSeconds: number): string {
-  const secs = Math.max(1, Math.ceil(totalSeconds));
-  if (secs < 60) return `${secs} sec`;
-  const mins = Math.floor(secs / 60);
-  const remSecs = secs % 60;
-  if (mins < 60) {
-    return remSecs > 0 ? `${mins} min ${remSecs} sec` : `${mins} min`;
-  }
-  const hrs = Math.floor(mins / 60);
-  const remMins = mins % 60;
-  return remMins > 0 ? `${hrs} hr ${remMins} min` : `${hrs} hr`;
-}
-
-function estimateTransferSeconds(byteSize: number, fps: number, chunkSize: number): number {
-  const safeBytesPerSec = Math.max(1, fps * chunkSize);
-  return byteSize / safeBytesPerSec;
+function formatEstimatedDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 1) return '< 1s';
+  if (seconds < 60) return `~${Math.round(seconds)}s`;
+  if (seconds < 3600) return `~${Math.round(seconds / 60)} min`;
+  const totalMinutes = Math.round(seconds / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins > 0 ? `~${hours}h ${mins}m` : `~${hours}h`;
 }
 
 function formatDuration(seconds: number): string {
@@ -142,7 +137,18 @@ export class TransmitterController {
   private metaSize: HTMLElement;
   private metaCompressed: HTMLElement;
   private metaPackets: HTMLElement;
+  private metaEta: HTMLElement | null;
   private metaSha: HTMLElement;
+
+  private sizeErrorBanner: HTMLElement | null;
+  private sizeErrorDismiss: HTMLButtonElement | null;
+  private errorTitle: HTMLElement | null;
+  private errorBody: HTMLElement | null;
+  private sizeWarningBanner: HTMLElement | null;
+  private warnTitle: HTMLElement | null;
+  private warnBody: HTMLElement | null;
+  private btnProceedLarge: HTMLButtonElement | null;
+  private btnCancelLarge: HTMLButtonElement | null;
 
   // Profile & Advanced Settings
   private profileButtons: HTMLButtonElement[];
@@ -202,14 +208,13 @@ export class TransmitterController {
   private isEncoding = false;
   private resumeAfterInit = false;
   private currentFile: { bytes: Uint8Array; name: string; mime: string } | null = null;
+  private pendingFile: PendingTransfer | null = null;
   private oversizedFile: File | null = null;
   private oversizedSeverity: 'warning' | 'error' | null = null;
   private lastSplitResult: SplitResult | null = null;
   private lastCompressedResult: OptimizedImageResult | null = null;
   private lastZipUrl: string | null = null;
-
   private metadata: TxMetadata | null = null;
-  private pendingInput: PendingInput | null = null;
   private lastFrame: QrFrame | null = null;
 
   private state: TransmitterState = createInitialTransmitterState();
@@ -279,7 +284,18 @@ export class TransmitterController {
     this.metaSize = document.getElementById('txMetaSize') as HTMLElement;
     this.metaCompressed = document.getElementById('txMetaCompressed') as HTMLElement;
     this.metaPackets = document.getElementById('txMetaPackets') as HTMLElement;
+    this.metaEta = document.getElementById('txMetaEta');
     this.metaSha = document.getElementById('txMetaSha') as HTMLElement;
+
+    this.sizeErrorBanner = document.getElementById('txSizeErrorBanner');
+    this.sizeErrorDismiss = document.getElementById('txSizeErrorDismiss') as HTMLButtonElement | null;
+    this.errorTitle = document.getElementById('txErrorTitle');
+    this.errorBody = document.getElementById('txErrorBody');
+    this.sizeWarningBanner = document.getElementById('txSizeWarningBanner');
+    this.warnTitle = document.getElementById('txWarnTitle');
+    this.warnBody = document.getElementById('txWarnBody');
+    this.btnProceedLarge = document.getElementById('txBtnProceedLarge') as HTMLButtonElement | null;
+    this.btnCancelLarge = document.getElementById('txBtnCancelLarge') as HTMLButtonElement | null;
 
     this.profileButtons =
       typeof document.querySelectorAll === 'function'
@@ -504,9 +520,6 @@ export class TransmitterController {
       } else {
         this.highFpsWarned = false;
       }
-      if (this.pendingInput) {
-        this.refreshSoftWarningBanner();
-      }
       this.updateThroughputAndEta();
       this.syncProfileSelectionFromControls();
       if (this.state.phase === 'playing') {
@@ -533,9 +546,8 @@ export class TransmitterController {
     const onEncoderParamChanged = () => {
       if (this.isSettingsLocked()) return;
       this.syncProfileSelectionFromControls();
-      if (this.pendingInput) {
-        this.refreshSoftWarningBanner();
-        this.updateThroughputAndEta();
+      this.updateThroughputAndEta();
+      if (this.pendingFile) {
         return;
       }
       if (this.currentFile) {
@@ -557,6 +569,18 @@ export class TransmitterController {
     };
     this.chunkSelect.addEventListener('change', onEncoderParamChanged);
     this.eccSelect.addEventListener('change', onEncoderParamChanged);
+
+    this.sizeErrorDismiss?.addEventListener('click', () => {
+      if (this.sizeErrorBanner) this.sizeErrorBanner.style.display = 'none';
+    });
+
+    this.btnProceedLarge?.addEventListener('click', () => {
+      void this.proceedPendingFile();
+    });
+
+    this.btnCancelLarge?.addEventListener('click', () => {
+      this.reset();
+    });
 
     if (this.stopAt100Toggle) {
       this.stopAt100Toggle.addEventListener('change', () => {
@@ -660,7 +684,6 @@ export class TransmitterController {
     if (this.stopAt100Toggle) {
       this.stopAt100Toggle.checked = cfg.autoStopAt100;
     }
-
     this.updateProfileButtonsUI();
     this.updateProfileSummary();
     this.updateFpsWarning();
@@ -826,17 +849,42 @@ export class TransmitterController {
     const displayName =
       files.length === 1 ? files[0].name : `bundle_${files.length}_files.zip`;
 
-    if (totalSize > HARD_LIMIT_BYTES) {
-      this.rejectOversizedFile(displayName, totalSize);
+    if (totalSize > MAX_FILE_SIZE_BYTES) {
+      if (files.length === 1) {
+        this.oversizedFile = files[0];
+        this.oversizedSeverity = 'error';
+        this.lastSplitResult = null;
+        this.lastCompressedResult = null;
+        this.renderRecoveryBanner();
+      } else {
+        this.hideRecoveryBanner();
+      }
+      this.showSizeError(totalSize, displayName);
       return;
     }
 
-    if (totalSize >= SOFT_LIMIT_BYTES) {
-      this.promptSoftSizeWarning({ kind: 'files', files: [...files], totalSize });
+    if (totalSize > WARN_FILE_SIZE_BYTES) {
+      if (files.length === 1) {
+        this.stagePendingTransfer({
+          kind: 'file',
+          file: files[0],
+          size: files[0].size,
+          name: files[0].name,
+        });
+      } else {
+        this.stagePendingTransfer({
+          kind: 'files',
+          files: [...files],
+          size: totalSize,
+          name: displayName,
+        });
+      }
       return;
     }
 
+    this.clearSizeBanners();
     this.hideRecoveryBanner();
+    this.pendingFile = null;
     await this.readAndDispatchFiles(files);
   }
 
@@ -938,17 +986,22 @@ export class TransmitterController {
   }
 
   async loadBytes(bytes: Uint8Array, name: string, mime: string): Promise<void> {
-    if (bytes.byteLength > HARD_LIMIT_BYTES) {
-      this.rejectOversizedFile(name, bytes.byteLength);
+    if (bytes.byteLength > MAX_FILE_SIZE_BYTES) {
+      this.showSizeError(bytes.byteLength, name);
       return;
     }
 
-    if (bytes.byteLength >= SOFT_LIMIT_BYTES) {
-      this.promptSoftSizeWarning({ kind: 'bytes', bytes, name, mime });
+    if (bytes.byteLength > WARN_FILE_SIZE_BYTES) {
+      this.stagePendingTransfer({ kind: 'bytes', bytes, size: bytes.byteLength, name, mime });
       return;
     }
 
-    this.pendingInput = null;
+    this.clearSizeBanners();
+    this.pendingFile = null;
+    await this.encodeBytes(bytes, name, mime);
+  }
+
+  private async encodeBytes(bytes: Uint8Array, name: string, mime: string): Promise<void> {
     this.resumeAfterInit = false;
     this.stopTimer();
     this.wakeLockManager.release();
@@ -957,112 +1010,158 @@ export class TransmitterController {
     await this.initializeEncoder(false);
   }
 
+  private async proceedPendingFile(): Promise<void> {
+    const pending = this.pendingFile;
+    if (!pending) return;
+
+    this.pendingFile = null;
+    this.clearSizeBanners();
+    this.statusText.textContent = 'Reading file & initializing RaptorQ WASM encoder...';
+
+    if (pending.kind === 'file') {
+      await this.readAndDispatchFiles([pending.file]);
+    } else if (pending.kind === 'files') {
+      await this.readAndDispatchFiles(pending.files);
+    } else {
+      await this.encodeBytes(pending.bytes, pending.name, pending.mime);
+    }
+  }
+
+  private showSizeError(sizeBytes: number, filename: string): void {
+    this.pause();
+    if (this.isEncoding) {
+      this.generation += 1;
+      this.respawnWorker();
+      this.isEncoding = false;
+    }
+    this.hideBanner();
+    this.pendingFile = null;
+    this.fileInput.value = '';
+    if (this.sizeWarningBanner) this.sizeWarningBanner.style.display = 'none';
+    const formatted = formatBytes(sizeBytes);
+    if (this.errorTitle) {
+      this.errorTitle.textContent = `File Too Large — Transfer Blocked (${formatted})`;
+    }
+    const bodyText = `"${filename}" (${formatted}) exceeds the 33 MB optical QR transfer limit. Split the file into smaller chunks or compress it before transferring.`;
+    if (this.errorBody) {
+      this.errorBody.textContent = bodyText;
+    } else if (this.sizeErrorBanner) {
+      const msgEl = this.sizeErrorBanner.querySelector<HTMLElement>('[data-banner-message]');
+      if (msgEl) {
+        msgEl.textContent = bodyText;
+      } else {
+        this.sizeErrorBanner.textContent = bodyText;
+      }
+    }
+    if (this.sizeErrorBanner) this.sizeErrorBanner.style.display = 'flex';
+    if (!this.metadata) {
+      this.statFrame.textContent = appI18n.t('statFrameReady');
+      delete this.statFrame.dataset.mode;
+      this.statRate.textContent = '0.0 KB/s';
+      this.drawIdlePlaceholder();
+    }
+    const statusMsg = `Blocked "${filename}" (${formatted}): exceeds 33 MB optical transfer limit.`;
+    this.setStatus(statusMsg, 'assertive', 'tx-size-error');
+    showToast(appI18n.t('toastUploadSkipped', { size: formatted }), 'error');
+  }
+
+  private stagePendingTransfer(pending: PendingTransfer): void {
+    this.resumeAfterInit = false;
+    this.stopTimer();
+    this.wakeLockManager.release();
+    const generation = ++this.generation;
+    if (this.isEncoding) {
+      this.respawnWorker();
+      this.isEncoding = false;
+    } else {
+      this.postToWorker({
+        type: 'dispose',
+        generation,
+      });
+    }
+    this.hideBanner();
+    this.encoderReady = false;
+    this.settlePendingRequests(false);
+    this.state = transitionReset();
+    this.clearLookaheadBuffer();
+
+    this.selectedFiles = [];
+    this.currentFile = null;
+    this.metadata = null;
+    this.lastFrame = null;
+    this.lastCanvasPhase = null;
+    this.pendingFile = pending;
+
+    if (this.fileListContainer) {
+      this.fileListContainer.textContent = '';
+    }
+    if (this.fileListSection) {
+      this.fileListSection.style.display = 'none';
+    }
+    this.metaCard.style.display = 'none';
+    if (this.metaEta) this.metaEta.textContent = '—';
+    this.hideRecoveryBanner();
+    this.updateUiState();
+
+    if (this.sizeErrorBanner) this.sizeErrorBanner.style.display = 'none';
+    this.renderPendingWarning();
+    if (this.sizeWarningBanner) this.sizeWarningBanner.style.display = 'flex';
+
+    this.statFrame.textContent = 'AWAITING CONFIRM';
+    this.statFrame.dataset.mode = 'awaiting';
+    if (this.statProgress) this.statProgress.textContent = '0%';
+    this.updateThroughputAndEta();
+    this.drawIdlePlaceholder();
+    this.setStatus(
+      `Large file "${pending.name}" (${formatBytes(pending.size)}) awaiting confirmation.`,
+      'polite',
+      'tx-status',
+    );
+  }
+
+  private renderPendingWarning(): void {
+    if (!this.pendingFile) return;
+    const chunkSize = Number(this.chunkSelect.value) || 650;
+    const packets = Math.max(1, Math.ceil(this.pendingFile.size / chunkSize));
+    const eta = formatEstimatedDuration(packets / this.targetFps);
+
+    if (this.warnTitle) {
+      this.warnTitle.textContent = `Large Optical Transfer Warning (${formatBytes(this.pendingFile.size)})`;
+    }
+    if (this.warnBody) {
+      this.warnBody.textContent = '';
+      this.warnBody.append(
+        document.createTextNode(
+          'Files over 10 MB take significant time over optical QR. Estimated transfer time: ',
+        ),
+      );
+      const etaSpan = document.createElement('strong');
+      etaSpan.className = 'eta-highlight';
+      etaSpan.textContent = eta;
+      this.warnBody.append(
+        etaSpan,
+        document.createTextNode(` at ${this.targetFps} FPS (${chunkSize} B/frame).`),
+      );
+    }
+  }
+
+  private clearSizeBanners(): void {
+    if (this.sizeErrorBanner) this.sizeErrorBanner.style.display = 'none';
+    if (this.sizeWarningBanner) this.sizeWarningBanner.style.display = 'none';
+  }
+
   async retryPendingFile(): Promise<void> {
     if (this.currentFile && !this.encoderReady) {
       await this.initializeEncoder(false);
     }
   }
-
-  private rejectOversizedFile(filename: string, sizeBytes: number): void {
-    const gen = ++this.generation;
-    if (this.isEncoding) {
-      this.respawnWorker();
-    } else {
-      this.postToWorker({ type: 'dispose', generation: gen });
-    }
-    this.clearLoadedState();
-
-    const sizeLabel = formatBytes(sizeBytes);
-    const limitLabel = formatBytes(HARD_LIMIT_BYTES);
-    this.showBanner({
-      variant: 'error',
-      title: `File exceeds ${limitLabel} limit (${sizeLabel})`,
-      body: `"${filename}" is too large for optical QR transfer and was rejected before reading into memory. Choose a file up to ${limitLabel}.`,
-      primaryLabel: 'CHOOSE ANOTHER FILE',
-      onPrimary: () => this.openFilePicker(),
-    });
-    this.setStatus(
-      `Rejected "${filename}" (${sizeLabel}): exceeds ${limitLabel} hard limit.`,
-      'assertive',
-      'tx-size-error',
-    );
-    showToast(`Upload skipped: ${sizeLabel} exceeds the ${limitLabel} limit.`, 'error');
-  }
-
-  private promptSoftSizeWarning(input: PendingInput): void {
-    const gen = ++this.generation;
-    if (this.isEncoding) {
-      this.respawnWorker();
-    } else {
-      this.postToWorker({ type: 'dispose', generation: gen });
-    }
-    this.clearLoadedState();
-    this.pendingInput = input;
-
-    this.refreshSoftWarningBanner();
-    this.updateThroughputAndEta();
-    this.drawIdlePlaceholder('Confirm file size warning to begin background encoding');
-    this.setStatus('STATUS: AWAITING_CONFIRMATION · WORKER_IDLE', 'polite', 'tx-status');
-  }
-
-  private refreshSoftWarningBanner(): void {
-    if (!this.pendingInput) return;
-    const sizeBytes =
-      this.pendingInput.kind === 'files'
-        ? this.pendingInput.totalSize
-        : this.pendingInput.bytes.byteLength;
-    const chunkSize = this.getChunkSize();
-    const estSeconds = estimateTransferSeconds(sizeBytes, this.targetFps, chunkSize);
-    const durationLabel = formatReadableDuration(estSeconds);
-
-    this.showBanner({
-      variant: 'warning',
-      title: `Large file selected (${formatBytes(sizeBytes)})`,
-      body: `Estimated optical transfer time is ${durationLabel} at ${this.targetFps} FPS (${chunkSize} B / frame). Encoding runs in a background worker so the app stays responsive.`,
-      primaryLabel: 'ENCODE IN BACKGROUND',
-      onPrimary: () => {
-        const pending = this.pendingInput;
-        if (!pending) return;
-        this.pendingInput = null;
-        if (pending.kind === 'files') {
-          this.readAndDispatchFiles(pending.files).catch((err) => {
-            this.handleEncoderFailure(err instanceof Error ? err.message : String(err));
-          });
-        } else {
-          this.resumeAfterInit = false;
-          this.pause();
-          this.currentFile = {
-            bytes: pending.bytes,
-            name: pending.name,
-            mime: pending.mime,
-          };
-          this.initializeEncoder(false).catch((err) => {
-            this.handleEncoderFailure(err instanceof Error ? err.message : String(err));
-          });
-        }
-      },
-      secondaryLabel: 'CHOOSE SMALLER FILE',
-      onSecondary: () => {
-        this.pendingInput = null;
-        this.hideBanner();
-        this.clearLoadedState();
-        this.setStatus(
-          'Select or drop any file to initialize the Rust/WASM RaptorQ fountain encoder.',
-          'polite',
-          'tx-status',
-        );
-        this.openFilePicker();
-      },
-    });
-  }
-
   private openFilePicker(): void {
     this.fileInput.value = '';
     this.fileInput.click();
   }
 
   private async readAndDispatchFiles(files: File[]): Promise<void> {
-    this.pendingInput = null;
+    this.pendingFile = null;
     this.resumeAfterInit = false;
     this.pause();
     if (this.isEncoding) {
@@ -1123,6 +1222,14 @@ export class TransmitterController {
     }
 
     if (readGen !== this.generation) return;
+
+    if (zipBytes.byteLength > MAX_FILE_SIZE_BYTES) {
+      this.selectedFiles = [];
+      this.isEncoding = false;
+      this.hideBanner();
+      this.showSizeError(zipBytes.byteLength, bundleName);
+      return;
+    }
 
     this.currentFile = {
       bytes: zipBytes,
@@ -1376,7 +1483,7 @@ export class TransmitterController {
     this.metadata = null;
     this.pausedAt100 = false;
     this.lastFrame = null;
-    this.pendingInput = null;
+    this.pendingFile = null;
     this.lastCanvasPhase = null;
     this.fileInput.value = '';
     if (this.fileListContainer) {
@@ -1387,9 +1494,11 @@ export class TransmitterController {
     }
 
     this.metaCard.style.display = 'none';
+    if (this.metaEta) this.metaEta.textContent = '—';
     this.hideRecoveryBanner();
     this.updateUiState();
     this.statFrame.textContent = appI18n.t('statFrameReady');
+    delete this.statFrame.dataset.mode;
     if (this.statProgress) this.statProgress.textContent = '0%';
     if (this.statEta) this.statEta.textContent = '0:00';
     if (this.focusEta) this.focusEta.textContent = '0:00';
@@ -1571,36 +1680,45 @@ export class TransmitterController {
   }
 
   private updateThroughputAndEta(): void {
-    if (this.metadata) {
-      const kbps = (this.metadata.symbolSize * this.targetFps) / 1024;
-      this.statRate.textContent = `${kbps.toFixed(1)} KB/s`;
+    const chunkSize = this.getChunkSize();
 
-      const k = this.metadata.totalSourcePackets;
-      const remainingFrames =
-        this.state.phase === 'ready' ? k : Math.max(0, k - (this.state.currentIndex + 1));
-      const etaSeconds = this.targetFps > 0 ? remainingFrames / this.targetFps : 0;
-      const etaStr = formatDuration(etaSeconds);
-      if (this.statEta) this.statEta.textContent = etaStr;
-      if (this.focusEta) this.focusEta.textContent = etaStr;
-      return;
-    }
-    if (this.pendingInput) {
-      const chunkSize = this.getChunkSize();
+    if (this.pendingFile) {
       const kbps = (chunkSize * this.targetFps) / 1024;
       this.statRate.textContent = `${kbps.toFixed(1)} KB/s`;
-
-      const pendingSize =
-        this.pendingInput.kind === 'files'
-          ? this.pendingInput.totalSize
-          : this.pendingInput.bytes.byteLength;
-      const etaStr = formatDuration(estimateTransferSeconds(pendingSize, this.targetFps, chunkSize));
-      if (this.statEta) this.statEta.textContent = etaStr;
-      if (this.focusEta) this.focusEta.textContent = etaStr;
+      if (this.statEta) this.statEta.textContent = '0:00';
+      if (this.focusEta) this.focusEta.textContent = '0:00';
+      this.renderPendingWarning();
       return;
     }
-    this.statRate.textContent = '0.0 KB/s';
-    if (this.statEta) this.statEta.textContent = '0:00';
-    if (this.focusEta) this.focusEta.textContent = '0:00';
+
+    if (!this.metadata) {
+      this.statRate.textContent = '0.0 KB/s';
+      if (this.metaEta) this.metaEta.textContent = '—';
+      if (this.statEta) this.statEta.textContent = '0:00';
+      if (this.focusEta) this.focusEta.textContent = '0:00';
+      return;
+    }
+
+    const effectiveSymbolSize = chunkSize || this.metadata.symbolSize;
+    const kbps = (effectiveSymbolSize * this.targetFps) / 1024;
+    this.statRate.textContent = `${kbps.toFixed(1)} KB/s`;
+
+    const packets =
+      effectiveSymbolSize === this.metadata.symbolSize
+        ? this.metadata.totalSourcePackets
+        : Math.max(1, Math.ceil(this.metadata.containerSize / effectiveSymbolSize));
+    const totalEtaSeconds = this.targetFps > 0 ? packets / this.targetFps : 0;
+    if (this.metaEta) {
+      this.metaEta.textContent = `${formatEstimatedDuration(totalEtaSeconds)} @ ${this.targetFps} FPS`;
+    }
+
+    const k = this.metadata.totalSourcePackets;
+    const remainingFrames =
+      this.state.phase === 'ready' ? k : Math.max(0, k - (this.state.currentIndex + 1));
+    const etaSeconds = this.targetFps > 0 ? remainingFrames / this.targetFps : 0;
+    const etaStr = formatDuration(etaSeconds);
+    if (this.statEta) this.statEta.textContent = etaStr;
+    if (this.focusEta) this.focusEta.textContent = etaStr;
   }
 
   private updateUiState(): void {
@@ -1793,6 +1911,7 @@ export class TransmitterController {
       });
     }
     this.hideBanner();
+    this.clearSizeBanners();
     this.clearLoadedState();
     this.setStatus(appI18n.t('txStatusIdle'), 'polite', 'tx-status');
   }
@@ -1903,6 +2022,7 @@ export class TransmitterController {
     this.drawQrMatrix(frame);
 
     const k = Math.max(1, this.metadata.totalSourcePackets);
+    delete this.statFrame.dataset.mode;
     if (frame.isRepair) {
       this.statFrame.textContent = appI18n.t('statFrameRecovery', {
         num: frame.packetIndex - k + 1,

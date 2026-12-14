@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 
 pub const CONTAINER_MAGIC: &[u8; 4] = b"AGP1";
 pub const FLAG_LZ4_COMPRESSED: u8 = 0x01;
+pub const MAX_FILE_SIZE_BYTES: usize = 33 * 1024 * 1024; // 33 MiB optical transfer limit
 pub const MAX_UNCOMPRESSED_SIZE: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -57,6 +58,14 @@ pub fn sha256_hex(data: &[u8]) -> String {
 /// Packages a raw file with metadata, SHA-256 digest, and smart LZ4 compression.
 /// Compression is applied automatically when it reduces payload size.
 pub fn pack_file(data: &[u8], filename: &str, mime_type: &str) -> Result<PackagedFile, String> {
+    if data.len() > MAX_FILE_SIZE_BYTES {
+        return Err(format!(
+            "File size ({} bytes) exceeds the 33 MB optical transfer limit ({} bytes)",
+            data.len(),
+            MAX_FILE_SIZE_BYTES
+        ));
+    }
+
     let sha256 = sha256_hex(data);
     let metadata = FileMetadata {
         filename: if filename.is_empty() {
@@ -248,4 +257,28 @@ pub fn unpack_file(container: &[u8]) -> Result<UnpackedFile, String> {
         ));
     }
     Ok(unpacked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pack_file_rejects_payload_exceeding_33_mb_limit() {
+        let oversized = vec![0u8; MAX_FILE_SIZE_BYTES + 1];
+        let err = pack_file(&oversized, "oversized.bin", "application/octet-stream")
+            .expect_err("pack_file must reject inputs larger than 33 MB");
+        assert!(
+            err.contains("33 MB") && err.contains("exceeds"),
+            "unexpected error message: {err}"
+        );
+    }
+
+    #[test]
+    fn pack_file_accepts_payload_within_limit() {
+        let data = b"airgap preflight framing check";
+        let packed = pack_file(data, "ok.txt", "text/plain")
+            .expect("pack_file should accept inputs within the 33 MB limit");
+        assert_eq!(packed.metadata.original_size, data.len() as u64);
+    }
 }

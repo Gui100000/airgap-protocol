@@ -166,15 +166,6 @@
               Send files offline using animated QR codes.
             </p>
 
-            <div id="txSizeErrorBanner" class="inline-banner inline-banner-error" role="alert" style="display: none">
-              <span class="banner-text" data-banner-message></span>
-              <button id="txSizeErrorDismiss" class="banner-dismiss" type="button" aria-label="Dismiss error">×</button>
-            </div>
-
-            <div id="txSizeWarningBanner" class="inline-banner inline-banner-warn" role="status" style="display: none">
-              <span class="banner-text" data-banner-message></span>
-            </div>
-
             <div id="txDropzone" class="dropzone">
               <input
                 type="file"
@@ -192,7 +183,40 @@
                 Drag &amp; Drop file(s) here, paste clipboard (Ctrl+V), or browse
               </div>
               <div id="txDropzoneHint" class="dropzone-hint" data-i18n="dropzoneHint">
-                Single or multiple files (auto-packed as .zip) · Up to 10 MB · 100% client-side in Rust/WebAssembly
+                Single or multiple files (auto-packed as .zip) · Max 33 MB · Recommended under 10 MB for optical QR
+              </div>
+            </div>
+
+            <div id="txSizeErrorBanner" class="size-banner size-banner--error" role="alert" style="display: none">
+              <div class="size-banner-header">
+                <svg class="size-banner-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"></circle>
+                  <line x1="12" y1="8" x2="12" y2="12"></line>
+                  <line x1="12" y1="16" x2="12.01" y2="16"></line>
+                </svg>
+                <div class="size-banner-content">
+                  <div id="txErrorTitle" class="size-banner-title">File Too Large — Transfer Blocked</div>
+                  <p id="txErrorBody" class="size-banner-body" data-banner-message></p>
+                </div>
+                <button id="txSizeErrorDismiss" class="banner-dismiss" type="button" aria-label="Dismiss error">×</button>
+              </div>
+            </div>
+
+            <div id="txSizeWarningBanner" class="size-banner size-banner--warning" role="status" aria-live="polite" style="display: none">
+              <div class="size-banner-header">
+                <svg class="size-banner-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                  <line x1="12" y1="9" x2="12" y2="13"></line>
+                  <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                </svg>
+                <div class="size-banner-content">
+                  <div id="txWarnTitle" class="size-banner-title">Large Optical Transfer Warning</div>
+                  <p id="txWarnBody" class="size-banner-body" data-banner-message></p>
+                </div>
+              </div>
+              <div class="size-banner-actions">
+                <button id="txBtnProceedLarge" type="button" class="btn-warn-proceed">Proceed Anyway</button>
+                <button id="txBtnCancelLarge" type="button" class="btn-warn-cancel">Cancel</button>
               </div>
             </div>
 
@@ -260,6 +284,10 @@
                 <span id="txMetaPackets" class="meta-val">—</span>
               </div>
               <div class="meta-row">
+                <span class="meta-label" data-i18n="metaEta">Est. Transfer Time</span>
+                <span id="txMetaEta" class="meta-val">—</span>
+              </div>
+              <div class="meta-row">
                 <span class="meta-label" data-i18n="metaChecksum">SHA-256 Checksum</span>
                 <span id="txMetaSha" class="meta-val">—</span>
               </div>
@@ -295,7 +323,6 @@
                 15 FPS · Balanced density · Auto-stop at 100%
               </p>
             </div>
-
             <!-- Collapsed Advanced Settings Disclosure -->
             <div class="advanced-section">
               <button

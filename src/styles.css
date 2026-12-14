@@ -812,6 +812,111 @@ body {
   color: var(--neon-cyan);
 }
 
+/* Pre-flight Size Guard Banners */
+.size-banner {
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.size-banner--error {
+  background: rgba(255, 59, 92, 0.1);
+  border: 1px solid rgba(255, 59, 92, 0.45);
+}
+
+.size-banner--warning {
+  background: rgba(255, 183, 3, 0.1);
+  border: 1px solid rgba(255, 183, 3, 0.42);
+}
+
+.size-banner-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.size-banner-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.size-banner--error .size-banner-icon,
+.size-banner--error .size-banner-title {
+  color: var(--neon-crimson);
+}
+
+.size-banner--warning .size-banner-icon,
+.size-banner--warning .size-banner-title {
+  color: var(--neon-amber);
+}
+
+.size-banner-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.size-banner-title {
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1.3;
+  margin-bottom: 4px;
+}
+
+.size-banner-body {
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text-main);
+}
+
+.size-banner-body .eta-highlight {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--neon-amber);
+  font-weight: 700;
+}
+
+.size-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-left: 30px;
+}
+
+.btn-warn-proceed,
+.btn-warn-cancel {
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 8px 14px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.btn-warn-proceed {
+  background: var(--neon-amber);
+  color: var(--bg-primary);
+  border: 1px solid var(--neon-amber);
+}
+
+.btn-warn-proceed:hover {
+  filter: brightness(1.08);
+}
+
+.btn-warn-cancel {
+  background: var(--bg-primary);
+  color: var(--text-main);
+  border: 1px solid var(--border-subtle);
+}
+
+.btn-warn-cancel:hover {
+  border-color: var(--neon-cyan);
+}
+
 /* Inline Guardrail / Encoding / Error Banner */
 .guardrail-banner {
   border-radius: 12px;
@@ -1824,8 +1929,14 @@ body.qr-focus-open {
   text-overflow: ellipsis;
 }
 
+.telemetry-val[data-mode='repair'],
+.telemetry-val[data-mode='awaiting'],
 .telemetry-val[data-mode='warning'] {
   color: var(--neon-amber);
+}
+
+.telemetry-val[data-mode='systematic'] {
+  color: var(--neon-green);
 }
 
 .telemetry-val[data-mode='encoding'] {

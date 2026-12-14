@@ -18,8 +18,7 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     txTitle: 'Optical Transmitter',
     txSubtitle: 'Send files offline using animated QR codes.',
     dropzonePrompt: 'Drag & Drop file(s) here, paste clipboard (Ctrl+V), or browse',
-    dropzoneHint:
-      'Single or multiple files (auto-packed as .zip) · Up to 10 MB · 100% client-side in Rust/WebAssembly',
+    dropzoneHint: 'Single or multiple files (auto-packed as .zip) · Max 33 MB · Recommended under 10 MB for optical QR',
 
     // File Metadata
     metaFilename: 'Filename',
@@ -27,6 +26,7 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     metaSize: 'File Size',
     metaTransferSize: 'Transfer Size',
     metaTotalFrames: 'Total Frames',
+    metaEta: 'Est. Transfer Time',
     metaChecksum: 'SHA-256 Checksum',
     metaCompressedTag: 'compressed -{pct}%',
     metaUncompressedTag: 'uncompressed',
@@ -214,8 +214,7 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     txTitle: 'Trasmettitore Ottico',
     txSubtitle: 'Invia file offline tramite codici QR animati.',
     dropzonePrompt: 'Trascina qui i file, incolla da appunti (Ctrl+V) o sfoglia',
-    dropzoneHint:
-      'Uno o più file (impacchettati in .zip) · Fino a 10 MB · 100% client-side in Rust/WebAssembly',
+    dropzoneHint: 'File singolo o multipli (archiviati in .zip) · Max 33 MB · Consigliato sotto i 10 MB per QR ottico',
 
     // File Metadata
     metaFilename: 'Nome File',
@@ -223,6 +222,7 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     metaSize: 'Dimensione File',
     metaTransferSize: 'Dimensione Invio',
     metaTotalFrames: 'Frame Totali',
+    metaEta: 'Tempo Stimato',
     metaChecksum: 'Checksum SHA-256',
     metaCompressedTag: 'compresso -{pct}%',
     metaUncompressedTag: 'non compresso',
