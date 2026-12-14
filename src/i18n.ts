@@ -18,7 +18,8 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     txTitle: 'Optical Transmitter',
     txSubtitle: 'Send files offline using animated QR codes.',
     dropzonePrompt: 'Drag & Drop file(s) here, paste clipboard (Ctrl+V), or browse',
-    dropzoneHint: 'Single or multiple files (auto-packed as .zip) · up to 30 MB recommended (max 100 MB)',
+    dropzoneHint:
+      'Single or multiple files (auto-packed as .zip) · Up to 10 MB · 100% client-side in Rust/WebAssembly',
 
     // File Metadata
     metaFilename: 'Filename',
@@ -213,7 +214,8 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     txTitle: 'Trasmettitore Ottico',
     txSubtitle: 'Invia file offline tramite codici QR animati.',
     dropzonePrompt: 'Trascina qui i file, incolla da appunti (Ctrl+V) o sfoglia',
-    dropzoneHint: 'File singolo o multipli (archiviati in .zip) · consigliato fino a 30 MB (massimo 100 MB)',
+    dropzoneHint:
+      'Uno o più file (impacchettati in .zip) · Fino a 10 MB · 100% client-side in Rust/WebAssembly',
 
     // File Metadata
     metaFilename: 'Nome File',
