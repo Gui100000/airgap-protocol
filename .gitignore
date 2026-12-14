@@ -12,10 +12,10 @@ yarn-error.log*
 Thumbs.db
 
 # SSL private certificates & keys (security hygiene)
-cert.pfx
-key.key
-cert.key
-cert.pem
+*.pfx
+*.key
+*.pem
+*.crt
 
 # IDE & Editor caches
 .idea/
