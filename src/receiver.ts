@@ -2,6 +2,7 @@ import { syncToggleButton } from './a11y-widgets.ts';
 import { announceAssertive, announcePolite, swapVisibleButtonFocus } from './a11y.ts';
 import {
   formatCameraSwitchFallbackMessage,
+  getCameraErrorInfo,
   mapCameraError,
 } from './camera-errors.ts';
 import { appI18n } from './i18n.ts';
@@ -10,6 +11,7 @@ import { copyTextToClipboard, decodeInlineTextPreview } from './text-preview.ts'
 import { showToast } from './toast.ts';
 import type {
   ActiveDecoderBackend,
+  CameraErrorCode,
   CameraIdleReason,
   CameraState,
   DecoderPreference,
@@ -27,17 +29,6 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
-
-const IDLE_OVERLAY_TITLE = 'Camera scanner is off';
-const IDLE_OVERLAY_DESC =
-  'Start the camera to scan live QR frames, or decode QR snapshot images directly.';
-const REQUESTING_OVERLAY_TITLE = 'Starting camera...';
-const REQUESTING_OVERLAY_DESC =
-  'Approve camera access if prompted by your browser.';
-const SWITCHING_OVERLAY_TITLE = 'Switching camera...';
-const SWITCHING_OVERLAY_DESC =
-  'Opening the selected camera while keeping the current session ready.';
-const SWITCHING_STATUS_TEXT = 'Switching camera source...';
 
 export class ReceiverController {
   private cameraStage: HTMLElement;
@@ -110,6 +101,9 @@ export class ReceiverController {
   private constellationRafId: number | null = null;
   private audioCtx: AudioContext | null = null;
   private lastBatchStats: { total: number; decoded: number; failed: number } | null = null;
+  private lastSwitchNoticeCode: CameraErrorCode | null = null;
+  private lastTextPreviewMeta: { lineCount: number; truncated: boolean; byteLength: number } | null = null;
+  private copySuccessActive = false;
   private cameraState: CameraState = { status: 'idle', reason: 'initial' };
   private cameraRequestSeq = 0;
 
@@ -324,8 +318,10 @@ export class ReceiverController {
     this.renderCameraState();
   }
 
-  private renderCameraState(): void {
+  private renderCameraState(announceStatus = true): void {
     const state = this.cameraState;
+    const politeness = announceStatus ? 'polite' : 'silent';
+    const errorPoliteness = announceStatus ? 'assertive' : 'silent';
     this.cameraStage.dataset.cameraState = state.status;
     this.cameraStage.dataset.cameraReason = state.status === 'idle' ? state.reason : '';
     this.cameraStage.classList.toggle('is-scanning', state.status === 'active');
@@ -333,29 +329,29 @@ export class ReceiverController {
 
     switch (state.status) {
       case 'idle': {
-        this.overlayTitle.textContent = IDLE_OVERLAY_TITLE;
-        this.overlayDesc.textContent = IDLE_OVERLAY_DESC;
+        this.overlayTitle.textContent = appI18n.t('rxOverlayIdleTitle');
+        this.overlayDesc.textContent = appI18n.t('rxOverlayIdleDesc');
         this.btnStartCam.disabled = false;
         swapVisibleButtonFocus(this.btnStopCam, this.btnStartCam);
         this.btnTorch.disabled = true;
         this.btnTorch.textContent = appI18n.t('rxBtnTorch');
-        this.btnTorch.title = 'Start the camera to use the torch';
+        this.btnTorch.title = appI18n.t('rxTorchTitleIdle');
         syncToggleButton(this.btnTorch, false, 'active-toggle');
         this.cameraSelect.disabled = false;
         this.scanline.classList.remove('active');
         this.statScanFps.textContent = '0 FPS';
         if (!this.reconstructed) {
-          this.setStatus(appI18n.t('rxStatusWaiting'), 'polite', 'rx-status');
+          this.setStatus(appI18n.t('rxStatusWaiting'), politeness, 'rx-status');
         }
         break;
       }
       case 'requesting': {
         this.overlayTitle.textContent = state.switchingFromActive
-          ? SWITCHING_OVERLAY_TITLE
-          : REQUESTING_OVERLAY_TITLE;
+          ? appI18n.t('rxOverlaySwitchingTitle')
+          : appI18n.t('rxOverlayRequestingTitle');
         this.overlayDesc.textContent = state.switchingFromActive
-          ? SWITCHING_OVERLAY_DESC
-          : REQUESTING_OVERLAY_DESC;
+          ? appI18n.t('rxOverlaySwitchingDesc')
+          : appI18n.t('rxOverlayRequestingDesc');
         if (state.switchingFromActive) {
           swapVisibleButtonFocus(this.btnStartCam, this.btnStopCam);
         } else {
@@ -364,7 +360,7 @@ export class ReceiverController {
         this.btnStartCam.disabled = true;
         this.btnTorch.disabled = true;
         this.btnTorch.textContent = appI18n.t('rxBtnTorch');
-        this.btnTorch.title = 'Waiting for camera';
+        this.btnTorch.title = appI18n.t('rxTorchTitleWaiting');
         syncToggleButton(this.btnTorch, false, 'active-toggle');
         this.cameraSelect.disabled = true;
         this.scanline.classList.remove('active');
@@ -372,8 +368,10 @@ export class ReceiverController {
           this.statScanFps.textContent = '0 FPS';
         }
         this.setStatus(
-          state.switchingFromActive ? SWITCHING_STATUS_TEXT : appI18n.t('rxStatusRequestingCam'),
-          'polite',
+          state.switchingFromActive
+            ? appI18n.t('rxStatusSwitchingCam')
+            : appI18n.t('rxStatusRequestingCam'),
+          politeness,
           'rx-status',
         );
         break;
@@ -389,31 +387,37 @@ export class ReceiverController {
           this.btnTorch.textContent = state.torchOn
             ? appI18n.t('rxBtnTorchOn')
             : appI18n.t('rxBtnTorch');
-          this.btnTorch.title = state.torchOn ? 'Turn off camera torch' : 'Turn on camera torch';
+          this.btnTorch.title = state.torchOn
+            ? appI18n.t('rxTorchTitleTurnOff')
+            : appI18n.t('rxTorchTitleTurnOn');
           syncToggleButton(this.btnTorch, state.torchOn, 'active-toggle');
         } else {
           this.btnTorch.disabled = true;
-          this.btnTorch.textContent = 'TORCH (UNAVAILABLE)';
-          this.btnTorch.title = 'Torch is not supported by this camera';
+          this.btnTorch.textContent = appI18n.t('rxBtnTorchUnavailable');
+          this.btnTorch.title = appI18n.t('rxTorchTitleUnsupported');
           syncToggleButton(this.btnTorch, false, 'active-toggle');
         }
 
-        this.setStatus(state.notice ?? appI18n.t('rxStatusScanning'), 'polite', 'rx-status');
+        const activeNotice = this.lastSwitchNoticeCode
+          ? formatCameraSwitchFallbackMessage(this.lastSwitchNoticeCode)
+          : state.notice;
+        this.setStatus(activeNotice ?? appI18n.t('rxStatusScanning'), politeness, 'rx-status');
         break;
       }
       case 'error': {
-        this.overlayTitle.textContent = state.error.title;
-        this.overlayDesc.textContent = state.error.detail;
+        const localizedError = getCameraErrorInfo(state.error.code);
+        this.overlayTitle.textContent = localizedError.title;
+        this.overlayDesc.textContent = localizedError.detail;
         this.btnStartCam.disabled = false;
         swapVisibleButtonFocus(this.btnStopCam, this.btnStartCam);
         this.btnTorch.disabled = true;
-        this.btnTorch.textContent = 'TORCH (UNAVAILABLE)';
-        this.btnTorch.title = 'Camera is unavailable';
+        this.btnTorch.textContent = appI18n.t('rxBtnTorchUnavailable');
+        this.btnTorch.title = appI18n.t('rxTorchTitleUnavailable');
         syncToggleButton(this.btnTorch, false, 'active-toggle');
         this.cameraSelect.disabled = false;
         this.scanline.classList.remove('active');
         this.statScanFps.textContent = '0 FPS';
-        this.setStatus(state.error.statusMessage, 'assertive', 'rx-error');
+        this.setStatus(localizedError.statusMessage, errorPoliteness, 'rx-error');
         break;
       }
     }
@@ -536,14 +540,51 @@ export class ReceiverController {
     }
   }
 
+  private renderSnapshotFeedbackFromStats(stats: { total: number; decoded: number; failed: number }): void {
+    const { total, decoded, failed } = stats;
+    if (failed === 0 && decoded > 0) {
+      this.setSnapshotFeedback(
+        appI18n.t('rxSnapshotFeedbackAllOk', { decoded, total }),
+        'success',
+      );
+    } else if (decoded > 0 && failed > 0) {
+      this.setSnapshotFeedback(
+        appI18n.t('rxSnapshotFeedbackPartial', { failed, total, decoded }),
+        'warning',
+      );
+    } else {
+      this.setSnapshotFeedback(
+        appI18n.t('rxSnapshotFeedbackNone', { failed, total }),
+        'warning',
+      );
+    }
+  }
+
   private refreshLocalizedDynamicText(): void {
+    this.renderCameraState(false);
+
+    if (this.errorBanner && this.errorBanner.style.display !== 'none') {
+      const msgEl = this.errorBanner.querySelector<HTMLElement>('[data-banner-message]');
+      if (msgEl) {
+        msgEl.textContent = appI18n.t('errorCameraHttpsGuidance');
+      }
+    }
+
     if (this.lastBackend) {
       this.updateBackendBadge(this.lastBackend);
     }
     if (this.lastBatchStats) {
       const { total, decoded, failed } = this.lastBatchStats;
+      this.renderSnapshotFeedbackFromStats(this.lastBatchStats);
       if (decoded === 0) {
-        this.snapshotSummary.textContent = appI18n.t('rxSnapshotBatchZero', { total });
+        this.snapshotSummary.textContent = appI18n.t('rxSnapshotBatchSummary', {
+          total,
+          decoded: 0,
+          failed,
+        });
+        if (this.cameraState.status !== 'error') {
+          this.setStatus(appI18n.t('rxSnapshotBatchZero', { total }), 'silent', 'rx-status');
+        }
       } else {
         this.snapshotSummary.textContent = appI18n.t('rxSnapshotBatchSummary', {
           total,
@@ -553,14 +594,44 @@ export class ReceiverController {
       }
     }
     if (this.rxState === 'COMPLETED_VERIFIED') {
-      this.setStatus(appI18n.t('rxStatusComplete'), 'polite', 'rx-status');
+      this.completionHeader.textContent = appI18n.t('rxCompletionHeader');
+      this.setStatus(appI18n.t('rxStatusComplete'), 'silent', 'rx-status');
+      if (this.lastTextPreviewMeta) {
+        const { lineCount, truncated, byteLength } = this.lastTextPreviewMeta;
+        const unit =
+          lineCount === 1
+            ? appI18n.t('rxTextLineSingular')
+            : appI18n.t('rxTextLinePlural');
+        this.textPreviewLabel.textContent = appI18n.t('rxTextPreviewTitleWithLines', {
+          count: lineCount.toLocaleString(),
+          unit,
+        });
+        if (truncated) {
+          this.textTruncationNote.textContent = appI18n.t('rxTextTruncatedNote', {
+            size: formatBytes(byteLength),
+          });
+        }
+        this.btnCopyLabel.textContent = this.copySuccessActive
+          ? appI18n.t('rxBtnCopied')
+          : appI18n.t('rxBtnCopyText');
+        this.btnDownloadLabel.textContent = appI18n.t('rxBtnDownloadFile');
+      }
       if (this.reconstructed && this.extractedEntries.length > 0) {
         this.renderExtractedZipIfApplicable(this.reconstructed);
       } else if (this.decodedText === null) {
         this.btnDownloadLabel.textContent = appI18n.t('rxBtnDownload');
       }
-    } else if (this.rxState === 'STANDBY' && !this.lastBatchStats) {
-      this.setStatus(appI18n.t('rxStatusWaiting'), 'polite', 'rx-status');
+    } else if (this.rxState === 'COMPLETED_MISMATCH' && this.reconstructed) {
+      this.completionHeader.textContent = appI18n.t('rxCompletionMismatchHeader');
+      this.completionComputedSha.textContent =
+        this.reconstructed.computedSha256 || appI18n.t('rxCompletionComputedUnavailable');
+      this.btnDownloadLabel.textContent = appI18n.t('rxBtnDownloadCorrupted');
+    } else if (
+      this.rxState === 'STANDBY' &&
+      !this.lastBatchStats &&
+      this.cameraState.status === 'idle'
+    ) {
+      this.setStatus(appI18n.t('rxStatusWaiting'), 'silent', 'rx-status');
     }
   }
 
@@ -586,6 +657,7 @@ export class ReceiverController {
       if (reqId !== this.cameraRequestSeq) return;
 
       this.reticle.classList.remove('completed');
+      this.lastSwitchNoticeCode = null;
       if (this.errorBanner) {
         this.errorBanner.style.display = 'none';
       }
@@ -610,6 +682,7 @@ export class ReceiverController {
         const currentMeta = this.scanner.getActiveCameraMetadata();
         const fallbackDeviceId = currentMeta.deviceId ?? prevMeta?.deviceId ?? null;
         this.syncCameraSelectValue(fallbackDeviceId);
+        this.lastSwitchNoticeCode = errorInfo.code;
         const notice = formatCameraSwitchFallbackMessage(errorInfo);
         this.setCameraState({
           status: 'active',
@@ -622,6 +695,7 @@ export class ReceiverController {
         return;
       }
 
+      this.lastSwitchNoticeCode = null;
       this.scanner.stopCamera();
       this.setCameraState({
         status: 'error',
@@ -736,22 +810,7 @@ export class ReceiverController {
 
       const total = files.length;
 
-      if (failedCount === 0 && decodedCount > 0) {
-        this.setSnapshotFeedback(
-          `${decodedCount} of ${total} snapshot(s) decoded successfully.`,
-          'success',
-        );
-      } else if (decodedCount > 0 && failedCount > 0) {
-        this.setSnapshotFeedback(
-          `${failedCount} of ${total} snapshots failed to decode (${decodedCount} decoded) — ensure QR code is sharp and fully framed.`,
-          'warning',
-        );
-      } else {
-        this.setSnapshotFeedback(
-          `${failedCount} of ${total} snapshots failed to decode — ensure QR code is sharp and fully framed.`,
-          'warning',
-        );
-      }
+      this.renderSnapshotFeedbackFromStats(this.lastBatchStats);
 
       if (decodedCount === 0) {
         const warnMsg = appI18n.t('rxSnapshotBatchZero', { total });
@@ -857,7 +916,7 @@ export class ReceiverController {
         this.statDuplicates.textContent = '0';
         this.statSession.textContent = '—';
         this.setStatus(
-          'Decoder recovered from malformed QR frame — ready to continue scanning.',
+          appI18n.t('rxStatusMalformedRecovered'),
           'assertive',
           'rx-error',
         );
@@ -982,10 +1041,11 @@ export class ReceiverController {
     } else {
       this.resetTextPreviewUi();
       this.completionCard.classList.add('mismatch');
-      this.completionHeader.textContent = 'CRITICAL: SHA-256 INTEGRITY MISMATCH!';
+      this.completionHeader.textContent = appI18n.t('rxCompletionMismatchHeader');
       this.completionComputedRow.style.display = 'flex';
-      this.completionComputedSha.textContent = file.computedSha256 || 'Unavailable';
-      this.btnDownloadLabel.textContent = 'DOWNLOAD UNVERIFIED FILE (CORRUPTED)';
+      this.completionComputedSha.textContent =
+        file.computedSha256 || appI18n.t('rxCompletionComputedUnavailable');
+      this.btnDownloadLabel.textContent = appI18n.t('rxBtnDownloadCorrupted');
       this.btnDownload.className = 'btn-primary btn-danger completion-btn';
       this.statusText.classList.add('warn');
       this.playErrorTone();
@@ -1122,36 +1182,52 @@ export class ReceiverController {
     if (!preview) return;
 
     this.decodedText = preview.fullText;
-    const lineUnit = preview.lineCount === 1 ? 'line' : 'lines';
-    this.textPreviewLabel.textContent = `Text Preview (UTF-8 · ${preview.lineCount.toLocaleString()} ${lineUnit})`;
+    this.lastTextPreviewMeta = {
+      lineCount: preview.lineCount,
+      truncated: preview.truncated,
+      byteLength: preview.byteLength,
+    };
+    const lineUnit =
+      preview.lineCount === 1
+        ? appI18n.t('rxTextLineSingular')
+        : appI18n.t('rxTextLinePlural');
+    this.textPreviewLabel.textContent = appI18n.t('rxTextPreviewTitleWithLines', {
+      count: preview.lineCount.toLocaleString(),
+      unit: lineUnit,
+    });
     this.textPreview.textContent = preview.displayText;
     this.textPreviewSection.style.display = 'block';
 
     if (preview.truncated) {
-      this.textTruncationNote.textContent = `Preview truncated to first 64 KB — COPY TEXT copies full payload (${formatBytes(preview.byteLength)}).`;
+      this.textTruncationNote.textContent = appI18n.t('rxTextTruncatedNote', {
+        size: formatBytes(preview.byteLength),
+      });
       this.textTruncationNote.style.display = 'block';
     }
 
     this.completionActions.classList.add('has-text-preview');
     this.btnCopyText.style.display = 'inline-flex';
+    this.btnCopyLabel.textContent = appI18n.t('rxBtnCopyText');
     this.btnDownload.className = 'btn-secondary completion-btn';
-    this.btnDownloadLabel.textContent = 'DOWNLOAD FILE';
+    this.btnDownloadLabel.textContent = appI18n.t('rxBtnDownloadFile');
   }
 
   private resetTextPreviewUi(): void {
     this.decodedText = null;
+    this.lastTextPreviewMeta = null;
+    this.copySuccessActive = false;
     if (this.copyFeedbackTimer !== null) {
       window.clearTimeout(this.copyFeedbackTimer);
       this.copyFeedbackTimer = null;
     }
     this.textPreviewSection.style.display = 'none';
-    this.textPreviewLabel.textContent = 'Text Preview (UTF-8)';
+    this.textPreviewLabel.textContent = appI18n.t('rxTextPreviewTitle');
     this.textPreview.textContent = '';
     this.textTruncationNote.textContent = '';
     this.textTruncationNote.style.display = 'none';
     this.completionActions.classList.remove('has-text-preview');
     this.btnCopyText.style.display = 'none';
-    this.btnCopyLabel.textContent = 'COPY TEXT';
+    this.btnCopyLabel.textContent = appI18n.t('rxBtnCopyText');
     this.btnDownload.className = 'btn-primary btn-success completion-btn';
     this.btnDownloadLabel.textContent = appI18n.t('rxBtnDownload');
   }
@@ -1160,22 +1236,21 @@ export class ReceiverController {
     if (this.decodedText === null) return;
     const copied = await copyTextToClipboard(this.decodedText);
     if (copied) {
-      this.btnCopyLabel.textContent = 'COPIED';
-      this.setStatus('Copied decoded UTF-8 text to clipboard.', 'polite', 'rx-status');
+      this.copySuccessActive = true;
+      this.btnCopyLabel.textContent = appI18n.t('rxBtnCopied');
+      this.setStatus(appI18n.t('rxStatusTextCopied'), 'polite', 'rx-status');
       if (this.copyFeedbackTimer !== null) {
         window.clearTimeout(this.copyFeedbackTimer);
       }
       this.copyFeedbackTimer = window.setTimeout(() => {
-        this.btnCopyLabel.textContent = 'COPY TEXT';
+        this.copySuccessActive = false;
+        this.btnCopyLabel.textContent = appI18n.t('rxBtnCopyText');
         this.copyFeedbackTimer = null;
       }, 1500);
     } else {
-      this.btnCopyLabel.textContent = 'COPY TEXT';
-      this.setStatus(
-        'Clipboard access unavailable — select and copy the text manually from the preview.',
-        'polite',
-        'rx-status',
-      );
+      this.copySuccessActive = false;
+      this.btnCopyLabel.textContent = appI18n.t('rxBtnCopyText');
+      this.setStatus(appI18n.t('rxStatusClipboardUnavailable'), 'polite', 'rx-status');
     }
   }
 

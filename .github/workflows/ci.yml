@@ -94,8 +94,14 @@ jobs:
     - name: Install Frontend Dependencies
       run: npm ci
 
+    - name: Run TypeScript Unit & i18n Parity Tests
+      run: npm run test:unit
+
     - name: Build Rust/WASM, Typecheck & Build Offline PWA
       run: npm run build
+
+    - name: Verify Offline PWA Precache Manifest
+      run: npm run test:pwa-precache
 
     - name: Run WASM FFI Uint8Array Regression Tests
       run: npm run test:wasm

@@ -15,13 +15,7 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       injectRegister: 'auto',
-      includeAssets: [
-        'assets/logo.jpg',
-        'assets/apple-touch-icon.png',
-        'assets/icon-192.png',
-        'assets/icon-512.png',
-        'assets/icon.svg',
-      ],
+      includeManifestIcons: false,
       manifest: {
         name: 'AirGap Protocol — Offline QR File Transfer',
         short_name: 'AirGap',
@@ -61,7 +55,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,wasm,webmanifest}'],
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,wasm}'],
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
         cleanupOutdatedCaches: true,
         clientsClaim: true,

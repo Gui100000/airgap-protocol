@@ -1,4 +1,5 @@
-import type { CameraErrorInfo } from './types.ts';
+import { appI18n } from './i18n.ts';
+import type { CameraErrorCode, CameraErrorInfo } from './types.ts';
 
 export class CameraUnavailableError extends Error {
   constructor() {
@@ -19,86 +20,93 @@ export function isOverconstrainedError(err: unknown): boolean {
   return name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError';
 }
 
+export function getCameraErrorInfo(code: CameraErrorCode): CameraErrorInfo {
+  switch (code) {
+    case 'unavailable':
+      return {
+        code,
+        title: appI18n.t('camErrUnavailableTitle'),
+        detail: appI18n.t('camErrUnavailableDetail'),
+        statusMessage: appI18n.t('camErrUnavailableStatus'),
+      };
+    case 'permission-denied':
+      return {
+        code,
+        title: appI18n.t('camErrPermissionTitle'),
+        detail: appI18n.t('camErrPermissionDetail'),
+        statusMessage: appI18n.t('camErrPermissionStatus'),
+      };
+    case 'not-found':
+      return {
+        code,
+        title: appI18n.t('camErrNotFoundTitle'),
+        detail: appI18n.t('camErrNotFoundDetail'),
+        statusMessage: appI18n.t('camErrNotFoundStatus'),
+      };
+    case 'in-use':
+      return {
+        code,
+        title: appI18n.t('camErrInUseTitle'),
+        detail: appI18n.t('camErrInUseDetail'),
+        statusMessage: appI18n.t('camErrInUseStatus'),
+      };
+    case 'overconstrained':
+      return {
+        code,
+        title: appI18n.t('camErrOverconstrainedTitle'),
+        detail: appI18n.t('camErrOverconstrainedDetail'),
+        statusMessage: appI18n.t('camErrOverconstrainedStatus'),
+      };
+    default:
+      return {
+        code: 'unknown',
+        title: appI18n.t('camErrUnknownTitle'),
+        detail: appI18n.t('camErrUnknownDetail'),
+        statusMessage: appI18n.t('camErrUnknownStatus'),
+      };
+  }
+}
+
 export function mapCameraError(err: unknown): CameraErrorInfo {
   const name = getErrorName(err);
 
   if (err instanceof CameraUnavailableError || name === 'CameraUnavailableError') {
-    return {
-      code: 'unavailable',
-      title: 'Camera unavailable',
-      detail:
-        'Live camera scanning requires a secure (HTTPS) connection and a supported browser. You can still decode QR images directly.',
-      statusMessage:
-        'Camera is unavailable in this browser or connection. Use HTTPS or upload QR snapshots.',
-    };
+    return getCameraErrorInfo('unavailable');
   }
 
   if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
-    return {
-      code: 'permission-denied',
-      title: 'Camera access blocked',
-      detail:
-        'Allow camera permission in your browser address bar, or decode QR images directly.',
-      statusMessage:
-        'Camera permission required. Allow access and retry, or upload QR snapshots.',
-    };
+    return getCameraErrorInfo('permission-denied');
   }
 
   if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-    return {
-      code: 'not-found',
-      title: 'No camera detected',
-      detail:
-        'Connect a camera to this device and retry, or decode QR images directly.',
-      statusMessage:
-        'No camera was detected on this device. Connect a camera or upload QR snapshots.',
-    };
+    return getCameraErrorInfo('not-found');
   }
 
   if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') {
-    return {
-      code: 'in-use',
-      title: 'Camera is busy',
-      detail:
-        'Close other apps or browser tabs using the camera, then retry or decode QR images directly.',
-      statusMessage:
-        'Camera is currently in use by another app or tab. Close it and retry, or upload QR snapshots.',
-    };
+    return getCameraErrorInfo('in-use');
   }
 
   if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
-    return {
-      code: 'overconstrained',
-      title: 'Camera settings unsupported',
-      detail:
-        'This camera could not open with the requested video settings. Try another camera or decode QR images directly.',
-      statusMessage:
-        'Selected camera could not start with the requested video mode. Try another camera or upload QR snapshots.',
-    };
+    return getCameraErrorInfo('overconstrained');
   }
 
-  return {
-    code: 'unknown',
-    title: 'Could not start camera',
-    detail:
-      'Check that your camera is connected and allowed, then retry or decode QR images directly.',
-    statusMessage: 'Could not start the camera. Retry or upload QR snapshots.',
-  };
+  return getCameraErrorInfo('unknown');
 }
 
-export function formatCameraSwitchFallbackMessage(error: CameraErrorInfo): string {
-  switch (error.code) {
+export function formatCameraSwitchFallbackMessage(error: CameraErrorInfo | CameraErrorCode): string {
+  const code = typeof error === 'string' ? error : error.code;
+  switch (code) {
     case 'permission-denied':
-      return 'Could not switch cameras because access was denied. Continuing with the current camera.';
+      return appI18n.t('camSwitchFallbackPermission');
     case 'not-found':
-      return 'Selected camera is no longer available. Continuing with the current camera.';
+      return appI18n.t('camSwitchFallbackNotFound');
     case 'in-use':
-      return 'Selected camera is busy in another app. Continuing with the current camera.';
+      return appI18n.t('camSwitchFallbackInUse');
     case 'overconstrained':
-      return 'Selected camera is incompatible with live scanning. Continuing with the current camera.';
+      return appI18n.t('camSwitchFallbackOverconstrained');
     case 'unavailable':
-      return 'Camera switching is unavailable in this browser. Continuing with the current camera.';
+      return appI18n.t('camSwitchFallbackUnavailable');
     default:
-      return 'Could not switch to the selected camera. Continuing with the current camera.';
+      return appI18n.t('camSwitchFallbackUnknown');
   }
 }

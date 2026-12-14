@@ -1,3 +1,5 @@
+import { appI18n } from './i18n.ts';
+
 export const REDUCED_MOTION_STORAGE_KEY = 'airgap_reduced_motion';
 
 export interface ReducedMotionController {
@@ -53,11 +55,9 @@ export function setupReducedMotion(): ReducedMotionController {
 
     if (toggleBtn) {
       toggleBtn.setAttribute('aria-pressed', String(reduced));
-      toggleBtn.textContent = reduced ? 'MOTION: OFF' : 'MOTION: ON';
+      toggleBtn.textContent = reduced ? appI18n.t('motionOff') : appI18n.t('motionOn');
       toggleBtn.classList.toggle('is-reduced', reduced);
-      const label = reduced
-        ? 'Resume decorative animations (motion currently off)'
-        : 'Pause decorative animations (motion currently on)';
+      const label = reduced ? appI18n.t('motionTitleResume') : appI18n.t('motionTitlePause');
       toggleBtn.setAttribute('aria-label', label);
       toggleBtn.title = label;
     }
@@ -90,6 +90,10 @@ export function setupReducedMotion(): ReducedMotionController {
       }
     });
   }
+
+  window.addEventListener('airgap:langchange', () => {
+    applyState(reduced);
+  });
 
   return {
     isReduced: () => reduced,

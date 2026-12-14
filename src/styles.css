@@ -1718,10 +1718,6 @@ body.qr-focus-open {
 }
 
 @media (max-width: 640px) {
-  .top-nav {
-    padding: 10px 14px;
-  }
-
   .main-content {
     padding: 12px;
   }
@@ -2606,7 +2602,7 @@ body.qr-focus-open {
 /* Non-Blocking Toast Notifications */
 .toast-container {
   position: fixed;
-  top: 76px;
+  top: calc(var(--top-nav-height) + 12px);
   right: 20px;
   z-index: 2000;
   display: flex;
@@ -2762,7 +2758,7 @@ body.qr-focus-open {
 
 @media (max-width: 768px) {
   .toast-container {
-    top: 64px;
+    top: calc(var(--top-nav-height) + 12px);
     right: 12px;
     left: 12px;
     width: auto;
@@ -2771,22 +2767,29 @@ body.qr-focus-open {
 }
 
 @media (max-width: 640px) {
-  .top-nav {
+  .top-nav-inner {
+    height: auto;
+    min-height: 64px;
     flex-wrap: wrap;
     padding: 10px 14px;
-    gap: 8px;
+    gap: 8px 12px;
+  }
+
+  .brand-group {
+    flex: 1 0 100%;
   }
 
   .header-actions {
     width: 100%;
-    justify-content: flex-end;
+    justify-content: flex-start;
     flex-wrap: wrap;
     gap: 8px;
   }
 
   .motion-toggle,
   .offline-badge,
-  .lang-toggle {
+  .lang-toggle,
+  .lang-toggle-btn {
     font-size: 0.68rem;
     padding: 4px 8px;
   }
