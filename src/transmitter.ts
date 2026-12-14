@@ -7,6 +7,7 @@ import {
   type SplitPart,
   type SplitResult,
 } from './file-recovery.ts';
+import { formatBytes } from './format.ts';
 import { appI18n } from './i18n.ts';
 import { showToast } from './toast.ts';
 import {
@@ -68,12 +69,6 @@ const TRANSFER_PROFILES: Record<TransferProfileId, TransferProfileConfig> = {
   balanced: { fps: 15, chunkSize: 650, ecc: 'L', autoStopAt100: true },
   reliable: { fps: 8, chunkSize: 500, ecc: 'M', autoStopAt100: false },
 };
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
 
 function formatReadableDuration(totalSeconds: number): string {
   const secs = Math.max(1, Math.ceil(totalSeconds));

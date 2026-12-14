@@ -4,6 +4,7 @@ import {
   formatCameraSwitchFallbackMessage,
   mapCameraError,
 } from './camera-errors.ts';
+import { formatBytes } from './format.ts';
 import { appI18n } from './i18n.ts';
 import { OpticalScanner } from './scanner.ts';
 import { copyTextToClipboard, decodeInlineTextPreview } from './text-preview.ts';
@@ -21,12 +22,6 @@ import { ensureWasmReady, WasmReceiver } from './wasm-bridge.ts';
 import { extractZipBundle, type ExtractedZipEntry } from './zip.ts';
 
 export type RxState = ReceiverState;
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
 
 const IDLE_OVERLAY_TITLE = 'Camera scanner is off';
 const IDLE_OVERLAY_DESC =
