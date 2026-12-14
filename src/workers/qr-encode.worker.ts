@@ -45,18 +45,14 @@ function toTransferableFrame(frame: QrFrame): {
   modulesBuffer: ArrayBuffer;
 } {
   let modulesBytes: Uint8Array;
-  if (frame.modules instanceof Uint8Array) {
-    if (
-      frame.modules.byteOffset === 0 &&
-      frame.modules.byteLength === frame.modules.buffer.byteLength &&
-      frame.modules.buffer instanceof ArrayBuffer
-    ) {
-      modulesBytes = frame.modules;
-    } else {
-      modulesBytes = frame.modules.slice();
-    }
+  if (
+    frame.modules.byteOffset === 0 &&
+    frame.modules.byteLength === frame.modules.buffer.byteLength &&
+    frame.modules.buffer instanceof ArrayBuffer
+  ) {
+    modulesBytes = frame.modules;
   } else {
-    modulesBytes = Uint8Array.from(frame.modules);
+    modulesBytes = frame.modules.slice();
   }
 
   const modulesBuffer = modulesBytes.buffer as ArrayBuffer;
@@ -70,7 +66,6 @@ function toTransferableFrame(frame: QrFrame): {
       wireBytes: frame.wireBytes,
       width: frame.width,
       modulesBuffer,
-      qrText: frame.qrText,
     },
     modulesBuffer,
   };
