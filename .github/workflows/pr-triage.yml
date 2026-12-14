@@ -1,0 +1,933 @@
+name: PR Triage & Obsolete PR Cleanup
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Triage mode: auto (update BEHIND trusted PRs & close obsolete/conflicting bot PRs), close_list (close specific PRs), reopen_list (reopen closed PRs), or audit_only (evaluate without write actions)'
+        type: choice
+        default: auto
+        options:
+          - auto
+          - close_list
+          - reopen_list
+          - audit_only
+      pr_numbers:
+        description: 'Comma- or space-separated PR numbers (used in close_list and reopen_list modes, e.g. "86,80,78")'
+        type: string
+        required: false
+        default: ''
+      reason:
+        description: 'Closure reason comment (used in close_list mode; defaults to a v3.0 architecture notice)'
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: 'Preview triage actions without posting comments, closing PRs, or deleting branches'
+        type: boolean
+        required: false
+        default: false
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+      - synchronize
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: '0 6 * * *'
+
+permissions: {}
+
+jobs:
+  triage-prs:
+    name: Evaluate & Triage Open Pull Requests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: pr-triage-${{ github.event.pull_request.number || 'batch' }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Run PR Triage Engine
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_PR_NUMBERS: ${{ inputs.pr_numbers }}
+          INPUT_REASON: ${{ inputs.reason }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          node <<'NODE_EOF'
+          'use strict';
+
+          const { execFileSync } = require('node:child_process');
+          const fs = require('node:fs');
+
+          const REPOSITORY = process.env.REPOSITORY || process.env.GITHUB_REPOSITORY || '';
+          const EVENT_NAME = process.env.EVENT_NAME || '';
+          const PR_NUMBER_ENV = (process.env.PR_NUMBER || '').trim();
+          const INPUT_MODE = (process.env.INPUT_MODE || '').trim();
+          const INPUT_PR_NUMBERS = (process.env.INPUT_PR_NUMBERS || '').trim();
+          const INPUT_REASON = (process.env.INPUT_REASON || '').trim();
+          const DRY_RUN = String(process.env.INPUT_DRY_RUN || 'false').toLowerCase() === 'true';
+          const STEP_SUMMARY_PATH = process.env.GITHUB_STEP_SUMMARY || '';
+
+          const MAINTAINER_LOGIN = 'gui100000';
+          const PROTECTED_BRANCHES = new Set(['main', 'master', 'gh-pages']);
+          const STALE_JULES_DAYS = 7;
+          const MERGEABILITY_MAX_ATTEMPTS = 3;
+          const MERGEABILITY_RETRY_DELAY_MS = Number(process.env.TRIAGE_RETRY_DELAY_MS || '3000');
+
+          const DEFAULT_CLOSE_LIST_REASON =
+            'Closing this pull request as obsolete or no longer aligned with the AirGap Protocol v3.0 Rust/WASM + Vite/TypeScript architecture.';
+
+          const KNOWN_BOT_LOGINS = new Set([
+            'google-labs-stitch[bot]',
+            'app/google-labs-stitch',
+            'google-labs-jules[bot]',
+            'app/google-labs-jules',
+            'dependabot[bot]',
+            'app/dependabot',
+          ]);
+
+          const JULES_BOT_LOGINS = new Set([
+            'google-labs-jules[bot]',
+            'app/google-labs-jules',
+            'google-labs-jules',
+          ]);
+
+          const UPDATE_BRANCH_TRUSTED_LOGINS = new Set([
+            'google-labs-stitch[bot]',
+            'app/google-labs-stitch',
+            'dependabot[bot]',
+            'app/dependabot',
+            'gui100000',
+          ]);
+
+          const UPDATE_BRANCH_TRUSTED_BOT_SLUGS = new Set([
+            'google-labs-stitch',
+            'dependabot',
+          ]);
+
+          function sleepMs(ms) {
+            if (ms <= 0) return;
+            const sab = new SharedArrayBuffer(4);
+            const arr = new Int32Array(sab);
+            Atomics.wait(arr, 0, 0, ms);
+          }
+
+          function runGh(args, { allowFailure = false } = {}) {
+            try {
+              const stdout = execFileSync('gh', args, {
+                encoding: 'utf8',
+                stdio: ['ignore', 'pipe', 'pipe'],
+                maxBuffer: 20 * 1024 * 1024,
+              });
+              return { ok: true, stdout: stdout.trim(), stderr: '' };
+            } catch (err) {
+              const stdout = err.stdout ? String(err.stdout).trim() : '';
+              const stderr = err.stderr ? String(err.stderr).trim() : String(err.message || err);
+              if (allowFailure) {
+                return { ok: false, stdout, stderr, status: err.status };
+              }
+              throw new Error(`gh ${args.join(' ')} failed: ${stderr || stdout}`);
+            }
+          }
+
+          function ghJson(args) {
+            const res = runGh(args);
+            return res.stdout ? JSON.parse(res.stdout) : null;
+          }
+
+          function normalizeAuthor(authorObj) {
+            if (!authorObj || typeof authorObj !== 'object') {
+              return { login: '', isBotFlag: false };
+            }
+            return {
+              login: String(authorObj.login || '').trim(),
+              isBotFlag: Boolean(authorObj.is_bot),
+            };
+          }
+
+          function isMaintainer(authorObj) {
+            const { login } = normalizeAuthor(authorObj);
+            return login.toLowerCase() === MAINTAINER_LOGIN;
+          }
+
+          function isBotAuthor(authorObj) {
+            if (isMaintainer(authorObj)) return false;
+            const { login, isBotFlag } = normalizeAuthor(authorObj);
+            const lower = login.toLowerCase();
+            if (!lower) return false;
+            if (isBotFlag) return true;
+            if (KNOWN_BOT_LOGINS.has(lower)) return true;
+            if (lower.endsWith('[bot]') || lower.startsWith('app/')) return true;
+            return false;
+          }
+
+          function isJulesBot(authorObj) {
+            if (isMaintainer(authorObj)) return false;
+            const { login, isBotFlag } = normalizeAuthor(authorObj);
+            const lower = login.toLowerCase();
+            if (lower === 'google-labs-jules[bot]' || lower === 'app/google-labs-jules') {
+              return true;
+            }
+            return isBotFlag && JULES_BOT_LOGINS.has(lower);
+          }
+
+          function isTrustedUpdateBranchAuthor(authorObj) {
+            const { login, isBotFlag } = normalizeAuthor(authorObj);
+            const lower = login.toLowerCase();
+            if (!lower) return false;
+            if (UPDATE_BRANCH_TRUSTED_LOGINS.has(lower)) return true;
+            return isBotFlag && UPDATE_BRANCH_TRUSTED_BOT_SLUGS.has(lower);
+          }
+
+          function isMergeableWithoutConflicts(pr) {
+            if (pr.mergeable === true) return true;
+            return String(pr.mergeable || '').toUpperCase() === 'MERGEABLE';
+          }
+
+          function isLegacyV24Path(filePath) {
+            return (
+              filePath.startsWith('js/') ||
+              filePath.startsWith('css/') ||
+              filePath === 'sw.js' ||
+              filePath === 'manifest.json'
+            );
+          }
+
+          function isV3CorePath(filePath) {
+            return filePath.startsWith('src/') || filePath.startsWith('wasm/');
+          }
+
+          function analyzeFiles(files) {
+            const paths = files
+              .map((f) => (typeof f === 'string' ? f : f && (f.filename || f.path)))
+              .filter(Boolean);
+            const touchesV3 = paths.some(isV3CorePath);
+            const touchesLegacy = paths.some(isLegacyV24Path);
+            const legacyOnly = paths.length > 0 && !touchesV3 && paths.every(isLegacyV24Path);
+            return { paths, touchesV3, touchesLegacy, legacyOnly };
+          }
+
+          function fetchPrDetails(prNumber) {
+            const fields = [
+              'number',
+              'title',
+              'state',
+              'isDraft',
+              'isCrossRepository',
+              'author',
+              'headRefName',
+              'headRefOid',
+              'baseRefName',
+              'headRepository',
+              'headRepositoryOwner',
+              'mergeable',
+              'mergeStateStatus',
+              'mergedAt',
+              'updatedAt',
+            ].join(',');
+
+            let pr = null;
+            for (let attempt = 1; attempt <= MERGEABILITY_MAX_ATTEMPTS; attempt++) {
+              pr = ghJson(['pr', 'view', String(prNumber), '--repo', REPOSITORY, '--json', fields]);
+              if (!pr || pr.state !== 'OPEN') {
+                return pr;
+              }
+              const mergeable = String(pr.mergeable || 'UNKNOWN').toUpperCase();
+              const mergeState = String(pr.mergeStateStatus || 'UNKNOWN').toUpperCase();
+              if (mergeable !== 'UNKNOWN' && mergeState !== 'UNKNOWN') {
+                return pr;
+              }
+              if (attempt < MERGEABILITY_MAX_ATTEMPTS) {
+                console.log(
+                  `PR #${prNumber}: mergeability is ${mergeable}/${mergeState} (attempt ${attempt}/${MERGEABILITY_MAX_ATTEMPTS}); retrying...`
+                );
+                sleepMs(MERGEABILITY_RETRY_DELAY_MS);
+              }
+            }
+            return pr;
+          }
+
+          function fetchPrFiles(prNumber) {
+            const res = runGh(
+              ['api', '--paginate', '--slurp', `repos/${REPOSITORY}/pulls/${prNumber}/files`],
+              { allowFailure: true }
+            );
+            if (!res.ok || !res.stdout) {
+              console.log(`::warning::PR #${prNumber}: failed to fetch changed files: ${res.stderr}`);
+              return [];
+            }
+            const parsed = JSON.parse(res.stdout);
+            return Array.isArray(parsed) ? parsed.flat() : [];
+          }
+
+          function fetchBehindByMain(baseRef, headOid) {
+            if (!baseRef || !headOid) return null;
+            const res = runGh(
+              ['api', `repos/${REPOSITORY}/compare/${encodeURIComponent(baseRef)}...${encodeURIComponent(headOid)}`],
+              { allowFailure: true }
+            );
+            if (!res.ok || !res.stdout) {
+              return null;
+            }
+            const data = JSON.parse(res.stdout);
+            return typeof data.behind_by === 'number' ? data.behind_by : null;
+          }
+
+          function hasTriageComment(prNumber, marker) {
+            const res = runGh(
+              ['api', '--paginate', '--slurp', `repos/${REPOSITORY}/issues/${prNumber}/comments`],
+              { allowFailure: true }
+            );
+            if (!res.ok || !res.stdout) return false;
+            const comments = JSON.parse(res.stdout).flat();
+            return comments.some((c) => c && typeof c.body === 'string' && c.body.includes(marker));
+          }
+
+          function isSameRepoPr(pr) {
+            if (pr.isCrossRepository) return false;
+            const owner = (pr.headRepositoryOwner && pr.headRepositoryOwner.login) || '';
+            const repoName = (pr.headRepository && pr.headRepository.name) || '';
+            const headFull = `${owner}/${repoName}`.toLowerCase();
+            if (!owner || !repoName || headFull !== REPOSITORY.toLowerCase()) {
+              return false;
+            }
+            return true;
+          }
+
+          function shouldUpdateBehindBranch(pr) {
+            if (!pr || pr.state !== 'OPEN') return false;
+            if (pr.isDraft) return false;
+            if (!isSameRepoPr(pr)) return false;
+            if (!isTrustedUpdateBranchAuthor(pr.author)) return false;
+            if (!isMergeableWithoutConflicts(pr)) return false;
+            return String(pr.mergeStateStatus || '').toUpperCase() === 'BEHIND';
+          }
+
+          function updatePrBranch(pr) {
+            const args = [
+              'api',
+              '-X',
+              'PUT',
+              `repos/${REPOSITORY}/pulls/${pr.number}/update-branch`,
+            ];
+            const headSha = String(pr.headRefOid || '').trim();
+            if (headSha) {
+              args.push('-f', `expected_head_sha=${headSha}`);
+            }
+            const res = runGh(args, { allowFailure: true });
+            if (res.ok) {
+              return { updated: true, detail: `updated (${pr.headRefName || 'head'})` };
+            }
+            const detail = res.stderr || res.stdout || 'update-branch failed';
+            console.log(`::warning::PR #${pr.number}: update-branch failed: ${detail}`);
+            return { updated: false, detail };
+          }
+
+          function isSafeToDeleteBranch(pr) {
+            if (!isSameRepoPr(pr)) return false;
+            const headRef = String(pr.headRefName || '').trim();
+            const baseRef = String(pr.baseRefName || '').trim();
+            if (!headRef || headRef === baseRef) return false;
+            if (PROTECTED_BRANCHES.has(headRef.toLowerCase())) return false;
+            return true;
+          }
+
+          function deleteHeadBranch(pr) {
+            if (!isSafeToDeleteBranch(pr)) {
+              return { deleted: false, detail: 'skipped (fork or protected branch)' };
+            }
+            const encodedBranch = String(pr.headRefName)
+              .split('/')
+              .map(encodeURIComponent)
+              .join('/');
+            const res = runGh(
+              ['api', '-X', 'DELETE', `repos/${REPOSITORY}/git/refs/heads/${encodedBranch}`],
+              { allowFailure: true }
+            );
+            if (res.ok) {
+              return { deleted: true, detail: `deleted (${pr.headRefName})` };
+            }
+            if (/404|422|Reference does not exist/i.test(res.stderr)) {
+              return { deleted: false, detail: 'already deleted' };
+            }
+            console.log(`::warning::PR #${pr.number}: failed to delete branch ${pr.headRefName}: ${res.stderr}`);
+            return { deleted: false, detail: 'delete failed' };
+          }
+
+          function evaluateAutoPr(pr, files) {
+            const author = normalizeAuthor(pr.author);
+            const mergeable = String(pr.mergeable || 'UNKNOWN').toUpperCase();
+            const mergeState = String(pr.mergeStateStatus || 'UNKNOWN').toUpperCase();
+            const fileStats = analyzeFiles(files);
+
+            // Hard invariant: never close active maintainer PRs automatically in auto mode.
+            if (isMaintainer(pr.author)) {
+              return {
+                shouldClose: false,
+                category: 'maintainer-protected',
+                reason: 'Maintainer (Gui100000) PR is protected from automatic closure',
+                commentBody: '',
+              };
+            }
+
+            // Rule 1: Legacy v2.4 files only (no v3.0 src/ or wasm/ changes).
+            if (fileStats.legacyOnly) {
+              const sampleFiles = fileStats.paths.slice(0, 5).map((p) => `\`${p}\``).join(', ');
+              const extra = fileStats.paths.length > 5 ? ` (+${fileStats.paths.length - 5} more)` : '';
+              return {
+                shouldClose: true,
+                category: 'legacy-v2.4-only',
+                reason: `Modifies only legacy v2.4 paths (${fileStats.paths.length} file(s)) without v3.0 src/ or wasm/ changes`,
+                commentBody: [
+                  '### Automated PR Triage — Obsolete Legacy v2.4 Changes',
+                  '',
+                  'This pull request is being closed automatically because it only modifies legacy v2.4 paths ' +
+                    `(${sampleFiles}${extra}) and does not target the v3.0 Rust/WASM (\`wasm/\`) or Vite/TypeScript (\`src/\`) architecture.`,
+                  '',
+                  'If this change is still needed, please open a new PR targeting the v3.0 stack on `main`.',
+                ].join('\n'),
+              };
+            }
+
+            // Rule 2: Conflicting or superseded bot/automation PR.
+            if (isBotAuthor(pr.author)) {
+              const isConflicting = mergeable === 'CONFLICTING' || mergeState === 'DIRTY';
+              if (isConflicting) {
+                return {
+                  shouldClose: true,
+                  category: 'conflicting-bot-pr',
+                  reason: `Automated bot PR (${author.login}) is in ${mergeable}/${mergeState} merge state`,
+                  commentBody: [
+                    '### Automated PR Triage — Conflicting Bot Pull Request',
+                    '',
+                    `This automated pull request from \`${author.login}\` has merge conflicts with \`${pr.baseRefName || 'main'}\` ` +
+                      `(status: \`${mergeable}\` / \`${mergeState}\`) and is being closed automatically.`,
+                    '',
+                    'If the change is still required against the current v3.0 `main` branch, please regenerate a clean PR.',
+                  ].join('\n'),
+                };
+              }
+
+              if (isJulesBot(pr.author)) {
+                const behindBy = fetchBehindByMain(pr.baseRefName || 'main', pr.headRefOid);
+                const updatedMs = pr.updatedAt ? Date.parse(pr.updatedAt) : NaN;
+                const ageDays = Number.isFinite(updatedMs)
+                  ? (Date.now() - updatedMs) / (1000 * 60 * 60 * 24)
+                  : 0;
+                const isSuperseded =
+                  typeof behindBy === 'number' &&
+                  behindBy > 0 &&
+                  (pr.isDraft || fileStats.touchesLegacy || ageDays >= STALE_JULES_DAYS);
+
+                if (isSuperseded) {
+                  const detailParts = [`${behindBy} commit(s) behind \`${pr.baseRefName || 'main'}\``];
+                  if (pr.isDraft) detailParts.push('draft PR');
+                  if (fileStats.touchesLegacy) detailParts.push('touches legacy v2.4 paths');
+                  if (ageDays >= STALE_JULES_DAYS) detailParts.push(`inactive for ${Math.floor(ageDays)} days`);
+                  return {
+                    shouldClose: true,
+                    category: 'superseded-jules-pr',
+                    reason: `Superseded legacy google-labs-jules PR (${detailParts.join(', ')})`,
+                    commentBody: [
+                      '### Automated PR Triage — Superseded Legacy Bot Pull Request',
+                      '',
+                      `This \`${author.login}\` pull request is superseded by newer commits on \`${pr.baseRefName || 'main'}\` ` +
+                        `(${detailParts.join(', ')}) and is being closed automatically.`,
+                      '',
+                      'If this work is still relevant to the v3.0 architecture, please open a fresh PR from the latest `main`.',
+                    ].join('\n'),
+                  };
+                }
+              }
+            }
+
+            if (mergeable === 'UNKNOWN' || mergeState === 'UNKNOWN') {
+              return {
+                shouldClose: false,
+                category: 'mergeability-unknown',
+                reason: `Kept: mergeability is ${mergeable}/${mergeState} (no false-positive closure)`,
+                commentBody: '',
+              };
+            }
+
+            return {
+              shouldClose: false,
+              category: 'active',
+              reason: 'Kept: compatible with v3.0 triage rules',
+              commentBody: '',
+            };
+          }
+
+          function closePrWithComment(pr, commentBody, marker) {
+            const fullBody = `${commentBody}\n\n${marker}`;
+            if (!hasTriageComment(pr.number, marker)) {
+              runGh(['pr', 'comment', String(pr.number), '--repo', REPOSITORY, '--body', fullBody]);
+            } else {
+              console.log(`PR #${pr.number}: triage comment marker already present; skipping duplicate comment.`);
+            }
+            runGh(['pr', 'close', String(pr.number), '--repo', REPOSITORY]);
+            return deleteHeadBranch(pr);
+          }
+
+          function escapeMdCell(value) {
+            return String(value ?? '')
+              .replace(/\r?\n/g, ' ')
+              .replace(/\|/g, '\\|')
+              .trim();
+          }
+
+          function writeStepSummary(mode, results) {
+            const counts = {
+              evaluated: results.length,
+              updated: results.filter((r) => r.decision === 'updated').length,
+              wouldUpdate: results.filter((r) => r.decision === 'would-update').length,
+              reopened: results.filter((r) => r.decision === 'reopened').length,
+              wouldReopen: results.filter((r) => r.decision === 'would-reopen').length,
+              closed: results.filter((r) => r.decision === 'closed').length,
+              wouldClose: results.filter((r) => r.decision === 'would-close').length,
+              kept: results.filter((r) => r.decision === 'kept').length,
+              skipped: results.filter((r) => r.decision === 'skipped').length,
+              errors: results.filter((r) => r.decision === 'error').length,
+            };
+
+            const lines = [
+              '## PR Triage Summary',
+              '',
+              `- **Event:** \`${EVENT_NAME || 'unknown'}\``,
+              `- **Mode:** \`${mode}\``,
+              `- **Dry Run:** \`${DRY_RUN}\``,
+              '',
+              '| Metric | Count |',
+              '| --- | ---: |',
+              `| Evaluated | ${counts.evaluated} |`,
+              `| Updated | ${counts.updated} |`,
+              `| Would Update (dry-run / audit) | ${counts.wouldUpdate} |`,
+              `| Reopened | ${counts.reopened} |`,
+              `| Would Reopen (dry-run) | ${counts.wouldReopen} |`,
+              `| Closed | ${counts.closed} |`,
+              `| Would Close (dry-run / audit) | ${counts.wouldClose} |`,
+              `| Kept | ${counts.kept} |`,
+              `| Skipped | ${counts.skipped} |`,
+              `| Errors | ${counts.errors} |`,
+              '',
+            ];
+
+            if (results.length > 0) {
+              lines.push(
+                '| PR | Author | Mergeability | Decision | Reason | Branch |',
+                '| --- | --- | --- | --- | --- | --- |'
+              );
+              for (const r of results) {
+                lines.push(
+                  `| ${escapeMdCell(r.prLabel)} | ${escapeMdCell(r.author)} | ${escapeMdCell(r.mergeability)} | ${escapeMdCell(r.decision)} | ${escapeMdCell(r.reason)} | ${escapeMdCell(r.branch)} |`
+                );
+              }
+              lines.push('');
+            } else {
+              lines.push('_No pull requests matched for evaluation._', '');
+            }
+
+            const markdown = lines.join('\n');
+            console.log('\n' + markdown);
+            if (STEP_SUMMARY_PATH) {
+              fs.appendFileSync(STEP_SUMMARY_PATH, markdown + '\n', 'utf8');
+            }
+          }
+
+          function resolveMode() {
+            if (EVENT_NAME === 'workflow_dispatch') {
+              return INPUT_MODE || 'auto';
+            }
+            return 'auto';
+          }
+
+          function parsePrNumberList(raw) {
+            if (!raw) return { valid: [], invalid: [] };
+            const seen = new Set();
+            const valid = [];
+            const invalid = [];
+            for (const rawToken of raw.split(/[\s,]+/)) {
+              const trimmed = rawToken.trim();
+              if (!trimmed) continue;
+              const cleaned = trimmed.replace(/^#/, '');
+              if (/^[1-9][0-9]*$/.test(cleaned)) {
+                const num = Number(cleaned);
+                if (!seen.has(num)) {
+                  seen.add(num);
+                  valid.push(num);
+                }
+              } else {
+                invalid.push(trimmed);
+              }
+            }
+            return { valid, invalid };
+          }
+
+          function main() {
+            if (!REPOSITORY) {
+              throw new Error('REPOSITORY / GITHUB_REPOSITORY environment variable is not set.');
+            }
+
+            const mode = resolveMode();
+            const results = [];
+
+            if (mode === 'reopen_list') {
+              const { valid, invalid } = parsePrNumberList(INPUT_PR_NUMBERS);
+              if (invalid.length > 0) {
+                for (const bad of invalid) {
+                  results.push({
+                    prLabel: bad,
+                    author: '-',
+                    mergeability: '-',
+                    decision: 'error',
+                    reason: 'Invalid PR number (must be a positive integer)',
+                    branch: '-',
+                  });
+                }
+                console.log(`::error::reopen_list mode rejected invalid PR number(s): ${invalid.join(', ')}`);
+                writeStepSummary(mode, results);
+                process.exitCode = 1;
+                return;
+              }
+
+              if (valid.length === 0) {
+                console.log('::warning::reopen_list mode invoked with no valid PR numbers in pr_numbers.');
+                writeStepSummary(mode, results);
+                return;
+              }
+
+              for (const prNumber of valid) {
+                try {
+                  const pr = fetchPrDetails(prNumber);
+                  if (!pr) {
+                    results.push({
+                      prLabel: `#${prNumber}`,
+                      author: '-',
+                      mergeability: '-',
+                      decision: 'skipped',
+                      reason: 'Pull request not found',
+                      branch: '-',
+                    });
+                    continue;
+                  }
+
+                  const authorLogin = normalizeAuthor(pr.author).login || 'unknown';
+                  const mergeInfo = `${pr.mergeable || 'UNKNOWN'}/${pr.mergeStateStatus || 'UNKNOWN'}`;
+                  const stateUpper = String(pr.state || '').toUpperCase();
+
+                  if (stateUpper === 'MERGED' || Boolean(pr.mergedAt)) {
+                    results.push({
+                      prLabel: `#${pr.number}`,
+                      author: authorLogin,
+                      mergeability: mergeInfo,
+                      decision: 'skipped',
+                      reason: 'Already MERGED (cannot reopen)',
+                      branch: pr.headRefName || '-',
+                    });
+                    continue;
+                  }
+
+                  if (stateUpper !== 'CLOSED') {
+                    results.push({
+                      prLabel: `#${pr.number}`,
+                      author: authorLogin,
+                      mergeability: mergeInfo,
+                      decision: 'skipped',
+                      reason: `Already ${stateUpper || 'UNKNOWN'}`,
+                      branch: pr.headRefName || '-',
+                    });
+                    continue;
+                  }
+
+                  if (DRY_RUN) {
+                    results.push({
+                      prLabel: `#${pr.number}`,
+                      author: authorLogin,
+                      mergeability: mergeInfo,
+                      decision: 'would-reopen',
+                      reason: 'Closed PR would be reopened via reopen_list',
+                      branch: pr.headRefName || '-',
+                    });
+                  } else {
+                    runGh(['pr', 'reopen', String(pr.number), '--repo', REPOSITORY]);
+                    results.push({
+                      prLabel: `#${pr.number}`,
+                      author: authorLogin,
+                      mergeability: mergeInfo,
+                      decision: 'reopened',
+                      reason: 'Reopened via reopen_list',
+                      branch: pr.headRefName || '-',
+                    });
+                  }
+                } catch (err) {
+                  console.log(`::warning::Failed reopening PR #${prNumber}: ${err.message}`);
+                  results.push({
+                    prLabel: `#${prNumber}`,
+                    author: '-',
+                    mergeability: '-',
+                    decision: 'error',
+                    reason: err.message,
+                    branch: '-',
+                  });
+                }
+              }
+
+              writeStepSummary(mode, results);
+              return;
+            }
+
+            if (mode === 'close_list') {
+              const { valid, invalid } = parsePrNumberList(INPUT_PR_NUMBERS);
+              for (const bad of invalid) {
+                results.push({
+                  prLabel: bad,
+                  author: '-',
+                  mergeability: '-',
+                  decision: 'skipped',
+                  reason: 'Invalid PR number in pr_numbers input',
+                  branch: '-',
+                });
+              }
+
+              if (valid.length === 0) {
+                console.log('::warning::close_list mode invoked with no valid PR numbers in pr_numbers.');
+                writeStepSummary(mode, results);
+                return;
+              }
+
+              const closeReason = INPUT_REASON || DEFAULT_CLOSE_LIST_REASON;
+
+              for (const prNumber of valid) {
+                try {
+                  const pr = fetchPrDetails(prNumber);
+                  if (!pr) {
+                    results.push({
+                      prLabel: `#${prNumber}`,
+                      author: '-',
+                      mergeability: '-',
+                      decision: 'skipped',
+                      reason: 'Pull request not found',
+                      branch: '-',
+                    });
+                    continue;
+                  }
+
+                  const authorLogin = normalizeAuthor(pr.author).login || 'unknown';
+                  const mergeInfo = `${pr.mergeable || 'UNKNOWN'}/${pr.mergeStateStatus || 'UNKNOWN'}`;
+
+                  if (pr.state !== 'OPEN') {
+                    results.push({
+                      prLabel: `#${pr.number}`,
+                      author: authorLogin,
+                      mergeability: mergeInfo,
+                      decision: 'skipped',
+                      reason: `Already ${pr.state}`,
+                      branch: '-',
+                    });
+                    continue;
+                  }
+
+                  const commentBody = [
+                    '### PR Triage — Closed via Explicit Maintainer List',
+                    '',
+                    closeReason,
+                  ].join('\n');
+                  const marker = `<!-- airgap-pr-triage:close_list:${pr.headRefOid || pr.number} -->`;
+
+                  if (DRY_RUN) {
+                    const branchPreview = isSafeToDeleteBranch(pr)
+                      ? `would delete (${pr.headRefName})`
+                      : 'would skip (fork or protected)';
+                    results.push({
+                      prLabel: `#${pr.number}`,
+                      author: authorLogin,
+                      mergeability: mergeInfo,
+                      decision: 'would-close',
+                      reason: `Explicit close_list: ${closeReason}`,
+                      branch: branchPreview,
+                    });
+                  } else {
+                    const branchRes = closePrWithComment(pr, commentBody, marker);
+                    results.push({
+                      prLabel: `#${pr.number}`,
+                      author: authorLogin,
+                      mergeability: mergeInfo,
+                      decision: 'closed',
+                      reason: `Explicit close_list: ${closeReason}`,
+                      branch: branchRes.detail,
+                    });
+                  }
+                } catch (err) {
+                  console.log(`::warning::Failed processing PR #${prNumber}: ${err.message}`);
+                  results.push({
+                    prLabel: `#${prNumber}`,
+                    author: '-',
+                    mergeability: '-',
+                    decision: 'error',
+                    reason: err.message,
+                    branch: '-',
+                  });
+                }
+              }
+
+              writeStepSummary(mode, results);
+              return;
+            }
+
+            // auto or audit_only mode
+            let prNumbers = [];
+            if (EVENT_NAME === 'pull_request_target' && PR_NUMBER_ENV) {
+              prNumbers = [Number(PR_NUMBER_ENV)];
+            } else {
+              const openPrs = ghJson([
+                'pr',
+                'list',
+                '--repo',
+                REPOSITORY,
+                '--state',
+                'open',
+                '--limit',
+                '500',
+                '--json',
+                'number',
+              ]);
+              prNumbers = (openPrs || [])
+                .map((p) => p.number)
+                .filter((n) => typeof n === 'number');
+            }
+
+            for (const prNumber of prNumbers) {
+              try {
+                const pr = fetchPrDetails(prNumber);
+                if (!pr) {
+                  results.push({
+                    prLabel: `#${prNumber}`,
+                    author: '-',
+                    mergeability: '-',
+                    decision: 'skipped',
+                    reason: 'Pull request not found',
+                    branch: '-',
+                  });
+                  continue;
+                }
+
+                const authorLogin = normalizeAuthor(pr.author).login || 'unknown';
+                const mergeInfo = `${pr.mergeable || 'UNKNOWN'}/${pr.mergeStateStatus || 'UNKNOWN'}`;
+
+                if (pr.state !== 'OPEN') {
+                  results.push({
+                    prLabel: `#${pr.number}`,
+                    author: authorLogin,
+                    mergeability: mergeInfo,
+                    decision: 'skipped',
+                    reason: `Already ${pr.state}`,
+                    branch: '-',
+                  });
+                  continue;
+                }
+
+                const files = fetchPrFiles(pr.number);
+                const evaluation = evaluateAutoPr(pr, files);
+
+                if (!evaluation.shouldClose) {
+                  if (shouldUpdateBehindBranch(pr)) {
+                    if (DRY_RUN || mode === 'audit_only') {
+                      results.push({
+                        prLabel: `#${pr.number}`,
+                        author: authorLogin,
+                        mergeability: mergeInfo,
+                        decision: 'would-update',
+                        reason: 'Trusted PR is BEHIND base branch with no conflicts (would update branch)',
+                        branch: `would update (${pr.headRefName || 'head'})`,
+                      });
+                    } else {
+                      const updateRes = updatePrBranch(pr);
+                      if (updateRes.updated) {
+                        results.push({
+                          prLabel: `#${pr.number}`,
+                          author: authorLogin,
+                          mergeability: mergeInfo,
+                          decision: 'updated',
+                          reason: 'Trusted PR was BEHIND base branch; triggered update-branch',
+                          branch: updateRes.detail,
+                        });
+                      } else {
+                        results.push({
+                          prLabel: `#${pr.number}`,
+                          author: authorLogin,
+                          mergeability: mergeInfo,
+                          decision: 'error',
+                          reason: `Failed to update BEHIND branch: ${updateRes.detail}`,
+                          branch: 'update failed',
+                        });
+                      }
+                    }
+                    continue;
+                  }
+
+                  results.push({
+                    prLabel: `#${pr.number}`,
+                    author: authorLogin,
+                    mergeability: mergeInfo,
+                    decision: 'kept',
+                    reason: evaluation.reason,
+                    branch: '-',
+                  });
+                  continue;
+                }
+
+                if (DRY_RUN || mode === 'audit_only') {
+                  const branchPreview = isSafeToDeleteBranch(pr)
+                    ? `would delete (${pr.headRefName})`
+                    : 'would skip (fork or protected)';
+                  results.push({
+                    prLabel: `#${pr.number}`,
+                    author: authorLogin,
+                    mergeability: mergeInfo,
+                    decision: 'would-close',
+                    reason: evaluation.reason,
+                    branch: branchPreview,
+                  });
+                  continue;
+                }
+
+                const marker = `<!-- airgap-pr-triage:${evaluation.category}:${pr.headRefOid || pr.number} -->`;
+                const branchRes = closePrWithComment(pr, evaluation.commentBody, marker);
+                results.push({
+                  prLabel: `#${pr.number}`,
+                  author: authorLogin,
+                  mergeability: mergeInfo,
+                  decision: 'closed',
+                  reason: evaluation.reason,
+                  branch: branchRes.detail,
+                });
+              } catch (err) {
+                console.log(`::warning::Failed evaluating PR #${prNumber}: ${err.message}`);
+                results.push({
+                  prLabel: `#${prNumber}`,
+                  author: '-',
+                  mergeability: '-',
+                  decision: 'error',
+                  reason: err.message,
+                  branch: '-',
+                });
+              }
+            }
+
+            writeStepSummary(mode, results);
+          }
+
+          main();
+          NODE_EOF

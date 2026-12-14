@@ -34,6 +34,8 @@ jobs:
       (
         github.event.pull_request.user.login == 'google-labs-stitch[bot]' ||
         github.event.pull_request.user.login == 'app/google-labs-stitch' ||
+        github.event.pull_request.user.login == 'dependabot[bot]' ||
+        github.event.pull_request.user.login == 'app/dependabot' ||
         github.event.pull_request.user.login == 'Gui100000'
       )
 
@@ -165,7 +167,7 @@ jobs:
             | (
                 if .isDraft == true then "draft"
                 elif (.isCrossRepository == true or $head_repo != $base_repo) then "fork"
-                elif ($author != "google-labs-stitch[bot]" and $author != "app/google-labs-stitch" and $author != "Gui100000") then "untrusted"
+                elif ($author != "google-labs-stitch[bot]" and $author != "app/google-labs-stitch" and $author != "dependabot[bot]" and $author != "app/dependabot" and $author != "Gui100000") then "untrusted"
                 elif .autoMergeRequest != null then "already_enabled"
                 else "eligible"
                 end
