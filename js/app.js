@@ -1043,6 +1043,7 @@ class AirgapApp {
     const btnTorch = document.getElementById('btnTorchToggle');
     const btnInvert = document.getElementById('btnInvertToggle');
     const camSelect = document.getElementById('rxCameraSelect');
+    const btnUploadSnapshot = document.getElementById('btnRxUploadSnapshot');
     const fileUpload = document.getElementById('rxSnapshotInput');
     const btnDownload = document.getElementById('btnDownloadReconstructed');
     const btnResetSession = document.getElementById('btnResetRxSession');
@@ -1141,6 +1142,13 @@ class AirgapApp {
       }
     });
 
+    if (btnUploadSnapshot && fileUpload) {
+      btnUploadSnapshot.addEventListener('click', () => {
+        this._vibrate(10);
+        fileUpload.click();
+      });
+    }
+
     fileUpload.addEventListener('change', async (e) => {
       const files = Array.from(e.target.files || []);
       if (files.length === 0) return;
@@ -1148,22 +1156,24 @@ class AirgapApp {
       let decodedCount = 0;
       let failedCount = 0;
 
-      for (const file of files) {
-        try {
-          const success = await this.scanner.scanImageFile(file);
-          if (success) {
-            decodedCount++;
-          } else {
+      try {
+        for (const file of files) {
+          try {
+            const success = await this.scanner.scanImageFile(file);
+            if (success) {
+              decodedCount++;
+            } else {
+              failedCount++;
+              Logger.warn('RX', `No valid QR code detected in uploaded snapshot: ${file.name}`);
+            }
+          } catch (err) {
             failedCount++;
-            Logger.warn('RX', `No valid QR code detected in uploaded snapshot: ${file.name}`);
+            Logger.warn('RX', `Failed to read snapshot ${file.name}: ${err.message}`);
           }
-        } catch (err) {
-          failedCount++;
-          Logger.warn('RX', `Failed to read snapshot ${file.name}: ${err.message}`);
         }
+      } finally {
+        e.target.value = '';
       }
-
-      e.target.value = '';
 
       const total = files.length;
       if (failedCount === 0 && decodedCount > 0) {
