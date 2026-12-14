@@ -333,7 +333,7 @@ class AirgapApp {
         if (text && text.trim().length > 0) {
           this._vibrate(15);
           const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-          const file = new File([blob], `pasted_text_${Date.now().toString().substr(-4)}.txt`, { type: 'text/plain' });
+          const file = new File([blob], `pasted_text_${Date.now().toString().slice(-4)}.txt`, { type: 'text/plain' });
           this._loadTxFiles([file]);
           Logger.info('TX', i18n.t('clipboardPastedNotice'));
         }
