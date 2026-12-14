@@ -69,7 +69,7 @@ export interface QrFrame {
   isRepair: boolean;
   wireBytes: number;
   width: number;
-  modules: Uint8Array | number[];
+  modules: Uint8Array;
   qrText: string;
 }
 

@@ -38,6 +38,7 @@ struct QrFrameJs {
     is_repair: bool,
     wire_bytes: usize,
     width: u32,
+    #[serde(with = "serde_bytes")]
     modules: Vec<u8>,
     qr_text: String,
 }
