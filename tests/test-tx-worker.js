@@ -198,7 +198,6 @@ function makeWireFrame(index, sessionId = 0x1234abcd, totalSource = 10) {
     wireBytes: 650,
     width,
     modulesBuffer: bytes.buffer,
-    qrText: `AG1:FRAME_${index}_S_${sessionId}`,
   };
 }
 
