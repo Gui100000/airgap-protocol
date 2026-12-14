@@ -193,7 +193,26 @@
                 Drag &amp; Drop file(s) here, paste clipboard (Ctrl+V), or browse
               </div>
               <div id="txDropzoneHint" class="dropzone-hint" data-i18n="dropzoneHint">
-                Single or multiple files (auto-packed as .zip) · up to 30 MB recommended (max 100 MB)
+                Single or multiple files (auto-packed as .zip) · Up to 10 MB · 100% client-side in Rust/WebAssembly
+              </div>
+            </div>
+
+            <div
+              id="txGuardrailBanner"
+              class="guardrail-banner"
+              data-variant="warning"
+              role="status"
+              aria-live="polite"
+              hidden
+            >
+              <div class="guardrail-header">
+                <span id="txBannerIcon" class="guardrail-icon" aria-hidden="true"></span>
+                <h3 id="txBannerTitle" class="guardrail-title"></h3>
+              </div>
+              <p id="txBannerBody" class="guardrail-body"></p>
+              <div id="txBannerActions" class="guardrail-actions">
+                <button id="txBannerPrimaryBtn" class="btn-primary" type="button"></button>
+                <button id="txBannerSecondaryBtn" class="btn-secondary" type="button"></button>
               </div>
             </div>
 

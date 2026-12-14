@@ -69,8 +69,7 @@ export interface QrFrame {
   isRepair: boolean;
   wireBytes: number;
   width: number;
-  modules: Uint8Array | number[];
-  qrText: string;
+  modules: Uint8Array;
 }
 
 export interface IngestStatus {
@@ -95,7 +94,7 @@ export interface ReconstructedFile {
   computedSha256?: string;
   compressed: boolean;
   verified: boolean;
-  data: Uint8Array | number[];
+  data: Uint8Array;
 }
 
 export interface DecodeWorkerInitMsg {
@@ -156,7 +155,6 @@ export interface TransferableQrFrame {
   wireBytes: number;
   width: number;
   modulesBuffer: ArrayBuffer;
-  qrText: string;
 }
 
 export interface EncodeWorkerInitMsg {
