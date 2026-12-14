@@ -1,0 +1,13 @@
+#!/usr/bin/env sh
+set -eu
+
+echo "[pre-commit] Running static analysis, security, and hygiene checks..."
+node scripts/check-static.js
+
+echo "[pre-commit] Running Fountain Code mathematical verification suite..."
+node tests/test-fountain.js
+
+echo "[pre-commit] Running standalone QR matrix generator test suite..."
+node tests/test-qr.js
+
+echo "[pre-commit] All pre-commit checks passed."

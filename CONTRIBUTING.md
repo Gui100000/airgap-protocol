@@ -13,14 +13,28 @@ Thank you for your interest in contributing to **AirGap Protocol**!
 git clone https://github.com/<your-username>/airgap-protocol.git
 cd airgap-protocol
 
-# 2. Run verification test suite
+# 2. Enable versioned Git hooks (runs static checks + legacy tests on every commit)
+git config core.hooksPath .githooks
+
+# 3. Run zero-dependency static analysis, security, and hygiene checks (matches CI static-checks)
+node scripts/check-static.js
+
+# 4. Run legacy JS verification test suites (matches CI verify-legacy)
 node tests/test-fountain.js
 node tests/test-qr.js
 
-# 3. Test optical camera scanning locally
+# 5. Run Rust/WASM tests and full PWA build (matches CI verify-rust-wasm-pwa)
+cargo test --manifest-path wasm/Cargo.toml --locked
+npm ci
+npm run build
+
+# 6. Test optical camera scanning locally (falls back to HTTP when cert.pfx is absent)
 node server.js
 ```
 
 ## Pull Request Guidelines
-- Follow existing modular architecture in `js/`.
+- Enable `.githooks/pre-commit` via `git config core.hooksPath .githooks` before committing.
+- Ensure `node scripts/check-static.js`, `node tests/test-fountain.js`, `node tests/test-qr.js`, `cargo test --manifest-path wasm/Cargo.toml --locked`, and `npm run build` all pass locally.
+- Follow existing modular architecture in `js/` and `src/`.
 - Ensure new features are accompanied by corresponding tests.
+- Never commit ignored files or private keys (`cert.pfx`, `key.key`).
