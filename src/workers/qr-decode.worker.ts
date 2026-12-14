@@ -149,18 +149,13 @@ async function handleDecodeFrame(
 
   const durationMs = performance.now() - t0;
 
-  // Ping-pong the ArrayBuffer back to main thread to avoid per-frame allocations/GC.
-  post(
-    {
-      type: 'decode-result',
-      id,
-      text: decodedText,
-      backend: usedBackend,
-      durationMs,
-      rgbaBuffer,
-    },
-    [rgbaBuffer],
-  );
+  post({
+    type: 'decode-result',
+    id,
+    text: decodedText,
+    backend: usedBackend,
+    durationMs,
+  });
 }
 
 workerScope.onmessage = (event: MessageEvent<DecodeWorkerRequest>) => {

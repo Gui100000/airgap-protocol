@@ -24,6 +24,23 @@ const CROP_RATIO = 0.78;
 /** Maximum square crop side sent to the decode worker to keep latency low. */
 const MAX_CROP_DIM = 640;
 
+/**
+ * Extracts a transferable ArrayBuffer covering only the active pixel range of an
+ * ImageData buffer, transferring the underlying buffer directly when it spans
+ * the full backing store and slicing only if it is a subview.
+ */
+export function extractTransferableRgbaBuffer(data: Uint8ClampedArray): ArrayBuffer {
+  if (data.buffer instanceof ArrayBuffer) {
+    if (data.byteOffset === 0 && data.byteLength === data.buffer.byteLength) {
+      return data.buffer;
+    }
+    return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+  }
+  const copy = new Uint8Array(data.byteLength);
+  copy.set(data);
+  return copy.buffer;
+}
+
 export class OpticalScanner {
   private video: HTMLVideoElement;
   private cropCanvas: HTMLCanvasElement;
@@ -33,7 +50,6 @@ export class OpticalScanner {
   private worker: Worker;
   private workerReady = false;
   private workerBusy = false;
-  private reusableBuffer: ArrayBuffer | null = null;
   private frameId = 0;
 
   private stream: MediaStream | null = null;
@@ -348,8 +364,8 @@ export class OpticalScanner {
     const ctx = sourceCanvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) throw new Error('Canvas 2D context unavailable');
     const imgData = ctx.getImageData(0, 0, w, h);
-    const copy = imgData.data.buffer.slice(0);
-    return this.dispatchSingleBuffer(copy, w, h);
+    const transferBuf = extractTransferableRgbaBuffer(imgData.data);
+    return this.dispatchSingleBuffer(transferBuf, w, h);
   }
 
   async decodeImageFile(file: File): Promise<DecodeResult> {
@@ -430,7 +446,6 @@ export class OpticalScanner {
     if (this.cropCanvas.width !== targetDim || this.cropCanvas.height !== targetDim) {
       this.cropCanvas.width = targetDim;
       this.cropCanvas.height = targetDim;
-      this.reusableBuffer = null;
     }
 
     this.cropCtx.drawImage(
@@ -454,16 +469,7 @@ export class OpticalScanner {
         data[i + 2] = 255 - data[i + 2];
       }
     }
-    const byteLen = imgData.data.byteLength;
-
-    let transferBuf: ArrayBuffer;
-    if (this.reusableBuffer && this.reusableBuffer.byteLength === byteLen) {
-      new Uint8Array(this.reusableBuffer).set(imgData.data);
-      transferBuf = this.reusableBuffer;
-      this.reusableBuffer = null;
-    } else {
-      transferBuf = imgData.data.buffer.slice(0);
-    }
+    const transferBuf = extractTransferableRgbaBuffer(imgData.data);
 
     this.workerBusy = true;
     this.postDecodeFrame(transferBuf, targetDim, targetDim);
@@ -495,8 +501,6 @@ export class OpticalScanner {
         return;
       }
 
-      // Reclaim transferred ArrayBuffer for zero-allocation reuse on next camera frame.
-      this.reusableBuffer = msg.rgbaBuffer;
       this.workerBusy = false;
 
       if (!this.scanning) {
