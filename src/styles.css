@@ -1804,6 +1804,10 @@ body.qr-focus-open {
   min-width: 0;
 }
 
+.telemetry-box-wide {
+  grid-column: 1 / -1;
+}
+
 .telemetry-label {
   font-size: 0.7rem;
   color: var(--text-muted);
@@ -1817,15 +1821,27 @@ body.qr-focus-open {
   font-size: 0.96rem;
   font-weight: 700;
   font-family: var(--font-mono);
-  color: #22d3ee;
+  font-variant-numeric: tabular-nums;
+  color: var(--neon-cyan);
   letter-spacing: 0.02em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.telemetry-val[data-mode='repair'],
 .telemetry-val[data-mode='warning'] {
   color: var(--neon-amber);
+}
+
+.telemetry-val[data-mode='systematic'],
+.telemetry-val[data-state='active'] {
+  color: var(--neon-green);
+}
+
+.telemetry-val[data-state='off'],
+.telemetry-val[data-state='unsupported'] {
+  color: var(--text-muted);
 }
 
 .telemetry-val[data-mode='encoding'] {
@@ -2135,9 +2151,15 @@ body.qr-focus-open {
 .progress-header {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 8px;
   font-family: var(--font-mono);
   font-size: 0.8rem;
   margin-bottom: 6px;
+}
+
+.progress-header strong {
+  font-variant-numeric: tabular-nums;
 }
 
 .progress-track {

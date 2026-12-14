@@ -433,7 +433,7 @@
             </div>
             <div class="telemetry-box">
               <div class="telemetry-label" data-i18n="statEstimatedTime">Estimated Time</div>
-              <div id="txStatEta" class="telemetry-val">0:00</div>
+              <div id="txStatEta" class="telemetry-val">—</div>
             </div>
             <div class="telemetry-box">
               <div class="telemetry-label" data-i18n="statTransferSpeed">Transfer Speed</div>
@@ -620,6 +620,14 @@
               <div class="telemetry-label" data-i18n="rxStatTransferId">Transfer ID</div>
               <div id="rxStatSession" class="telemetry-val">—</div>
             </div>
+            <div class="telemetry-box">
+              <div class="telemetry-label">Est. Remaining</div>
+              <div id="rxStatEta" class="telemetry-val">—</div>
+            </div>
+            <div class="telemetry-box">
+              <div class="telemetry-label">Wake Lock</div>
+              <div id="rxStatWakeLock" class="telemetry-val" data-state="off">Off</div>
+            </div>
           </div>
 
           <div class="constellation-section">
@@ -768,7 +776,7 @@
 
         <div class="qr-focus-eta">
           <span data-i18n="etaLabel">Estimated Time:</span>
-          <strong id="txFocusEta">0:00</strong>
+          <strong id="txFocusEta">—</strong>
         </div>
       </div>
     </div>

@@ -8,6 +8,7 @@ import {
   type SplitResult,
 } from './file-recovery.ts';
 import { appI18n } from './i18n.ts';
+import { formatDuration } from './telemetry.ts';
 import { showToast } from './toast.ts';
 import {
   createInitialTransmitterState,
@@ -91,14 +92,6 @@ function formatReadableDuration(totalSeconds: number): string {
 function estimateTransferSeconds(byteSize: number, fps: number, chunkSize: number): number {
   const safeBytesPerSec = Math.max(1, fps * chunkSize);
   return byteSize / safeBytesPerSec;
-}
-
-function formatDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
-  const total = Math.ceil(seconds);
-  const mins = Math.floor(total / 60);
-  const secs = total % 60;
-  return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
 function fromTransferableFrame(frame: TransferableQrFrame): QrFrame {
@@ -1391,8 +1384,8 @@ export class TransmitterController {
     this.updateUiState();
     this.statFrame.textContent = appI18n.t('statFrameReady');
     if (this.statProgress) this.statProgress.textContent = '0%';
-    if (this.statEta) this.statEta.textContent = '0:00';
-    if (this.focusEta) this.focusEta.textContent = '0:00';
+    if (this.statEta) this.statEta.textContent = '—';
+    if (this.focusEta) this.focusEta.textContent = '—';
     this.statRate.textContent = '0.0 KB/s';
     this.drawIdlePlaceholder();
   }
@@ -1599,8 +1592,8 @@ export class TransmitterController {
       return;
     }
     this.statRate.textContent = '0.0 KB/s';
-    if (this.statEta) this.statEta.textContent = '0:00';
-    if (this.focusEta) this.focusEta.textContent = '0:00';
+    if (this.statEta) this.statEta.textContent = '—';
+    if (this.focusEta) this.focusEta.textContent = '—';
   }
 
   private updateUiState(): void {
