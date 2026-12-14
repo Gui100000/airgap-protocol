@@ -81,8 +81,19 @@ function makeFakeElement(id, extra = {}) {
         font: '',
         textAlign: 'left',
         fillRectCalls: 0,
+        putImageDataCalls: 0,
         fillRect() {
           this.fillRectCalls += 1;
+        },
+        createImageData(w, h) {
+          return {
+            width: w,
+            height: h,
+            data: new Uint8ClampedArray(w * h * 4),
+          };
+        },
+        putImageData() {
+          this.putImageDataCalls += 1;
         },
         strokeRect() {},
         setLineDash() {},

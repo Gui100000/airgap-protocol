@@ -38,9 +38,6 @@ const LOOKAHEAD_LOW_WATER = 8;
 const LOOKAHEAD_BATCH_SIZE = 4;
 const LOOKAHEAD_RAMP_BATCH_SIZE = 2;
 
-const WHITE_PIXEL_U32 = 0xffffffff;
-const BLACK_PIXEL_U32 = new Uint32Array(new Uint8ClampedArray([0, 0, 0, 255]).buffer)[0];
-
 const WARNING_ICON_SVG =
   '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
 
@@ -75,6 +72,14 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function packRgba32(r: number, g: number, b: number, a: number): number {
+  const bytes = new Uint8Array([r, g, b, a]);
+  return new Uint32Array(bytes.buffer)[0];
+}
+
+const WHITE_RGBA = packRgba32(255, 255, 255, 255);
+const DARK_RGBA = packRgba32(0, 0, 0, 255);
+
 function formatReadableDuration(totalSeconds: number): string {
   const secs = Math.max(1, Math.ceil(totalSeconds));
   if (secs < 60) return `${secs} sec`;
@@ -100,7 +105,6 @@ function formatDuration(seconds: number): string {
   const secs = total % 60;
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
-
 function fromTransferableFrame(frame: TransferableQrFrame): QrFrame {
   return {
     packetIndex: frame.packetIndex,
@@ -244,7 +248,9 @@ export class TransmitterController {
   };
 
   private qrImageData: ImageData | null = null;
-  private qrImageDataU32: Uint32Array | null = null;
+  private qrPixels32: Uint32Array | null = null;
+  private cachedCanvasDim = 0;
+  private cachedScale = 0;
 
   private bannerPrimaryAction: (() => void) | null = null;
   private bannerSecondaryAction: (() => void) | null = null;
@@ -2249,7 +2255,9 @@ export class TransmitterController {
       this.canvas.width = canvasDim;
       this.canvas.height = canvasDim;
       this.qrImageData = null;
-      this.qrImageDataU32 = null;
+      this.qrPixels32 = null;
+      this.cachedCanvasDim = 0;
+      this.cachedScale = 0;
     }
 
     const modules = frame.modules;
@@ -2258,25 +2266,42 @@ export class TransmitterController {
       typeof this.ctx.createImageData === 'function' &&
       typeof this.ctx.putImageData === 'function'
     ) {
-      if (!this.qrImageData || !this.qrImageDataU32 || this.qrImageData.width !== canvasDim) {
+      if (
+        !this.qrImageData ||
+        !this.qrPixels32 ||
+        this.cachedCanvasDim !== canvasDim ||
+        this.cachedScale !== scale
+      ) {
         this.qrImageData = this.ctx.createImageData(canvasDim, canvasDim);
-        this.qrImageDataU32 = new Uint32Array(this.qrImageData.data.buffer);
+        this.qrPixels32 = new Uint32Array(
+          this.qrImageData.data.buffer,
+          this.qrImageData.data.byteOffset,
+          this.qrImageData.data.byteLength >>> 2,
+        );
+        this.qrPixels32.fill(WHITE_RGBA);
+        this.cachedCanvasDim = canvasDim;
+        this.cachedScale = scale;
       }
 
-      const pixels = this.qrImageDataU32;
-      pixels.fill(WHITE_PIXEL_U32);
+      const pixels32 = this.qrPixels32;
+      const quietPx = quietZone * scale;
+      const qrWidthPx = w * scale;
 
       for (let y = 0; y < w; y++) {
         const rowOffset = y * w;
-        const pyStart = (y + quietZone) * scale;
+        const qrRowStart = (y + quietZone) * scale * canvasDim + quietPx;
+
         for (let x = 0; x < w; x++) {
-          if (modules[rowOffset + x] === 1) {
-            const pxStart = (x + quietZone) * scale;
-            for (let dy = 0; dy < scale; dy++) {
-              const dstRow = (pyStart + dy) * canvasDim + pxStart;
-              pixels.fill(BLACK_PIXEL_U32, dstRow, dstRow + scale);
-            }
+          const color = modules[rowOffset + x] === 1 ? DARK_RGBA : WHITE_RGBA;
+          const px = qrRowStart + x * scale;
+          for (let sx = 0; sx < scale; sx++) {
+            pixels32[px + sx] = color;
           }
+        }
+
+        const qrRowEnd = qrRowStart + qrWidthPx;
+        for (let sy = 1; sy < scale; sy++) {
+          pixels32.copyWithin(qrRowStart + sy * canvasDim, qrRowStart, qrRowEnd);
         }
       }
 
@@ -2291,10 +2316,9 @@ export class TransmitterController {
     this.ctx.fillStyle = '#000000';
     for (let y = 0; y < w; y++) {
       const rowOffset = y * w;
-      const py = (y + quietZone) * scale;
       for (let x = 0; x < w; x++) {
         if (modules[rowOffset + x] === 1) {
-          this.ctx.fillRect((x + quietZone) * scale, py, scale, scale);
+          this.ctx.fillRect((x + quietZone) * scale, (y + quietZone) * scale, scale, scale);
         }
       }
     }
@@ -2306,7 +2330,9 @@ export class TransmitterController {
    */
   private drawIdlePlaceholder(subtitle?: string): void {
     this.qrImageData = null;
-    this.qrImageDataU32 = null;
+    this.qrPixels32 = null;
+    this.cachedCanvasDim = 0;
+    this.cachedScale = 0;
 
     if (subtitle) {
       const dim = this.getTargetCanvasSize();

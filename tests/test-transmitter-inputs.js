@@ -166,6 +166,14 @@ function createDomEnv() {
     font: '',
     textAlign: '',
     fillRect() {},
+    createImageData(w, h) {
+      return {
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      };
+    },
+    putImageData() {},
     strokeRect() {},
     setLineDash() {},
     fillText() {},
