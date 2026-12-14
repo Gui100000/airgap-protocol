@@ -31,10 +31,28 @@ import type {
 import { WakeLockManager } from './wake-lock.ts';
 import { createZipBundle } from './zip.ts';
 
+export const SOFT_LIMIT_BYTES = 512 * 1024; // 512 KB
+export const HARD_LIMIT_BYTES = 10 * 1024 * 1024; // 10 MB
+
 const LOOKAHEAD_CAPACITY = 16;
 const LOOKAHEAD_LOW_WATER = 8;
 const LOOKAHEAD_BATCH_SIZE = 4;
 const LOOKAHEAD_RAMP_BATCH_SIZE = 2;
+
+const WHITE_PIXEL_U32 = 0xffffffff;
+const BLACK_PIXEL_U32 = new Uint32Array(new Uint8ClampedArray([0, 0, 0, 255]).buffer)[0];
+
+const WARNING_ICON_SVG =
+  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+
+const ERROR_ICON_SVG =
+  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
+
+const ENCODING_SPINNER_HTML = '<span class="guardrail-spinner"></span>';
+
+type PendingInput =
+  | { kind: 'files'; files: File[]; totalSize: number }
+  | { kind: 'bytes'; bytes: Uint8Array; name: string; mime: string };
 
 export type TxState = 'IDLE' | 'READY' | 'STREAMING' | 'PAUSED';
 export type TransferProfileId = 'fast' | 'balanced' | 'reliable';
@@ -52,13 +70,28 @@ const TRANSFER_PROFILES: Record<TransferProfileId, TransferProfileConfig> = {
   reliable: { fps: 8, chunkSize: 500, ecc: 'M', autoStopAt100: false },
 };
 
-const WARN_TX_BYTES = 30 * 1024 * 1024; // 30 MB
-const MAX_TX_BYTES = 100 * 1024 * 1024; // 100 MB
-
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatReadableDuration(totalSeconds: number): string {
+  const secs = Math.max(1, Math.ceil(totalSeconds));
+  if (secs < 60) return `${secs} sec`;
+  const mins = Math.floor(secs / 60);
+  const remSecs = secs % 60;
+  if (mins < 60) {
+    return remSecs > 0 ? `${mins} min ${remSecs} sec` : `${mins} min`;
+  }
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hrs} hr ${remMins} min` : `${hrs} hr`;
+}
+
+function estimateTransferSeconds(byteSize: number, fps: number, chunkSize: number): number {
+  const safeBytesPerSec = Math.max(1, fps * chunkSize);
+  return byteSize / safeBytesPerSec;
 }
 
 function fromTransferableFrame(frame: TransferableQrFrame): QrFrame {
@@ -86,6 +119,14 @@ export class TransmitterController {
   private ctx: CanvasRenderingContext2D;
   private standardQrStage: HTMLElement | null;
 
+  private guardrailBanner: HTMLElement | null;
+  private bannerIcon: HTMLElement | null;
+  private bannerTitle: HTMLElement | null;
+  private bannerBody: HTMLElement | null;
+  private bannerActions: HTMLElement | null;
+  private bannerPrimaryBtn: HTMLButtonElement | null;
+  private bannerSecondaryBtn: HTMLButtonElement | null;
+
   private metaCard: HTMLElement;
   private fileListSection: HTMLElement | null;
   private fileListContainer: HTMLElement | null;
@@ -104,9 +145,6 @@ export class TransmitterController {
   private fpsSlider: HTMLInputElement;
   private fpsValue: HTMLElement;
   private fpsWarning: HTMLElement | null;
-  private sizeErrorBanner: HTMLElement | null;
-  private sizeErrorDismiss: HTMLButtonElement | null;
-  private sizeWarningBanner: HTMLElement | null;
   private chunkSelect: HTMLSelectElement;
   private eccSelect: HTMLSelectElement;
   private stopAt100Toggle: HTMLInputElement | null;
@@ -150,9 +188,11 @@ export class TransmitterController {
   private focusEta: HTMLElement | null;
 
   private selectedFiles: File[] = [];
-  private worker: Worker;
+  private createWorkerFn: () => Worker;
+  private worker!: Worker;
   private generation = 0;
   private encoderReady = false;
+  private isEncoding = false;
   private resumeAfterInit = false;
   private currentFile: { bytes: Uint8Array; name: string; mime: string } | null = null;
   private oversizedFile: File | null = null;
@@ -162,6 +202,7 @@ export class TransmitterController {
   private lastZipUrl: string | null = null;
 
   private metadata: TxMetadata | null = null;
+  private pendingInput: PendingInput | null = null;
   private lastFrame: QrFrame | null = null;
 
   private state: TransmitterState = createInitialTransmitterState();
@@ -196,6 +237,12 @@ export class TransmitterController {
     this.refreshLocalizedText();
   };
 
+  private qrImageData: ImageData | null = null;
+  private qrImageDataU32: Uint32Array | null = null;
+
+  private bannerPrimaryAction: (() => void) | null = null;
+  private bannerSecondaryAction: (() => void) | null = null;
+
   constructor(options?: TransmitterControllerOptions) {
     this.fileInput = document.getElementById('txFileInput') as HTMLInputElement;
     this.dropzone = document.getElementById('txDropzone') as HTMLElement;
@@ -204,6 +251,18 @@ export class TransmitterController {
     const ctx = this.canvas.getContext('2d');
     if (!ctx) throw new Error('Transmitter canvas 2D context unavailable');
     this.ctx = ctx;
+
+    this.guardrailBanner = document.getElementById('txGuardrailBanner');
+    this.bannerIcon = document.getElementById('txBannerIcon');
+    this.bannerTitle = document.getElementById('txBannerTitle');
+    this.bannerBody = document.getElementById('txBannerBody');
+    this.bannerActions = document.getElementById('txBannerActions');
+    this.bannerPrimaryBtn = document.getElementById(
+      'txBannerPrimaryBtn',
+    ) as HTMLButtonElement | null;
+    this.bannerSecondaryBtn = document.getElementById(
+      'txBannerSecondaryBtn',
+    ) as HTMLButtonElement | null;
 
     this.metaCard = document.getElementById('txMetaCard') as HTMLElement;
     this.fileListSection = document.getElementById('txFileListSection');
@@ -225,9 +284,6 @@ export class TransmitterController {
     this.fpsSlider = document.getElementById('txFpsSlider') as HTMLInputElement;
     this.fpsValue = document.getElementById('txFpsValue') as HTMLElement;
     this.fpsWarning = document.getElementById('txFpsWarning');
-    this.sizeErrorBanner = document.getElementById('txSizeErrorBanner');
-    this.sizeErrorDismiss = document.getElementById('txSizeErrorDismiss') as HTMLButtonElement | null;
-    this.sizeWarningBanner = document.getElementById('txSizeWarningBanner');
     this.chunkSelect = document.getElementById('txChunkSelect') as HTMLSelectElement;
     this.eccSelect = document.getElementById('txEccSelect') as HTMLSelectElement;
     this.stopAt100Toggle = document.getElementById('txStopAt100Toggle') as HTMLInputElement | null;
@@ -268,29 +324,14 @@ export class TransmitterController {
     this.focusStatusText = document.getElementById('txFocusStatusText');
     this.focusEta = document.getElementById('txFocusEta');
 
-    this.worker = options?.createWorker
-      ? options.createWorker()
-      : new Worker(new URL('./workers/qr-encode.worker.ts', import.meta.url), {
+    this.createWorkerFn =
+      options?.createWorker ??
+      (() =>
+        new Worker(new URL('./workers/qr-encode.worker.ts', import.meta.url), {
           type: 'module',
-        });
-    this.worker.onmessage = (event: MessageEvent<EncodeWorkerResponse>) => {
-      this.handleWorkerMessage(event.data);
-    };
-    this.worker.onerror = (err) => {
-      this.batchInFlight = false;
-      this.encoderReady = false;
-      this.state = transitionReset();
-      this.settlePendingRequests(false);
-      this.updateUiState();
-      this.setStatus(
-        appI18n.t('txStatusError', {
-          error: err.message || 'Worker error',
-        }),
-        'assertive',
-        'tx-status',
-      );
-    };
+        }));
 
+    this.spawnWorker();
     this.applyProfile('balanced', false);
     this.syncFpsDisplays();
     this.updateFpsWarning();
@@ -301,16 +342,58 @@ export class TransmitterController {
     window.addEventListener('airgap:langchange', this.handleLangChange);
   }
 
+  private spawnWorker(): void {
+    const worker = this.createWorkerFn();
+    worker.onmessage = (event: MessageEvent<EncodeWorkerResponse>) => {
+      if (worker !== this.worker) return;
+      this.handleWorkerMessage(event.data);
+    };
+    worker.onerror = (err) => {
+      if (worker !== this.worker) return;
+      const msg = err.message || 'Transmitter background worker crashed unexpectedly.';
+      this.respawnWorker();
+      this.handleEncoderFailure(`Worker error: ${msg}`);
+    };
+    this.worker = worker;
+  }
+
+  private respawnWorker(): void {
+    try {
+      this.worker.terminate();
+    } catch {
+      // Ignore already terminated worker
+    }
+    this.spawnWorker();
+  }
+
   private postToWorker(msg: EncodeWorkerRequest, transfer: Transferable[] = []): void {
     this.worker.postMessage(msg, transfer);
   }
 
+  private getChunkSize(): number {
+    return Number(this.chunkSelect.value) || 650;
+  }
+
+  private getEccLevel(): EccLevel {
+    return (this.eccSelect.value || 'L') as EccLevel;
+  }
+
   private bindEvents(): void {
+    this.bannerPrimaryBtn?.addEventListener('click', () => {
+      this.bannerPrimaryAction?.();
+    });
+
+    this.bannerSecondaryBtn?.addEventListener('click', () => {
+      this.bannerSecondaryAction?.();
+    });
+
     this.fileInput.addEventListener('change', () => {
       const files = this.fileInput.files ? Array.from(this.fileInput.files) : [];
       this.fileInput.value = '';
       if (files.length > 0) {
-        void this.loadFiles(files);
+        this.loadFiles(files).catch((err) => {
+          this.handleEncoderFailure(err instanceof Error ? err.message : String(err));
+        });
       }
     });
 
@@ -326,11 +409,16 @@ export class TransmitterController {
       this.dropzone.classList.remove('dragover');
       const files = e.dataTransfer?.files;
       if (!files || files.length === 0) {
-        this.statusText.textContent =
-          'No file detected in drop. Drop file(s), click to browse, or paste (Ctrl+V).';
+        this.setStatus(
+          'No file detected in drop. Drop file(s), click to browse, or paste (Ctrl+V).',
+          'polite',
+          'tx-status',
+        );
         return;
       }
-      void this.loadFiles(Array.from(files));
+      this.loadFiles(Array.from(files)).catch((err) => {
+        this.handleEncoderFailure(err instanceof Error ? err.message : String(err));
+      });
     });
 
     // Support Ctrl+V / Cmd+V clipboard paste when TX tab is active
@@ -338,13 +426,18 @@ export class TransmitterController {
       const txPanel = document.getElementById('panel-tx');
       if (!txPanel || !txPanel.classList.contains('active')) return;
       if (this.state.phase === 'playing') {
-        this.statusText.textContent =
-          'Stream is active — pause the QR stream before pasting new content.';
+        this.setStatus(
+          'Stream is active — pause the QR stream before pasting new content.',
+          'polite',
+          'tx-status',
+        );
         return;
       }
       const itemFiles = e.clipboardData?.files;
       if (itemFiles && itemFiles.length > 0) {
-        void this.loadFiles(Array.from(itemFiles));
+        this.loadFiles(Array.from(itemFiles)).catch((err) => {
+          this.handleEncoderFailure(err instanceof Error ? err.message : String(err));
+        });
         return;
       }
       const text = e.clipboardData?.getData('text/plain');
@@ -352,11 +445,16 @@ export class TransmitterController {
         this.selectedFiles = [];
         const bytes = new TextEncoder().encode(text);
         this.hideRecoveryBanner();
-        void this.loadBytes(bytes, 'clipboard.txt', 'text/plain');
+        this.loadBytes(bytes, 'clipboard.txt', 'text/plain').catch((err) => {
+          this.handleEncoderFailure(err instanceof Error ? err.message : String(err));
+        });
         return;
       }
-      this.statusText.textContent =
-        'Clipboard does not contain a supported file or plain text.';
+      this.setStatus(
+        'Clipboard does not contain a supported file or plain text.',
+        'polite',
+        'tx-status',
+      );
     });
 
     // Transfer Profile segmented buttons
@@ -399,6 +497,10 @@ export class TransmitterController {
       } else {
         this.highFpsWarned = false;
       }
+      if (this.pendingInput) {
+        this.refreshSoftWarningBanner();
+      }
+      this.updateThroughputAndEta();
       this.syncProfileSelectionFromControls();
       if (this.state.phase === 'playing') {
         this.restartTimer();
@@ -408,7 +510,6 @@ export class TransmitterController {
           'tx-status',
         );
       }
-      this.updateThroughputAndEta();
     };
 
     this.fpsSlider.addEventListener('input', () => {
@@ -422,28 +523,29 @@ export class TransmitterController {
       }
     });
 
-    if (this.sizeErrorDismiss && this.sizeErrorBanner) {
-      this.sizeErrorDismiss.addEventListener('click', () => {
-        if (this.sizeErrorBanner) {
-          this.sizeErrorBanner.style.display = 'none';
-        }
-      });
-    }
-
     const onEncoderParamChanged = () => {
       if (this.isSettingsLocked()) return;
       this.syncProfileSelectionFromControls();
+      if (this.pendingInput) {
+        this.refreshSoftWarningBanner();
+        this.updateThroughputAndEta();
+        return;
+      }
       if (this.currentFile) {
         const shouldResume = this.state.phase === 'playing' || this.resumeAfterInit;
         this.pause();
         this.resumeAfterInit = shouldResume;
         const expectedGen = this.generation + 1;
-        void this.initializeEncoder().then((ready) => {
-          if (ready && this.generation === expectedGen && this.resumeAfterInit) {
-            this.resumeAfterInit = false;
-            this.start();
-          }
-        });
+        void this.initializeEncoder(true)
+          .then((ready) => {
+            if (ready && this.generation === expectedGen && this.resumeAfterInit) {
+              this.resumeAfterInit = false;
+              this.start();
+            }
+          })
+          .catch((err) => {
+            this.handleEncoderFailure(err instanceof Error ? err.message : String(err));
+          });
       }
     };
     this.chunkSelect.addEventListener('change', onEncoderParamChanged);
@@ -706,29 +808,6 @@ export class TransmitterController {
     this.fpsWarning.style.display = this.targetFps > 25 ? 'block' : 'none';
   }
 
-  private showSizeError(byteSize: number): void {
-    const formatted = formatBytes(byteSize);
-    const bannerMsg = appI18n.t('errorOver100Mb', { size: formatted });
-    const toastMsg = appI18n.t('toastUploadSkipped', { size: formatted });
-
-    if (this.sizeErrorBanner) {
-      const msgEl = this.sizeErrorBanner.querySelector<HTMLElement>('[data-banner-message]');
-      if (msgEl) {
-        msgEl.textContent = bannerMsg;
-      } else {
-        this.sizeErrorBanner.textContent = bannerMsg;
-      }
-      this.sizeErrorBanner.style.display = 'flex';
-    }
-    this.fileInput.value = '';
-    showToast(toastMsg, 'error');
-  }
-
-  private clearSizeBanners(): void {
-    if (this.sizeErrorBanner) this.sizeErrorBanner.style.display = 'none';
-    if (this.sizeWarningBanner) this.sizeWarningBanner.style.display = 'none';
-  }
-
   async loadFile(file: File): Promise<void> {
     await this.loadFiles([file]);
   }
@@ -736,52 +815,22 @@ export class TransmitterController {
   async loadFiles(files: File[]): Promise<void> {
     if (files.length === 0) return;
 
-    if (files.length === 1) {
-      const file = files[0];
-      if (file.size > MAX_TX_BYTES) {
-        this.oversizedFile = file;
-        this.oversizedSeverity = 'error';
-        this.lastSplitResult = null;
-        this.lastCompressedResult = null;
-        this.renderRecoveryBanner();
-        this.fileInput.value = '';
-        showToast(appI18n.t('toastUploadSkipped', { size: formatBytes(file.size) }), 'error');
-        return;
-      }
+    const totalSize = files.reduce((sum, f) => sum + f.size, 0);
+    const displayName =
+      files.length === 1 ? files[0].name : `bundle_${files.length}_files.zip`;
 
-      if (file.size > WARN_TX_BYTES) {
-        this.oversizedFile = file;
-        this.oversizedSeverity = 'warning';
-        this.lastSplitResult = null;
-        this.lastCompressedResult = null;
-        this.renderRecoveryBanner();
-      } else {
-        this.hideRecoveryBanner();
-      }
-
-      this.selectedFiles = [file];
-      const buffer = await file.arrayBuffer();
-      await this.loadBytes(
-        new Uint8Array(buffer),
-        file.name,
-        file.type || 'application/octet-stream',
-      );
+    if (totalSize > HARD_LIMIT_BYTES) {
+      this.rejectOversizedFile(displayName, totalSize);
       return;
     }
 
-    const totalSize = files.reduce((sum, f) => sum + f.size, 0);
-    if (totalSize > MAX_TX_BYTES) {
-      this.showSizeError(totalSize);
+    if (totalSize >= SOFT_LIMIT_BYTES) {
+      this.promptSoftSizeWarning({ kind: 'files', files: [...files], totalSize });
       return;
     }
 
     this.hideRecoveryBanner();
-    this.selectedFiles = [...files];
-    this.pause();
-    this.statusText.textContent = `Packing ${files.length} files into standard Store-mode ZIP archive...`;
-    const zipBytes = await createZipBundle(files);
-    const bundleName = `bundle_${files.length}_files.zip`;
-    await this.loadBytes(zipBytes, bundleName, 'application/zip');
+    await this.readAndDispatchFiles(files);
   }
 
   private removeSelectedFileAt(index: number): void {
@@ -789,7 +838,9 @@ export class TransmitterController {
     if (remaining.length === 0) {
       this.reset();
     } else {
-      void this.loadFiles(remaining);
+      this.loadFiles(remaining).catch((err) => {
+        this.handleEncoderFailure(err instanceof Error ? err.message : String(err));
+      });
     }
   }
 
@@ -880,38 +931,201 @@ export class TransmitterController {
   }
 
   async loadBytes(bytes: Uint8Array, name: string, mime: string): Promise<void> {
-    if (bytes.byteLength > MAX_TX_BYTES) {
-      this.showSizeError(bytes.byteLength);
+    if (bytes.byteLength > HARD_LIMIT_BYTES) {
+      this.rejectOversizedFile(name, bytes.byteLength);
       return;
     }
 
-    this.clearSizeBanners();
-    if (bytes.byteLength > WARN_TX_BYTES && this.sizeWarningBanner) {
-      const msgEl = this.sizeWarningBanner.querySelector<HTMLElement>('[data-banner-message]');
-      const warnText = appI18n.t('warnOver30Mb');
-      if (msgEl) {
-        msgEl.textContent = warnText;
-      } else {
-        this.sizeWarningBanner.textContent = warnText;
-      }
-      this.sizeWarningBanner.style.display = 'flex';
+    if (bytes.byteLength >= SOFT_LIMIT_BYTES) {
+      this.promptSoftSizeWarning({ kind: 'bytes', bytes, name, mime });
+      return;
     }
 
+    this.pendingInput = null;
     this.resumeAfterInit = false;
     this.stopTimer();
     this.wakeLockManager.release();
     this.currentFile = { bytes, name, mime };
-    this.setStatus(appI18n.t('txStatusPreparing'), 'polite', 'tx-status');
-    await this.initializeEncoder();
+    this.hideRecoveryBanner();
+    await this.initializeEncoder(false);
   }
 
   async retryPendingFile(): Promise<void> {
     if (this.currentFile && !this.encoderReady) {
-      await this.initializeEncoder();
+      await this.initializeEncoder(false);
     }
   }
 
-  private initializeEncoder(): Promise<boolean> {
+  private rejectOversizedFile(filename: string, sizeBytes: number): void {
+    const gen = ++this.generation;
+    if (this.isEncoding) {
+      this.respawnWorker();
+    } else {
+      this.postToWorker({ type: 'dispose', generation: gen });
+    }
+    this.clearLoadedState();
+
+    const sizeLabel = formatBytes(sizeBytes);
+    const limitLabel = formatBytes(HARD_LIMIT_BYTES);
+    this.showBanner({
+      variant: 'error',
+      title: `File exceeds ${limitLabel} limit (${sizeLabel})`,
+      body: `"${filename}" is too large for optical QR transfer and was rejected before reading into memory. Choose a file up to ${limitLabel}.`,
+      primaryLabel: 'CHOOSE ANOTHER FILE',
+      onPrimary: () => this.openFilePicker(),
+    });
+    this.setStatus(
+      `Rejected "${filename}" (${sizeLabel}): exceeds ${limitLabel} hard limit.`,
+      'assertive',
+      'tx-size-error',
+    );
+    showToast(`Upload skipped: ${sizeLabel} exceeds the ${limitLabel} limit.`, 'error');
+  }
+
+  private promptSoftSizeWarning(input: PendingInput): void {
+    const gen = ++this.generation;
+    if (this.isEncoding) {
+      this.respawnWorker();
+    } else {
+      this.postToWorker({ type: 'dispose', generation: gen });
+    }
+    this.clearLoadedState();
+    this.pendingInput = input;
+
+    this.refreshSoftWarningBanner();
+    this.updateThroughputAndEta();
+    this.drawIdlePlaceholder('Confirm file size warning to begin background encoding');
+    this.setStatus('STATUS: AWAITING_CONFIRMATION · WORKER_IDLE', 'polite', 'tx-status');
+  }
+
+  private refreshSoftWarningBanner(): void {
+    if (!this.pendingInput) return;
+    const sizeBytes =
+      this.pendingInput.kind === 'files'
+        ? this.pendingInput.totalSize
+        : this.pendingInput.bytes.byteLength;
+    const chunkSize = this.getChunkSize();
+    const estSeconds = estimateTransferSeconds(sizeBytes, this.targetFps, chunkSize);
+    const durationLabel = formatReadableDuration(estSeconds);
+
+    this.showBanner({
+      variant: 'warning',
+      title: `Large file selected (${formatBytes(sizeBytes)})`,
+      body: `Estimated optical transfer time is ${durationLabel} at ${this.targetFps} FPS (${chunkSize} B / frame). Encoding runs in a background worker so the app stays responsive.`,
+      primaryLabel: 'ENCODE IN BACKGROUND',
+      onPrimary: () => {
+        const pending = this.pendingInput;
+        if (!pending) return;
+        this.pendingInput = null;
+        if (pending.kind === 'files') {
+          this.readAndDispatchFiles(pending.files).catch((err) => {
+            this.handleEncoderFailure(err instanceof Error ? err.message : String(err));
+          });
+        } else {
+          this.resumeAfterInit = false;
+          this.pause();
+          this.currentFile = {
+            bytes: pending.bytes,
+            name: pending.name,
+            mime: pending.mime,
+          };
+          this.initializeEncoder(false).catch((err) => {
+            this.handleEncoderFailure(err instanceof Error ? err.message : String(err));
+          });
+        }
+      },
+      secondaryLabel: 'CHOOSE SMALLER FILE',
+      onSecondary: () => {
+        this.pendingInput = null;
+        this.hideBanner();
+        this.clearLoadedState();
+        this.setStatus(
+          'Select or drop any file to initialize the Rust/WASM RaptorQ fountain encoder.',
+          'polite',
+          'tx-status',
+        );
+        this.openFilePicker();
+      },
+    });
+  }
+
+  private openFilePicker(): void {
+    this.fileInput.value = '';
+    this.fileInput.click();
+  }
+
+  private async readAndDispatchFiles(files: File[]): Promise<void> {
+    this.pendingInput = null;
+    this.resumeAfterInit = false;
+    this.pause();
+    if (this.isEncoding) {
+      this.respawnWorker();
+    }
+    const readGen = ++this.generation;
+    this.selectedFiles = [...files];
+
+    if (files.length === 1) {
+      const file = files[0];
+      this.beginEncodingUi(
+        file.name,
+        file.size,
+        'Packaging file & initializing RaptorQ WASM encoder...',
+        false,
+      );
+
+      let buffer: ArrayBuffer;
+      try {
+        buffer = await file.arrayBuffer();
+      } catch (err) {
+        if (readGen !== this.generation) return;
+        this.handleEncoderFailure(
+          `Unable to read "${file.name}": ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return;
+      }
+
+      if (readGen !== this.generation) return;
+
+      this.currentFile = {
+        bytes: new Uint8Array(buffer),
+        name: file.name,
+        mime: file.type || 'application/octet-stream',
+      };
+      await this.initializeEncoder(false);
+      return;
+    }
+
+    const totalSize = files.reduce((sum, f) => sum + f.size, 0);
+    const bundleName = `bundle_${files.length}_files.zip`;
+    this.beginEncodingUi(
+      bundleName,
+      totalSize,
+      `Packing ${files.length} files into standard Store-mode ZIP archive...`,
+      false,
+    );
+
+    let zipBytes: Uint8Array;
+    try {
+      zipBytes = await createZipBundle(files);
+    } catch (err) {
+      if (readGen !== this.generation) return;
+      this.handleEncoderFailure(
+        `Unable to bundle files: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return;
+    }
+
+    if (readGen !== this.generation) return;
+
+    this.currentFile = {
+      bytes: zipBytes,
+      name: bundleName,
+      mime: 'application/zip',
+    };
+    await this.initializeEncoder(false);
+  }
+
+  private initializeEncoder(isRebuild = false): Promise<boolean> {
     if (!this.currentFile) return Promise.resolve(false);
 
     this.settlePendingRequests(false);
@@ -923,11 +1137,17 @@ export class TransmitterController {
     this.updateUiState();
 
     const generation = ++this.generation;
-    const chunkSize = Number(this.chunkSelect.value) || 650;
-    const eccLevel = (this.eccSelect.value || 'L') as EccLevel;
+    const chunkSize = this.getChunkSize();
+    const eccLevel = this.getEccLevel();
 
-    this.btnReset.disabled = false;
-    this.statusText.textContent = appI18n.t('txStatusPreparing');
+    this.beginEncodingUi(
+      this.currentFile.name,
+      this.currentFile.bytes.byteLength,
+      isRebuild
+        ? 'Re-encoding in background worker...'
+        : appI18n.t('txStatusPreparing'),
+      isRebuild,
+    );
 
     // Copy into a dedicated ArrayBuffer so currentFile.bytes remains intact for
     // subsequent chunk/ECC changes while transferring ownership to the worker.
@@ -950,9 +1170,59 @@ export class TransmitterController {
     });
   }
 
+  private beginEncodingUi(
+    filename: string,
+    sizeBytes: number,
+    statusMessage: string,
+    isRebuild: boolean,
+  ): void {
+    this.isEncoding = true;
+    this.setPlaybackControlsEnabled(false);
+    this.btnReset.disabled = false;
+
+    if (!isRebuild) {
+      this.metaCard.style.display = 'none';
+      this.btnStartPause.textContent = appI18n.t('btnStartTransfer');
+      this.btnStartPause.classList.remove('active-stream');
+      this.statFrame.textContent = appI18n.t('statFrameReady');
+      if (this.statProgress) this.statProgress.textContent = '0%';
+      this.updateThroughputAndEta();
+      this.drawIdlePlaceholder('Encoding in background worker...');
+    }
+
+    if (isRebuild) {
+      this.showBanner({
+        variant: 'encoding',
+        title: 'Re-encoding with updated settings…',
+        body: `Rebuilding RaptorQ fountain matrix for "${filename}" (${formatBytes(sizeBytes)}) at ${this.getChunkSize()} B / frame (ECC ${this.getEccLevel()}).`,
+        primaryLabel: 'CANCEL ENCODING',
+        onPrimary: () => this.cancelEncoding(),
+      });
+    } else {
+      this.showBanner({
+        variant: 'encoding',
+        title: `Encoding in background worker (${formatBytes(sizeBytes)})`,
+        body: `Packaging "${filename}", compressing with LZ4, and initializing RaptorQ fountain codes without blocking the UI.`,
+        primaryLabel: 'CANCEL ENCODING',
+        onPrimary: () => this.cancelEncoding(),
+      });
+    }
+
+    this.statusText.textContent = statusMessage;
+  }
+
+  cancelEncoding(): void {
+    if (!this.isEncoding) return;
+    this.generation += 1;
+    this.respawnWorker();
+    this.hideBanner();
+    this.clearLoadedState();
+    this.statusText.textContent = 'Encoding cancelled. Select a file to begin.';
+  }
+
   private handleWorkerMessage(msg: EncodeWorkerResponse): void {
     if (msg.generation !== this.generation) {
-      // Stale response from an earlier load, chunk/ECC change, or reset.
+      // Stale response from an earlier load, chunk/ECC change, cancel, or reset.
       const staleReqId =
         msg.type === 'frame-result'
           ? msg.requestId
@@ -970,6 +1240,7 @@ export class TransmitterController {
     }
 
     if (msg.type === 'ready') {
+      this.isEncoding = false;
       this.metadata = msg.metadata;
       this.encoderReady = true;
       this.state = transitionLoad(this.metadata.totalSourcePackets);
@@ -980,22 +1251,27 @@ export class TransmitterController {
       const frame0 = fromTransferableFrame(msg.initialFrame);
       this.nextPrefetchIndex = 1;
 
+      this.hideBanner();
       this.renderMetadata(this.metadata);
       this.updateUiState();
 
-      // Render frame 0 immediately so the user can align the receiver camera.
-      this.renderFrame(frame0, true);
-      this.updateCanvasA11y(
-        'ready',
-        `Showing frame #1 of ${this.metadata.totalSourcePackets} frames.`,
-      );
-      this.setStatus(
-        appI18n.t('txStatusReady', {
-          count: this.metadata.totalSourcePackets,
-        }),
-        'polite',
-        'tx-status',
-      );
+      try {
+        // Render frame 0 immediately so the user can align the receiver camera.
+        this.renderFrame(frame0, true);
+        this.updateCanvasA11y(
+          'ready',
+          `Showing frame #1 of ${this.metadata.totalSourcePackets} frames.`,
+        );
+        this.setStatus(
+          appI18n.t('txStatusReady', {
+            count: this.metadata.totalSourcePackets,
+          }),
+          'polite',
+          'tx-status',
+        );
+      } catch (err) {
+        this.handleRenderFailure(err instanceof Error ? err.message : String(err));
+      }
 
       const resolveInit = this.pendingInitResolver;
       this.pendingInitResolver = null;
@@ -1024,7 +1300,13 @@ export class TransmitterController {
 
       const frame = fromTransferableFrame(msg.frame);
       if (msg.requestId === this.latestFrameRequestId) {
-        this.renderFrame(frame, pending?.isInitialPreview ?? false);
+        try {
+          this.renderFrame(frame, pending?.isInitialPreview ?? false);
+        } catch (err) {
+          this.handleRenderFailure(err instanceof Error ? err.message : String(err));
+          pending?.resolve(null);
+          return;
+        }
       }
       pending?.resolve(frame);
       return;
@@ -1037,15 +1319,146 @@ export class TransmitterController {
           this.pendingFrameRequests.delete(msg.requestId);
           pending.resolve(null);
         }
+        this.handleRenderFailure(msg.message);
       } else {
-        this.batchInFlight = false;
-        this.encoderReady = false;
-        this.state = transitionReset();
-        this.settlePendingRequests(false);
-        this.updateUiState();
+        this.handleEncoderFailure(msg.message);
       }
-      this.setStatus(appI18n.t('txStatusError', { error: msg.message }), 'assertive', 'tx-status');
     }
+  }
+
+  private handleEncoderFailure(message: string): void {
+    this.generation += 1;
+    this.clearLoadedState();
+    const cleanMsg = /[.!?]$/.test(message.trim()) ? message.trim() : `${message.trim()}.`;
+    this.showBanner({
+      variant: 'error',
+      title: 'Encoder error — file could not be prepared',
+      body: `${cleanMsg} Choose another file or adjust payload density to retry.`,
+      primaryLabel: 'CHOOSE ANOTHER FILE',
+      onPrimary: () => this.openFilePicker(),
+    });
+    this.setStatus(appI18n.t('txStatusError', { error: message }), 'assertive', 'tx-status');
+  }
+
+  private handleRenderFailure(message: string): void {
+    this.pause();
+    const cleanMsg = /[.!?]$/.test(message.trim()) ? message.trim() : `${message.trim()}.`;
+    this.showBanner({
+      variant: 'error',
+      title: 'Stream paused due to rendering error',
+      body: `${cleanMsg} You can resume playback, reset the transmitter, or choose another file.`,
+      primaryLabel: 'CHOOSE ANOTHER FILE',
+      onPrimary: () => this.openFilePicker(),
+      secondaryLabel: 'RESET TRANSMITTER',
+      onSecondary: () => this.reset(),
+    });
+    this.statusText.textContent = `Render error: ${message}`;
+  }
+
+  private clearLoadedState(): void {
+    this.resumeAfterInit = false;
+    this.stopTimer();
+    this.wakeLockManager.release();
+    this.encoderReady = false;
+    this.isEncoding = false;
+    this.settlePendingRequests(false);
+    this.state = transitionReset();
+    this.clearLookaheadBuffer();
+    this.currentFile = null;
+    this.selectedFiles = [];
+    this.metadata = null;
+    this.pausedAt100 = false;
+    this.lastFrame = null;
+    this.pendingInput = null;
+    this.lastCanvasPhase = null;
+    this.fileInput.value = '';
+    if (this.fileListContainer) {
+      this.fileListContainer.textContent = '';
+    }
+    if (this.fileListSection) {
+      this.fileListSection.style.display = 'none';
+    }
+
+    this.metaCard.style.display = 'none';
+    this.hideRecoveryBanner();
+    this.updateUiState();
+    this.statFrame.textContent = appI18n.t('statFrameReady');
+    if (this.statProgress) this.statProgress.textContent = '0%';
+    if (this.statEta) this.statEta.textContent = '—';
+    if (this.focusEta) this.focusEta.textContent = '—';
+    this.statRate.textContent = '0.0 KB/s';
+    this.drawIdlePlaceholder();
+  }
+
+  private setPlaybackControlsEnabled(enabled: boolean): void {
+    this.btnStartPause.disabled = !enabled;
+    this.btnStepPrev.disabled = !enabled;
+    this.btnStepNext.disabled = !enabled;
+    this.btnReset.disabled = !enabled;
+  }
+
+  private showBanner(options: {
+    variant: 'warning' | 'error' | 'encoding';
+    title: string;
+    body: string;
+    primaryLabel: string;
+    onPrimary: () => void;
+    secondaryLabel?: string;
+    onSecondary?: () => void;
+  }): void {
+    if (
+      !this.guardrailBanner ||
+      !this.bannerIcon ||
+      !this.bannerTitle ||
+      !this.bannerBody ||
+      !this.bannerActions ||
+      !this.bannerPrimaryBtn ||
+      !this.bannerSecondaryBtn
+    ) {
+      return;
+    }
+
+    this.guardrailBanner.dataset.variant = options.variant;
+    this.guardrailBanner.setAttribute(
+      'role',
+      options.variant === 'error' ? 'alert' : 'status',
+    );
+    this.guardrailBanner.hidden = false;
+
+    if (options.variant === 'warning') {
+      this.bannerIcon.innerHTML = WARNING_ICON_SVG;
+    } else if (options.variant === 'error') {
+      this.bannerIcon.innerHTML = ERROR_ICON_SVG;
+    } else {
+      this.bannerIcon.innerHTML = ENCODING_SPINNER_HTML;
+    }
+
+    this.bannerTitle.textContent = options.title;
+    this.bannerBody.textContent = options.body;
+
+    this.bannerPrimaryBtn.textContent = options.primaryLabel;
+    this.bannerPrimaryBtn.className =
+      options.variant === 'encoding' ? 'btn-secondary' : 'btn-primary';
+    this.bannerPrimaryAction = options.onPrimary;
+
+    if (options.secondaryLabel && options.onSecondary) {
+      this.bannerSecondaryBtn.hidden = false;
+      this.bannerSecondaryBtn.textContent = options.secondaryLabel;
+      this.bannerSecondaryAction = options.onSecondary;
+      this.bannerActions.classList.remove('single-action');
+    } else {
+      this.bannerSecondaryBtn.hidden = true;
+      this.bannerSecondaryAction = null;
+      this.bannerActions.classList.add('single-action');
+    }
+  }
+
+  private hideBanner(): void {
+    if (this.guardrailBanner) {
+      this.guardrailBanner.hidden = true;
+    }
+    this.bannerPrimaryAction = null;
+    this.bannerSecondaryAction = null;
   }
 
   private settlePendingRequests(initResult: boolean): void {
@@ -1151,21 +1564,36 @@ export class TransmitterController {
   }
 
   private updateThroughputAndEta(): void {
-    if (!this.metadata) {
-      this.statRate.textContent = '0.0 KB/s';
-      if (this.statEta) this.statEta.textContent = '—';
-      if (this.focusEta) this.focusEta.textContent = '—';
+    if (this.metadata) {
+      const kbps = (this.metadata.symbolSize * this.targetFps) / 1024;
+      this.statRate.textContent = `${kbps.toFixed(1)} KB/s`;
+
+      const k = this.metadata.totalSourcePackets;
+      const remainingFrames =
+        this.state.phase === 'ready' ? k : Math.max(0, k - (this.state.currentIndex + 1));
+      const etaSeconds = this.targetFps > 0 ? remainingFrames / this.targetFps : 0;
+      const etaStr = formatDuration(etaSeconds);
+      if (this.statEta) this.statEta.textContent = etaStr;
+      if (this.focusEta) this.focusEta.textContent = etaStr;
       return;
     }
-    const kbps = (this.metadata.symbolSize * this.targetFps) / 1024;
-    this.statRate.textContent = `${kbps.toFixed(1)} KB/s`;
-    const k = this.metadata.totalSourcePackets;
-    const remainingFrames =
-      this.state.phase === 'ready' ? k : Math.max(0, k - (this.state.currentIndex + 1));
-    const etaSeconds = this.targetFps > 0 ? remainingFrames / this.targetFps : 0;
-    const etaStr = formatDuration(etaSeconds);
-    if (this.statEta) this.statEta.textContent = etaStr;
-    if (this.focusEta) this.focusEta.textContent = etaStr;
+    if (this.pendingInput) {
+      const chunkSize = this.getChunkSize();
+      const kbps = (chunkSize * this.targetFps) / 1024;
+      this.statRate.textContent = `${kbps.toFixed(1)} KB/s`;
+
+      const pendingSize =
+        this.pendingInput.kind === 'files'
+          ? this.pendingInput.totalSize
+          : this.pendingInput.bytes.byteLength;
+      const etaStr = formatDuration(estimateTransferSeconds(pendingSize, this.targetFps, chunkSize));
+      if (this.statEta) this.statEta.textContent = etaStr;
+      if (this.focusEta) this.focusEta.textContent = etaStr;
+      return;
+    }
+    this.statRate.textContent = '0.0 KB/s';
+    if (this.statEta) this.statEta.textContent = '—';
+    if (this.focusEta) this.focusEta.textContent = '—';
   }
 
   private updateUiState(): void {
@@ -1249,9 +1677,10 @@ export class TransmitterController {
   }
 
   start(): void {
-    if (!this.encoderReady) return;
+    if (!this.encoderReady || this.isEncoding) return;
     const next = transitionStart(this.state);
     if (next === this.state) return;
+    this.hideBanner();
     this.resumeAfterInit = false;
     this.state = next;
     this.pausedAt100 = false;
@@ -1328,7 +1757,7 @@ export class TransmitterController {
   }
 
   private step(delta: -1 | 1): void {
-    if (!this.encoderReady || this.state.phase !== 'paused') return;
+    if (!this.encoderReady || this.isEncoding || this.state.phase !== 'paused') return;
     const next = transitionStep(this.state, delta);
     if (next === this.state) return;
     this.resumeAfterInit = false;
@@ -1338,50 +1767,27 @@ export class TransmitterController {
     this.pausedAt100 = false;
     this.updateUiState();
     this.updateCanvasA11y('paused');
-    void this.renderFrameAt(this.state.currentIndex);
+    void this.renderFrameAt(this.state.currentIndex).catch((err) => {
+      this.handleRenderFailure(err instanceof Error ? err.message : String(err));
+    });
     this.statusText.textContent = appI18n.t('txStatusPaused', {
       frame: this.state.currentIndex + 1,
     });
   }
 
   reset(): void {
-    this.resumeAfterInit = false;
-    this.stopTimer();
-    this.wakeLockManager.release();
     const generation = ++this.generation;
-    this.encoderReady = false;
-    this.settlePendingRequests(false);
-    this.state = transitionReset();
-    this.clearLookaheadBuffer();
-    this.postToWorker({
-      type: 'dispose',
-      generation,
-    });
-    this.selectedFiles = [];
-
-    this.currentFile = null;
-    this.metadata = null;
-    this.pausedAt100 = false;
-    this.lastFrame = null;
-    this.lastCanvasPhase = null;
-    this.fileInput.value = '';
-    if (this.fileListContainer) {
-      this.fileListContainer.textContent = '';
+    if (this.isEncoding) {
+      this.respawnWorker();
+    } else {
+      this.postToWorker({
+        type: 'dispose',
+        generation,
+      });
     }
-    if (this.fileListSection) {
-      this.fileListSection.style.display = 'none';
-    }
-    this.clearSizeBanners();
-    this.metaCard.style.display = 'none';
-    this.hideRecoveryBanner();
-    this.updateUiState();
-    this.statFrame.textContent = appI18n.t('statFrameReady');
-    if (this.statProgress) this.statProgress.textContent = '0%';
-    if (this.statEta) this.statEta.textContent = '—';
-    if (this.focusEta) this.focusEta.textContent = '—';
-    this.statRate.textContent = '0.0 KB/s';
+    this.hideBanner();
+    this.clearLoadedState();
     this.setStatus(appI18n.t('txStatusIdle'), 'polite', 'tx-status');
-    this.drawIdlePlaceholder();
   }
 
   private stopTimer(): void {
@@ -1423,7 +1829,12 @@ export class TransmitterController {
 
       const frame = this.dequeueFrame()!;
       this.state = nextState;
-      this.renderFrame(frame, false);
+      try {
+        this.renderFrame(frame, false);
+      } catch (err) {
+        this.handleRenderFailure(err instanceof Error ? err.message : String(err));
+        return;
+      }
 
       if (this.autoStopAt100 && frame.packetIndex === this.metadata.totalSourcePackets - 1) {
         this.stopTimer();
@@ -1434,7 +1845,6 @@ export class TransmitterController {
         this.setStatus(appI18n.t('txStatusComplete100'), 'polite', 'tx-status');
         return;
       }
-
       this.maybeRefillBuffer();
     }, intervalMs);
   }
@@ -1822,8 +2232,9 @@ export class TransmitterController {
   }
 
   private drawQrMatrix(frame: QrFrame): void {
-    const quietZone = 4;
-    const totalModules = frame.width + quietZone * 2;
+    const quietZone = 4; // Spec-compliant 4-module pure white quiet zone
+    const w = frame.width;
+    const totalModules = w + quietZone * 2;
     const targetPx = this.getTargetCanvasSize();
     const scale = Math.max(2, Math.floor(targetPx / totalModules));
     const canvasDim = totalModules * scale;
@@ -1831,15 +2242,47 @@ export class TransmitterController {
     if (this.canvas.width !== canvasDim || this.canvas.height !== canvasDim) {
       this.canvas.width = canvasDim;
       this.canvas.height = canvasDim;
+      this.qrImageData = null;
+      this.qrImageDataU32 = null;
     }
 
+    const modules = frame.modules;
+
+    if (
+      typeof this.ctx.createImageData === 'function' &&
+      typeof this.ctx.putImageData === 'function'
+    ) {
+      if (!this.qrImageData || !this.qrImageDataU32 || this.qrImageData.width !== canvasDim) {
+        this.qrImageData = this.ctx.createImageData(canvasDim, canvasDim);
+        this.qrImageDataU32 = new Uint32Array(this.qrImageData.data.buffer);
+      }
+
+      const pixels = this.qrImageDataU32;
+      pixels.fill(WHITE_PIXEL_U32);
+
+      for (let y = 0; y < w; y++) {
+        const rowOffset = y * w;
+        const pyStart = (y + quietZone) * scale;
+        for (let x = 0; x < w; x++) {
+          if (modules[rowOffset + x] === 1) {
+            const pxStart = (x + quietZone) * scale;
+            for (let dy = 0; dy < scale; dy++) {
+              const dstRow = (pyStart + dy) * canvasDim + pxStart;
+              pixels.fill(BLACK_PIXEL_U32, dstRow, dstRow + scale);
+            }
+          }
+        }
+      }
+
+      this.ctx.putImageData(this.qrImageData, 0, 0);
+      return;
+    }
+
+    // Fallback for headless test environments without ImageData support
     this.ctx.imageSmoothingEnabled = false;
     this.ctx.fillStyle = '#FFFFFF';
     this.ctx.fillRect(0, 0, canvasDim, canvasDim);
-
     this.ctx.fillStyle = '#000000';
-    const modules = frame.modules;
-    const w = frame.width;
     for (let y = 0; y < w; y++) {
       const rowOffset = y * w;
       const py = (y + quietZone) * scale;
@@ -1852,10 +2295,55 @@ export class TransmitterController {
   }
 
   /**
-   * Draws a crisp sample QR pattern when idle, matching the approved visual preview
-   * without displaying protocol jargon.
+   * Draws a crisp sample QR pattern when idle, or a status message while awaiting
+   * confirmation / background encoding.
    */
-  private drawIdlePlaceholder(): void {
+  private drawIdlePlaceholder(subtitle?: string): void {
+    this.qrImageData = null;
+    this.qrImageDataU32 = null;
+
+    if (subtitle) {
+      const dim = this.getTargetCanvasSize();
+      this.canvas.width = dim;
+      this.canvas.height = dim;
+      this.ctx.imageSmoothingEnabled = false;
+      this.ctx.fillStyle = '#FFFFFF';
+      this.ctx.fillRect(0, 0, dim, dim);
+
+      this.ctx.fillStyle = '#24292f';
+      this.ctx.font = '600 16px ui-monospace, SFMono-Regular, Menlo, monospace';
+      this.ctx.textAlign = 'center';
+      this.ctx.fillText(appI18n.t('placeholderTitle'), dim / 2, dim / 2 - 14);
+      this.ctx.fillStyle = '#57606a';
+      this.ctx.font = '13px ui-monospace, SFMono-Regular, Menlo, monospace';
+      if (typeof this.ctx.measureText !== 'function') {
+        this.ctx.fillText(subtitle, dim / 2, dim / 2 + 12);
+        this.updateCanvasA11y('idle');
+        return;
+      }
+
+      const maxTextWidth = dim - 80;
+      const words = subtitle.split(' ');
+      const lines: string[] = [];
+      let currentLine = '';
+      for (const word of words) {
+        const candidate = currentLine ? `${currentLine} ${word}` : word;
+        if (this.ctx.measureText(candidate).width > maxTextWidth && currentLine) {
+          lines.push(currentLine);
+          currentLine = word;
+        } else {
+          currentLine = candidate;
+        }
+      }
+      if (currentLine) lines.push(currentLine);
+
+      lines.forEach((line, idx) => {
+        this.ctx.fillText(line, dim / 2, dim / 2 + 12 + idx * 18);
+      });
+      this.updateCanvasA11y('idle');
+      return;
+    }
+
     const size = 25;
     const quiet = 2;
     const total = size + quiet * 2;
@@ -1935,6 +2423,10 @@ export class TransmitterController {
     }
     this.reset();
     this.wakeLockManager.dispose();
-    this.worker.terminate();
+    try {
+      this.worker.terminate();
+    } catch {
+      // Ignore already terminated worker
+    }
   }
 }
