@@ -812,6 +812,117 @@ body {
   color: var(--neon-cyan);
 }
 
+/* Inline Guardrail / Encoding / Error Banner */
+.guardrail-banner {
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-tertiary);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.guardrail-banner[hidden] {
+  display: none;
+}
+
+.guardrail-banner[data-variant='warning'] {
+  background: rgba(255, 183, 3, 0.08);
+  border-color: rgba(255, 183, 3, 0.45);
+}
+
+.guardrail-banner[data-variant='error'] {
+  background: rgba(255, 59, 92, 0.09);
+  border-color: rgba(255, 59, 92, 0.5);
+}
+
+.guardrail-banner[data-variant='encoding'] {
+  background: rgba(0, 240, 255, 0.07);
+  border-color: rgba(0, 240, 255, 0.42);
+}
+
+.guardrail-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.guardrail-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.guardrail-banner[data-variant='warning'] .guardrail-icon,
+.guardrail-banner[data-variant='warning'] .guardrail-title {
+  color: var(--neon-amber);
+}
+
+.guardrail-banner[data-variant='error'] .guardrail-icon,
+.guardrail-banner[data-variant='error'] .guardrail-title {
+  color: var(--neon-crimson);
+}
+
+.guardrail-banner[data-variant='encoding'] .guardrail-icon,
+.guardrail-banner[data-variant='encoding'] .guardrail-title {
+  color: var(--neon-cyan);
+}
+
+.guardrail-title {
+  font-size: 0.94rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.guardrail-body {
+  font-size: 0.8rem;
+  line-height: 1.48;
+  color: var(--text-main);
+}
+
+.guardrail-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.guardrail-actions.single-action {
+  grid-template-columns: 1fr;
+}
+
+.guardrail-actions .btn-primary,
+.guardrail-actions .btn-secondary {
+  font-size: 0.8rem;
+  padding: 9px 10px;
+}
+
+.guardrail-spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid rgba(0, 240, 255, 0.25);
+  border-top-color: var(--neon-cyan);
+  animation: guardrail-spin 0.8s linear infinite;
+}
+
+@keyframes guardrail-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 520px) {
+  .guardrail-actions {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Metadata Card */
 .meta-card {
   display: none;
@@ -1711,6 +1822,18 @@ body.qr-focus-open {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.telemetry-val[data-mode='warning'] {
+  color: var(--neon-amber);
+}
+
+.telemetry-val[data-mode='encoding'] {
+  color: var(--neon-cyan);
+}
+
+.telemetry-val[data-mode='error'] {
+  color: var(--neon-crimson);
 }
 
 /* Camera Viewfinder */
