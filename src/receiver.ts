@@ -58,7 +58,6 @@ export class ReceiverController {
   private btnInvert: HTMLButtonElement;
   private btnReset: HTMLButtonElement;
   private btnSnapshot: HTMLButtonElement;
-  private btnNewTransfer: HTMLButtonElement;
   private snapshotInput: HTMLInputElement;
   private snapshotFeedback: HTMLElement;
   private snapshotSummary: HTMLElement;
@@ -96,6 +95,7 @@ export class ReceiverController {
   private btnCopyLabel: HTMLElement;
   private btnDownload: HTMLButtonElement;
   private btnDownloadLabel: HTMLElement;
+  private btnNewTransfer: HTMLButtonElement;
 
   private scanner: OpticalScanner;
   private wasmRx: WasmReceiver | null = null;
@@ -133,7 +133,6 @@ export class ReceiverController {
     this.btnInvert = document.getElementById('rxBtnInvert') as HTMLButtonElement;
     this.btnReset = document.getElementById('rxBtnReset') as HTMLButtonElement;
     this.btnSnapshot = document.getElementById('rxBtnSnapshot') as HTMLButtonElement;
-    this.btnNewTransfer = document.getElementById('rxBtnNewTransfer') as HTMLButtonElement;
     this.snapshotInput = document.getElementById('rxSnapshotInput') as HTMLInputElement;
     this.snapshotFeedback = document.getElementById('rxSnapshotFeedback') as HTMLElement;
     this.snapshotSummary = document.getElementById('rxSnapshotSummary') as HTMLElement;
@@ -172,6 +171,7 @@ export class ReceiverController {
     this.btnCopyLabel = document.getElementById('rxBtnCopyLabel') as HTMLElement;
     this.btnDownload = document.getElementById('rxBtnDownload') as HTMLButtonElement;
     this.btnDownloadLabel = document.getElementById('rxBtnDownloadLabel') as HTMLElement;
+    this.btnNewTransfer = document.getElementById('rxBtnNewTransfer') as HTMLButtonElement;
 
     this.scanner = new OpticalScanner(this.video, {
       onQrDecoded: (text, backend, durationMs) => {
@@ -186,10 +186,15 @@ export class ReceiverController {
         if (this.isCompleted() || this.cameraState.status !== 'active') return;
         this.statScanFps.textContent = `${scanFps} FPS (${lastDecodeMs.toFixed(1)} ms)`;
       },
-      onError: () => {
-        const msg = 'QR decoder encountered an issue. Retry scanning or upload a QR snapshot image.';
-        this.transitionState('ERROR', msg);
-        announceAssertive(msg, 'rx-error');
+      onError: (msg, fatal) => {
+        if (fatal) {
+          this.setBackendErrorState();
+        }
+        const message =
+          msg ||
+          'QR decoder encountered an issue. Retry scanning or upload a QR snapshot image.';
+        this.transitionState('ERROR', message);
+        announceAssertive(message, 'rx-error');
       },
     });
 
@@ -493,10 +498,6 @@ export class ReceiverController {
       this.snapshotInput.click();
     });
 
-    this.btnNewTransfer.addEventListener('click', () => {
-      this.resetSession();
-    });
-
     this.snapshotInput.addEventListener('change', () => {
       const files = this.snapshotInput.files;
       if (files && files.length > 0) {
@@ -511,6 +512,11 @@ export class ReceiverController {
 
     this.btnDownload.addEventListener('click', () => {
       this.downloadReconstructed();
+    });
+
+    this.btnNewTransfer.addEventListener('click', () => {
+      this.resetSession();
+      this.btnStartCam.focus();
     });
 
     window.addEventListener('resize', () => {
@@ -699,6 +705,11 @@ export class ReceiverController {
     this.backendBadge.dataset.backend = isNative ? 'native' : 'wasm';
   }
 
+  private setBackendErrorState(): void {
+    this.backendBadge.textContent = 'Decoder Unavailable';
+    this.backendBadge.dataset.backend = 'error';
+  }
+
   private setSnapshotFeedback(message: string, variant: 'warning' | 'success' | null): void {
     if (!message || !variant) {
       this.snapshotFeedback.textContent = '';
@@ -710,68 +721,150 @@ export class ReceiverController {
   }
 
   private async processSnapshotFiles(files: File[]): Promise<void> {
+    if (this.cameraState.status === 'active' || this.cameraState.status === 'requesting') {
+      this.stopCamera('stopped');
+    }
+
     try {
       await this.initWasmReceiver();
-      let decodedCount = 0;
-      let failedCount = 0;
 
-      for (const file of files) {
+      let validAirGapCount = 0;
+      let nonAirGapCount = 0;
+      let noQrCount = 0;
+      let failedCount = 0;
+      let completed = false;
+      let lastErrorMessage: string | null = null;
+
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        this.statusText.textContent = `Decoding snapshot ${i + 1} / ${files.length} (${file.name})...`;
+
+        let res: { text: string | null; backend: ActiveDecoderBackend; durationMs: number };
         try {
-          const res = await this.scanner.decodeImageFile(file);
-          if (res.text && res.text.startsWith('AG1:')) {
-            const status = await this.ingestQrText(res.text, res.backend, res.durationMs);
-            if (status) {
-              decodedCount += 1;
-            } else {
-              failedCount += 1;
-            }
-          } else {
-            failedCount += 1;
-          }
-        } catch {
+          res = await this.scanner.decodeImageFile(file);
+        } catch (err) {
           failedCount += 1;
+          lastErrorMessage = err instanceof Error ? err.message : String(err);
+          continue;
+        }
+
+        this.updateBackendBadge(res.backend);
+
+        if (!res.text) {
+          noQrCount += 1;
+          continue;
+        }
+
+        const trimmed = res.text.trim();
+        if (!trimmed.startsWith('AG1:')) {
+          nonAirGapCount += 1;
+          continue;
+        }
+
+        const status = await this.ingestQrText(trimmed, res.backend, res.durationMs);
+        if (!status) {
+          nonAirGapCount += 1;
+          continue;
+        }
+
+        validAirGapCount += 1;
+        if (status.complete) {
+          completed = true;
+          break;
         }
       }
-      this.lastBatchStats = { total: files.length, decoded: decodedCount, failed: failedCount };
 
       const total = files.length;
+      const totalFailed = failedCount + nonAirGapCount + noQrCount;
+      this.lastBatchStats = {
+        total,
+        decoded: validAirGapCount,
+        failed: totalFailed,
+      };
+      this.snapshotSummary.textContent = appI18n.t('rxSnapshotBatchSummary', {
+        total,
+        decoded: validAirGapCount,
+        failed: totalFailed,
+      });
 
-      if (failedCount === 0 && decodedCount > 0) {
+      if (totalFailed === 0 && validAirGapCount > 0) {
         this.setSnapshotFeedback(
-          `${decodedCount} of ${total} snapshot(s) decoded successfully.`,
+          `${validAirGapCount} of ${total} snapshot(s) decoded successfully.`,
           'success',
         );
-      } else if (decodedCount > 0 && failedCount > 0) {
+      } else if (validAirGapCount > 0 && totalFailed > 0) {
         this.setSnapshotFeedback(
-          `${failedCount} of ${total} snapshots failed to decode (${decodedCount} decoded) — ensure QR code is sharp and fully framed.`,
+          `${totalFailed} of ${total} snapshots failed to decode (${validAirGapCount} decoded) — ensure QR code is sharp and fully framed.`,
           'warning',
         );
       } else {
         this.setSnapshotFeedback(
-          `${failedCount} of ${total} snapshots failed to decode — ensure QR code is sharp and fully framed.`,
+          `${totalFailed} of ${total} snapshots failed to decode — ensure QR code is sharp and fully framed.`,
           'warning',
         );
       }
 
-      if (decodedCount === 0) {
-        const warnMsg = appI18n.t('rxSnapshotBatchZero', { total });
-        this.snapshotSummary.textContent = appI18n.t('rxSnapshotBatchSummary', {
-          total,
-          decoded: 0,
-          failed: failedCount,
-        });
-        this.snapshotSummary.classList.add('warn');
-        this.statusText.classList.add('warn');
-        this.setStatus(warnMsg, 'assertive', 'rx-error');
-      } else {
-        const summary = appI18n.t('rxSnapshotBatchSummary', {
-          total,
-          decoded: decodedCount,
-          failed: failedCount,
-        });
-        this.snapshotSummary.textContent = summary;
+      if (completed) {
         this.snapshotSummary.classList.remove('warn');
         this.statusText.classList.remove('warn');
+        const baseMsg = appI18n.t('rxStatusComplete');
+        if (totalFailed > 0) {
+          const skippedParts: string[] = [];
+          if (failedCount > 0) skippedParts.push(`${failedCount} failed to decode`);
+          if (nonAirGapCount > 0) skippedParts.push(`${nonAirGapCount} non-AirGap QR`);
+          if (noQrCount > 0) skippedParts.push(`${noQrCount} without QR`);
+          this.setStatus(`${baseMsg} (${skippedParts.join(', ')} skipped)`, 'polite', 'rx-status');
+        } else {
+          this.setStatus(baseMsg, 'polite', 'rx-status');
+        }
+        return;
+      }
+
+      const issueParts: string[] = [];
+      if (failedCount > 0) {
+        issueParts.push(
+          `${failedCount} unreadable image${failedCount === 1 ? '' : 's'} failed to decode`,
+        );
+      }
+      if (nonAirGapCount > 0) {
+        issueParts.push(
+          `${nonAirGapCount} non-AirGap QR code${nonAirGapCount === 1 ? '' : 's'}`,
+        );
+      }
+      if (noQrCount > 0) {
+        issueParts.push(
+          `${noQrCount} image${noQrCount === 1 ? '' : 's'} without a QR code`,
+        );
+      }
+
+      if (validAirGapCount === 0) {
+        this.snapshotSummary.classList.add('warn');
+        this.statusText.classList.add('warn');
+        if (failedCount > 0 && nonAirGapCount === 0 && noQrCount === 0) {
+          const detail = lastErrorMessage ? ` (${lastErrorMessage})` : '';
+          this.setStatus(
+            `Failed to decode ${failedCount} uploaded image${failedCount === 1 ? '' : 's'}${detail}.`,
+            'assertive',
+            'rx-error',
+          );
+        } else {
+          const detail = issueParts.length > 0 ? ` (${issueParts.join(', ')})` : '';
+          this.setStatus(
+            `No valid AirGap QR code found in uploaded image(s)${detail}.`,
+            'assertive',
+            'rx-error',
+          );
+        }
+      } else {
+        this.snapshotSummary.classList.remove('warn');
+        this.statusText.classList.remove('warn');
+        if (issueParts.length > 0) {
+          this.setStatus(
+            `Ingested ${validAirGapCount} AirGap frame${validAirGapCount === 1 ? '' : 's'}; skipped ${issueParts.join(', ')}.`,
+            'polite',
+            'rx-status',
+          );
+        }
       }
     } catch (err) {
       this.reportEngineError('Snapshot decode error', err);
@@ -818,6 +911,10 @@ export class ReceiverController {
         }
         this.blockStates.set(status.blockStates);
         this.scheduleConstellationRender();
+      }
+
+      if (this.reconstructed) {
+        return status;
       }
 
       const pct = Math.min(100, Math.round(status.progress * 100));
@@ -999,6 +1096,7 @@ export class ReceiverController {
         { forceRepeat: true },
       );
     }
+    this.completionCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
   private renderExtractedZipIfApplicable(file: ReconstructedFile): void {

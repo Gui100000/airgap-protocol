@@ -27,6 +27,7 @@ let wasmDecoder: WasmQrDecoder | null = null;
 let barcodeDetector: BarcodeDetectorLike | null = null;
 let nativeSupported = false;
 let preference: DecoderPreference = 'auto';
+let initPromise: Promise<void> | null = null;
 let consecutiveMisses = 0;
 
 function getActiveBackend(): ActiveDecoderBackend {
@@ -75,6 +76,13 @@ async function initDecoders(pref: DecoderPreference): Promise<void> {
   });
 }
 
+function startInit(pref: DecoderPreference): Promise<void> {
+  if (!initPromise) {
+    initPromise = initDecoders(pref);
+  }
+  return initPromise;
+}
+
 async function handleDecodeFrame(
   id: number,
   width: number,
@@ -82,6 +90,18 @@ async function handleDecodeFrame(
   rgbaBuffer: ArrayBuffer,
   tryInverted = false,
 ): Promise<void> {
+  try {
+    await startInit(preference);
+  } catch (err) {
+    post({
+      type: 'error',
+      id,
+      fatal: true,
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return;
+  }
+
   const t0 = performance.now();
   let decodedText: string | null = null;
   let usedBackend: ActiveDecoderBackend = getActiveBackend();
@@ -137,8 +157,10 @@ async function handleDecodeFrame(
   } catch (err) {
     post({
       type: 'error',
+      id,
       message: err instanceof Error ? err.message : String(err),
     });
+    return;
   }
 
   if (decodedText) {
@@ -166,20 +188,28 @@ async function handleDecodeFrame(
 workerScope.onmessage = (event: MessageEvent<DecodeWorkerRequest>) => {
   const msg = event.data;
   if (msg.type === 'init') {
-    void initDecoders(msg.preference).catch((err) => {
+    void startInit(msg.preference).catch((err) => {
       post({
         type: 'error',
+        fatal: true,
         message: err instanceof Error ? err.message : String(err),
       });
     });
   } else if (msg.type === 'set-preference') {
     preference = msg.preference;
     consecutiveMisses = 0;
-    post({
-      type: 'ready',
-      nativeSupported,
-      activeBackend: getActiveBackend(),
-    });
+    const readyTask = initPromise ? initPromise : startInit(preference);
+    void readyTask
+      .then(() => {
+        post({
+          type: 'ready',
+          nativeSupported,
+          activeBackend: getActiveBackend(),
+        });
+      })
+      .catch(() => {
+        // Fatal init error already reported to the main thread.
+      });
   } else if (msg.type === 'decode-frame') {
     void handleDecodeFrame(
       msg.id,

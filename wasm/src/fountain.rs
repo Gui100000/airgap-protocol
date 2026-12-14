@@ -217,6 +217,7 @@ pub struct FountainReceiver {
     estimated_total: u32,
     block_states: Vec<u8>,
     reconstructed: Option<Vec<u8>>,
+    completed: bool,
 }
 
 impl Default for FountainReceiver {
@@ -236,6 +237,7 @@ impl FountainReceiver {
             estimated_total: 0,
             block_states: Vec::new(),
             reconstructed: None,
+            completed: false,
         }
     }
 
@@ -248,6 +250,7 @@ impl FountainReceiver {
         self.estimated_total = 0;
         self.block_states.clear();
         self.reconstructed = None;
+        self.completed = false;
     }
 
     pub fn block_states(&self) -> &[u8] {
@@ -255,7 +258,7 @@ impl FountainReceiver {
     }
 
     pub fn is_complete(&self) -> bool {
-        self.reconstructed.is_some()
+        self.completed
     }
 
     pub fn take_reconstructed(&mut self) -> Option<Vec<u8>> {
@@ -274,7 +277,7 @@ impl FountainReceiver {
         session_id: u32,
         is_repair: bool,
     ) -> IngestStatus {
-        let complete = self.reconstructed.is_some();
+        let complete = self.completed;
         let unique_packets = self.seen_packets.len() as u32;
         let progress = if complete {
             1.0
@@ -364,7 +367,7 @@ impl FountainReceiver {
         };
 
         // If already complete for this session, return completed status without reprocessing.
-        if self.reconstructed.is_some() {
+        if self.completed {
             return Ok(self.build_status(false, true, session_changed, session_id, is_repair));
         }
 
@@ -409,6 +412,7 @@ impl FountainReceiver {
         if let Some(decoder) = self.decoder.as_mut() {
             if let Some(result) = decoder.decode(packet) {
                 self.reconstructed = Some(result);
+                self.completed = true;
                 // Any block not received systematically was repaired by RaptorQ fountain decoding.
                 for state in &mut self.block_states {
                     if *state == 0 {
