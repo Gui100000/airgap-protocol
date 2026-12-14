@@ -31,10 +31,11 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     txSubtitle: 'Send files or text offline using animated QR codes.',
     dropzonePrompt: 'Drag & Drop file(s) here, paste clipboard (Ctrl+V), or browse',
     dropzoneTitle: 'Drop file(s) here, click to browse, or paste (Ctrl+V)',
-    dropzoneHint: 'Single or multiple files (auto-packed as .zip) · up to 30 MB recommended (max 100 MB)',
+    dropzoneHint:
+      'Single or multiple files (auto-packed as .zip) · Up to 10 MB · 100% client-side in Rust/WebAssembly',
     txDropzoneTitle: 'Drop file(s) here, click to browse, or paste (Ctrl+V)',
     txDropzoneHint:
-      'Single or multiple files (auto-packed as .zip) · up to 30 MB recommended, max 100 MB · 100% client-side in Rust/WebAssembly',
+      'Single or multiple files (auto-packed as .zip) · Up to 10 MB · 100% client-side in Rust/WebAssembly',
     btnPasteClipboard: 'Paste Clipboard',
     btnTextSecretInput: 'Text / Secret Input',
     txTextPlaceholder: 'Paste or type text, keys, or seed phrase...',
@@ -343,10 +344,11 @@ const DICTIONARY: Record<Lang, Record<string, string>> = {
     txSubtitle: 'Invia file o testo offline tramite codici QR animati.',
     dropzonePrompt: 'Trascina qui i file, incolla da appunti (Ctrl+V) o sfoglia',
     dropzoneTitle: 'Trascina qui i file, clicca per sfogliare o incolla (Ctrl+V)',
-    dropzoneHint: 'File singolo o multipli (archiviati in .zip) · consigliato fino a 30 MB (massimo 100 MB)',
+    dropzoneHint:
+      'Uno o più file (impacchettati in .zip) · Fino a 10 MB · 100% client-side in Rust/WebAssembly',
     txDropzoneTitle: 'Trascina qui uno o più file, clicca per sfogliare o incolla (Ctrl+V)',
     txDropzoneHint:
-      'Uno o più file (impacchettati in .zip) · consigliato fino a 30 MB, max 100 MB · 100% client-side in Rust/WebAssembly',
+      'Uno o più file (impacchettati in .zip) · Fino a 10 MB · 100% client-side in Rust/WebAssembly',
     btnPasteClipboard: 'Incolla Appunti',
     btnTextSecretInput: 'Testo / Segreto',
     txTextPlaceholder: 'Incolla o digita testo, chiavi o seed phrase...',
