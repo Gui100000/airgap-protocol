@@ -199,8 +199,8 @@ export function setupRovingTablist(
   buttons: HTMLButtonElement[],
   panels: HTMLElement[],
   onActivate: (tab: string) => void,
-): void {
-  if (buttons.length === 0) return;
+): (tab: string, moveFocus?: boolean) => void {
+  if (buttons.length === 0) return () => {};
 
   const activate = (tab: string, moveFocus = false) => {
     onActivate(tab);
@@ -258,6 +258,8 @@ export function setupRovingTablist(
       }
     });
   });
+
+  return activate;
 }
 
 export function swapVisibleButtonFocus(

@@ -7,7 +7,8 @@ import {
   type SplitPart,
   type SplitResult,
 } from './file-recovery.ts';
-import { appI18n } from './i18n.ts';
+import { appI18n, appI18n as i18n } from './i18n.ts';
+import { logger } from './logger.ts';
 import { showToast } from './toast.ts';
 import {
   createInitialTransmitterState,
@@ -75,6 +76,14 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function isEditableElement(el: EventTarget | null): boolean {
+  if (!el || typeof el !== 'object') return false;
+  const candidate = el as { isContentEditable?: boolean; tagName?: string };
+  if (candidate.isContentEditable) return true;
+  const tag = candidate.tagName?.toUpperCase();
+  return tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT';
+}
+
 function formatReadableDuration(totalSeconds: number): string {
   const secs = Math.max(1, Math.ceil(totalSeconds));
   if (secs < 60) return `${secs} sec`;
@@ -125,6 +134,15 @@ export class TransmitterController {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private standardQrStage: HTMLElement | null;
+
+  // Touch & Inline Text / Secret Input controls
+  private btnPasteClipboard: HTMLButtonElement | null;
+  private btnToggleTextInput: HTMLButtonElement | null;
+  private textDrawer: HTMLElement | null;
+  private textInput: HTMLTextAreaElement | null;
+  private maskSecretToggle: HTMLInputElement | null;
+  private textByteCount: HTMLElement | null;
+  private btnLoadText: HTMLButtonElement | null;
 
   private guardrailBanner: HTMLElement | null;
   private bannerIcon: HTMLElement | null;
@@ -239,6 +257,7 @@ export class TransmitterController {
   private timerId: number | null = null;
   private resizeRafId: number | null = null;
   private wakeLockManager = new WakeLockManager();
+  private textEncoder = new TextEncoder();
   private pausedAt100 = false;
   private handleLangChange = () => {
     this.refreshLocalizedText();
@@ -258,6 +277,14 @@ export class TransmitterController {
     const ctx = this.canvas.getContext('2d');
     if (!ctx) throw new Error('Transmitter canvas 2D context unavailable');
     this.ctx = ctx;
+
+    this.btnPasteClipboard = document.getElementById('txBtnPasteClipboard') as HTMLButtonElement | null;
+    this.btnToggleTextInput = document.getElementById('txBtnToggleTextInput') as HTMLButtonElement | null;
+    this.textDrawer = document.getElementById('txTextDrawer');
+    this.textInput = document.getElementById('txTextInput') as HTMLTextAreaElement | null;
+    this.maskSecretToggle = document.getElementById('txMaskSecretToggle') as HTMLInputElement | null;
+    this.textByteCount = document.getElementById('txTextByteCount');
+    this.btnLoadText = document.getElementById('txBtnLoadText') as HTMLButtonElement | null;
 
     this.guardrailBanner = document.getElementById('txGuardrailBanner');
     this.bannerIcon = document.getElementById('txBannerIcon');
@@ -344,9 +371,103 @@ export class TransmitterController {
     this.updateFpsWarning();
     this.bindEvents();
     this.updateUiState();
+    this.updateTextControlsState();
     this.drawIdlePlaceholder();
 
     window.addEventListener('airgap:langchange', this.handleLangChange);
+  }
+
+  private isLocked(): boolean {
+    return this.state.phase === 'playing' || this.state.phase === 'paused';
+  }
+
+  private setTextDrawerOpen(open: boolean): void {
+    if (!this.textDrawer || !this.btnToggleTextInput) return;
+    this.textDrawer.classList.toggle('open', open);
+    this.textDrawer.hidden = !open;
+    this.btnToggleTextInput.classList.toggle('active', open);
+    this.btnToggleTextInput.setAttribute('aria-expanded', String(open));
+  }
+
+  private updateTextByteCounter(): void {
+    if (!this.textByteCount || !this.textInput) return;
+    const byteLen = this.textEncoder.encode(this.textInput.value).length;
+    this.textByteCount.textContent = `${byteLen} ${i18n.t('bytesUnit')}`;
+    this.updateTextControlsState();
+  }
+
+  private updateTextControlsState(): void {
+    const locked = this.isLocked();
+    if (this.btnPasteClipboard) {
+      this.btnPasteClipboard.disabled = locked;
+    }
+    if (this.btnLoadText) {
+      const hasText = Boolean(this.textInput && this.textInput.value.length > 0);
+      this.btnLoadText.disabled = locked || !hasText;
+    }
+  }
+
+  private async handlePasteClipboardClick(): Promise<void> {
+    if (this.isLocked()) {
+      this.statusText.textContent = i18n.t('txLockedNotice');
+      return;
+    }
+
+    if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+      this.fallbackToInlineTextInput();
+      return;
+    }
+
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text || text.length === 0) {
+        this.statusText.textContent = i18n.t('clipboardEmptyNotice');
+        return;
+      }
+      const bytes = this.textEncoder.encode(text);
+      const suffix = String(Date.now()).slice(-4);
+      const file = new File([bytes], `clipboard_${suffix}.txt`, {
+        type: 'text/plain;charset=utf-8',
+      });
+      await this.loadFile(file);
+      if (this.encoderReady) {
+        this.statusText.textContent = i18n.t('clipboardLoadedNotice', { bytes: bytes.length });
+        logger.info('TX', `Loaded clipboard payload (${bytes.length} bytes).`);
+      }
+    } catch {
+      this.fallbackToInlineTextInput();
+    }
+  }
+
+  private fallbackToInlineTextInput(): void {
+    this.setTextDrawerOpen(true);
+    this.textInput?.focus();
+    this.statusText.textContent = i18n.t('clipboardDeniedFallback');
+    logger.warn('TX', 'Clipboard read permission unavailable; focused inline text input.');
+  }
+
+  private async handleLoadInlineText(): Promise<void> {
+    if (this.isLocked()) {
+      this.statusText.textContent = i18n.t('txLockedNotice');
+      return;
+    }
+    if (!this.textInput) return;
+    const text = this.textInput.value;
+    if (!text || text.length === 0) {
+      this.statusText.textContent = i18n.t('textEmptyNotice');
+      return;
+    }
+
+    const bytes = this.textEncoder.encode(text);
+    const suffix = String(Date.now()).slice(-4);
+    const file = new File([bytes], `text_payload_${suffix}.txt`, {
+      type: 'text/plain;charset=utf-8',
+    });
+    await this.loadFile(file);
+    if (this.encoderReady) {
+      this.statusText.textContent = i18n.t('textLoadedNotice', { bytes: bytes.length });
+      logger.info('TX', `Loaded inline text payload (${bytes.length} bytes).`);
+    }
   }
 
   private spawnWorker(): void {
@@ -428,16 +549,52 @@ export class TransmitterController {
       });
     });
 
-    // Support Ctrl+V / Cmd+V clipboard paste when TX tab is active
+    // Touch-friendly Paste Clipboard button
+    this.btnPasteClipboard?.addEventListener('click', () => {
+      void this.handlePasteClipboardClick();
+    });
+
+    // Collapsible Text / Secret Input drawer toggle
+    this.btnToggleTextInput?.addEventListener('click', () => {
+      const isOpen = Boolean(this.textDrawer && !this.textDrawer.hidden);
+      this.setTextDrawerOpen(!isOpen);
+      if (!isOpen) {
+        this.textInput?.focus();
+      }
+    });
+
+    // Live UTF-8 byte counter
+    this.textInput?.addEventListener('input', () => {
+      this.updateTextByteCounter();
+    });
+
+    // Optional mask toggle for sensitive text / seed phrases
+    this.maskSecretToggle?.addEventListener('change', () => {
+      if (!this.textInput || !this.maskSecretToggle) return;
+      this.textInput.classList.toggle('masked', this.maskSecretToggle.checked);
+    });
+
+    // Load Text to TX button
+    this.btnLoadText?.addEventListener('click', () => {
+      void this.handleLoadInlineText();
+    });
+
+    // Support Ctrl+V / Cmd+V clipboard paste when TX tab is active,
+    // ignoring paste events when focus is inside the inline text input or any editable control.
     window.addEventListener('paste', (e) => {
       const txPanel = document.getElementById('panel-tx');
       if (!txPanel || !txPanel.classList.contains('active')) return;
+      if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
       if (this.state.phase === 'playing') {
         this.setStatus(
           'Stream is active — pause the QR stream before pasting new content.',
           'polite',
           'tx-status',
         );
+        return;
+      }
+      if (this.isLocked()) {
+        this.statusText.textContent = i18n.t('txLockedNotice');
         return;
       }
       const itemFiles = e.clipboardData?.files;
@@ -450,11 +607,20 @@ export class TransmitterController {
       const text = e.clipboardData?.getData('text/plain');
       if (text && text.length > 0) {
         this.selectedFiles = [];
-        const bytes = new TextEncoder().encode(text);
+        const bytes = this.textEncoder.encode(text);
         this.hideRecoveryBanner();
-        this.loadBytes(bytes, 'clipboard.txt', 'text/plain').catch((err) => {
-          this.handleEncoderFailure(err instanceof Error ? err.message : String(err));
-        });
+        this.loadBytes(bytes, 'clipboard.txt', 'text/plain;charset=utf-8')
+          .then(() => {
+            if (this.encoderReady) {
+              this.statusText.textContent = i18n.t('clipboardLoadedNotice', {
+                bytes: bytes.length,
+              });
+              logger.info('TX', `Loaded pasted clipboard payload (${bytes.length} bytes).`);
+            }
+          })
+          .catch((err) => {
+            this.handleEncoderFailure(err instanceof Error ? err.message : String(err));
+          });
         return;
       }
       this.setStatus(
@@ -750,17 +916,17 @@ export class TransmitterController {
   private syncFocusStatusBadge(): void {
     if (!this.focusStatusPill || !this.focusStatusText) return;
     let state: 'streaming' | 'paused' | 'ready' | 'idle' = 'idle';
-    let prefix = appI18n.t('badgeIdle');
+    let prefix = i18n.t('badgeIdle');
 
     if (this.state.phase === 'playing') {
       state = 'streaming';
-      prefix = appI18n.t('badgeStreaming');
+      prefix = i18n.t('badgeStreaming');
     } else if (this.state.phase === 'paused' && this.encoderReady) {
       state = 'paused';
-      prefix = appI18n.t('badgePaused');
+      prefix = i18n.t('badgePaused');
     } else if (this.encoderReady) {
       state = 'ready';
-      prefix = appI18n.t('badgeReady');
+      prefix = i18n.t('badgeReady');
     }
 
     this.focusStatusPill.dataset.state = state;
@@ -954,6 +1120,7 @@ export class TransmitterController {
     this.wakeLockManager.release();
     this.currentFile = { bytes, name, mime };
     this.hideRecoveryBanner();
+    this.updateTextControlsState();
     await this.initializeEncoder(false);
   }
 
@@ -1613,6 +1780,7 @@ export class TransmitterController {
     this.eccSelect.disabled = locked;
     if (this.stopAt100Toggle) this.stopAt100Toggle.disabled = locked;
     if (this.settingsLockedHint) this.settingsLockedHint.hidden = !locked;
+    this.updateTextControlsState();
 
     const syncFocusAction = (disabled: boolean, label: string) => {
       if (this.focusStartPauseBtn) {
@@ -2178,6 +2346,7 @@ export class TransmitterController {
   private refreshLocalizedText(): void {
     this.updateProfileSummary();
     this.updateUiState();
+    this.updateTextByteCounter();
     if (this.metadata) {
       this.renderMetadata(this.metadata);
     }
