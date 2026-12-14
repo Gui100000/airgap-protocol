@@ -37,11 +37,6 @@ const REQUESTING_OVERLAY_DESC =
 const SWITCHING_OVERLAY_TITLE = 'Switching camera...';
 const SWITCHING_OVERLAY_DESC =
   'Opening the selected camera while keeping the current session ready.';
-const IDLE_STATUS_TEXT =
-  'Camera ready. Start the camera scanner or decode QR snapshot images.';
-const ACTIVE_STATUS_TEXT =
-  'Scanning optical QR stream — align QR inside the reticle.';
-const REQUESTING_STATUS_TEXT = 'Requesting camera access...';
 const SWITCHING_STATUS_TEXT = 'Switching camera source...';
 
 export class ReceiverController {
@@ -110,6 +105,7 @@ export class ReceiverController {
   private decodedText: string | null = null;
   private copyFeedbackTimer: number | null = null;
   private lastDownloadUrl: string | null = null;
+  private lastBackend: ActiveDecoderBackend | null = null;
   private blockStates: Uint8Array = new Uint8Array(0);
   private constellationRafId: number | null = null;
   private audioCtx: AudioContext | null = null;
@@ -183,8 +179,8 @@ export class ReceiverController {
         this.updateBackendBadge(backend);
         void this.ingestQrText(text, backend, durationMs);
       },
-      onBackendChange: (backend, nativeSupported) => {
-        this.updateBackendBadge(backend, nativeSupported);
+      onBackendChange: (backend) => {
+        this.updateBackendBadge(backend);
       },
       onScanMetrics: (scanFps, lastDecodeMs) => {
         if (this.isCompleted() || this.cameraState.status !== 'active') return;
@@ -235,13 +231,13 @@ export class ReceiverController {
 
     switch (next) {
       case 'STANDBY':
-        this.statusText.textContent = IDLE_STATUS_TEXT;
+        this.statusText.textContent = appI18n.t('rxStatusWaiting');
         break;
       case 'SCANNING':
-        this.statusText.textContent = ACTIVE_STATUS_TEXT;
+        this.statusText.textContent = appI18n.t('rxStatusScanning');
         break;
       case 'RECEIVING':
-        this.statusText.textContent = 'Receiving optical fountain packets...';
+        this.statusText.textContent = appI18n.t('rxStatusReceiving', { ms: '0.0' });
         break;
       case 'COMPLETED_VERIFIED':
         this.statusText.textContent = appI18n.t('rxStatusComplete');
@@ -316,7 +312,7 @@ export class ReceiverController {
       const pref = this.backendSelect.value as DecoderPreference;
       this.scanner.retryWorkerInit(pref);
       if (this.cameraState.status === 'idle' && !this.reconstructed) {
-        this.setStatus(IDLE_STATUS_TEXT, 'polite', 'rx-status');
+        this.setStatus(appI18n.t('rxStatusWaiting'), 'polite', 'rx-status');
       }
     } catch (err) {
       this.reportEngineError('WebAssembly engine unavailable', err);
@@ -342,14 +338,14 @@ export class ReceiverController {
         this.btnStartCam.disabled = false;
         swapVisibleButtonFocus(this.btnStopCam, this.btnStartCam);
         this.btnTorch.disabled = true;
-        this.btnTorch.textContent = 'TORCH';
+        this.btnTorch.textContent = appI18n.t('rxBtnTorch');
         this.btnTorch.title = 'Start the camera to use the torch';
         syncToggleButton(this.btnTorch, false, 'active-toggle');
         this.cameraSelect.disabled = false;
         this.scanline.classList.remove('active');
         this.statScanFps.textContent = '0 FPS';
         if (!this.reconstructed) {
-          this.setStatus(IDLE_STATUS_TEXT, 'polite', 'rx-status');
+          this.setStatus(appI18n.t('rxStatusWaiting'), 'polite', 'rx-status');
         }
         break;
       }
@@ -367,7 +363,7 @@ export class ReceiverController {
         }
         this.btnStartCam.disabled = true;
         this.btnTorch.disabled = true;
-        this.btnTorch.textContent = 'TORCH';
+        this.btnTorch.textContent = appI18n.t('rxBtnTorch');
         this.btnTorch.title = 'Waiting for camera';
         syncToggleButton(this.btnTorch, false, 'active-toggle');
         this.cameraSelect.disabled = true;
@@ -376,7 +372,7 @@ export class ReceiverController {
           this.statScanFps.textContent = '0 FPS';
         }
         this.setStatus(
-          state.switchingFromActive ? SWITCHING_STATUS_TEXT : REQUESTING_STATUS_TEXT,
+          state.switchingFromActive ? SWITCHING_STATUS_TEXT : appI18n.t('rxStatusRequestingCam'),
           'polite',
           'rx-status',
         );
@@ -390,7 +386,9 @@ export class ReceiverController {
 
         if (state.torchSupported) {
           this.btnTorch.disabled = false;
-          this.btnTorch.textContent = state.torchOn ? 'TORCH: ON' : 'TORCH';
+          this.btnTorch.textContent = state.torchOn
+            ? appI18n.t('rxBtnTorchOn')
+            : appI18n.t('rxBtnTorch');
           this.btnTorch.title = state.torchOn ? 'Turn off camera torch' : 'Turn on camera torch';
           syncToggleButton(this.btnTorch, state.torchOn, 'active-toggle');
         } else {
@@ -400,7 +398,7 @@ export class ReceiverController {
           syncToggleButton(this.btnTorch, false, 'active-toggle');
         }
 
-        this.setStatus(state.notice ?? ACTIVE_STATUS_TEXT, 'polite', 'rx-status');
+        this.setStatus(state.notice ?? appI18n.t('rxStatusScanning'), 'polite', 'rx-status');
         break;
       }
       case 'error': {
@@ -539,6 +537,9 @@ export class ReceiverController {
   }
 
   private refreshLocalizedDynamicText(): void {
+    if (this.lastBackend) {
+      this.updateBackendBadge(this.lastBackend);
+    }
     if (this.lastBatchStats) {
       const { total, decoded, failed } = this.lastBatchStats;
       if (decoded === 0) {
@@ -555,6 +556,8 @@ export class ReceiverController {
       this.setStatus(appI18n.t('rxStatusComplete'), 'polite', 'rx-status');
       if (this.reconstructed && this.extractedEntries.length > 0) {
         this.renderExtractedZipIfApplicable(this.reconstructed);
+      } else if (this.decodedText === null) {
+        this.btnDownloadLabel.textContent = appI18n.t('rxBtnDownload');
       }
     } else if (this.rxState === 'STANDBY' && !this.lastBatchStats) {
       this.setStatus(appI18n.t('rxStatusWaiting'), 'polite', 'rx-status');
@@ -594,7 +597,7 @@ export class ReceiverController {
       });
       this.transitionState(
         this.rxState === 'RECEIVING' ? 'RECEIVING' : 'SCANNING',
-        ACTIVE_STATUS_TEXT,
+        appI18n.t('rxStatusScanning'),
       );
 
       await this.populateCameras(meta.deviceId);
@@ -687,12 +690,13 @@ export class ReceiverController {
     }
   }
 
-  private updateBackendBadge(backend: ActiveDecoderBackend, nativeSupported?: boolean): void {
-    const suffix =
-      nativeSupported === false && backend === 'Rust/WASM (rqrr)' ? ' (Fallback)' : '';
-    this.backendBadge.textContent = `${backend}${suffix}`;
-    this.backendBadge.dataset.backend =
-      backend === 'BarcodeDetector' ? 'native' : 'wasm';
+  private updateBackendBadge(backend: ActiveDecoderBackend): void {
+    this.lastBackend = backend;
+    const isNative = backend === 'BarcodeDetector';
+    this.backendBadge.textContent = isNative
+      ? appI18n.t('rxEngineNative')
+      : appI18n.t('rxEngineOffline');
+    this.backendBadge.dataset.backend = isNative ? 'native' : 'wasm';
   }
 
   private setSnapshotFeedback(message: string, variant: 'warning' | 'success' | null): void {
@@ -774,10 +778,6 @@ export class ReceiverController {
     }
   }
 
-  /**
-   * Decodes a canvas element via the Receiver's dedicated Web Worker and feeds it
-   * into the RaptorQ WASM receiver. Useful for loopback self-tests and verification.
-   */
   async decodeAndIngestCanvas(canvas: HTMLCanvasElement): Promise<IngestStatus | null> {
     try {
       await this.initWasmReceiver();
@@ -793,7 +793,7 @@ export class ReceiverController {
 
   async ingestQrText(
     text: string,
-    backend: ActiveDecoderBackend,
+    _backend: ActiveDecoderBackend,
     durationMs = 0,
   ): Promise<IngestStatus | null> {
     if (!text.startsWith('AG1:')) return null;
@@ -829,14 +829,13 @@ export class ReceiverController {
       if (status.complete && !this.reconstructed) {
         this.finalizeReconstruction();
       } else if (status.accepted) {
-        const kind = status.isRepair ? 'repair' : 'source';
         this.statusText.classList.remove('warn');
         this.transitionState(
           'RECEIVING',
-          `Receiving ${kind} packets via ${backend} (${durationMs.toFixed(1)} ms)...`,
+          appI18n.t('rxStatusReceiving', { ms: durationMs.toFixed(1) }),
         );
         announcePolite(
-          `Receiving optical stream: ${pct}% complete, ${status.uniquePackets} of ${status.estimatedTotal} packets.`,
+          `Receiving transfer: ${pct}% complete, ${status.uniquePackets} of ${status.estimatedTotal} parts.`,
           'rx-progress',
           { throttleMs: 2000 },
         );
@@ -945,7 +944,9 @@ export class ReceiverController {
       this.applyCompletionResult(file);
     } catch (err) {
       this.playErrorTone();
-      const msg = `Reconstruction failed: ${err instanceof Error ? err.message : String(err)}`;
+      const msg = appI18n.t('rxStatusFailed', {
+        error: err instanceof Error ? err.message : String(err),
+      });
       console.error('[RX]', msg);
       this.transitionState('ERROR', msg);
     }
@@ -1152,7 +1153,7 @@ export class ReceiverController {
     this.btnCopyText.style.display = 'none';
     this.btnCopyLabel.textContent = 'COPY TEXT';
     this.btnDownload.className = 'btn-primary btn-success completion-btn';
-    this.btnDownloadLabel.textContent = appI18n.t('rxDownloadBtn');
+    this.btnDownloadLabel.textContent = appI18n.t('rxBtnDownload');
   }
 
   private async copyDecodedText(): Promise<void> {

@@ -118,6 +118,7 @@ class AirgapUtilities {
   static async createZipBundle(files) {
     // files: Array of { name: string, blob: Blob } or File
     const fileEntries = [];
+    const encoder = new TextEncoder();
     const usedNames = new Set();
     let offset = 0;
 
@@ -126,7 +127,7 @@ class AirgapUtilities {
       const arrayBuf = await blob.arrayBuffer();
       const uint8 = new Uint8Array(arrayBuf);
       const uniqueName = AirgapUtilities._deduplicateFileName(f.name, usedNames);
-      const nameBytes = new TextEncoder().encode(uniqueName);
+      const nameBytes = encoder.encode(uniqueName);
       
       // Calculate CRC-32
       const crc = AirgapUtilities._crc32(uint8);
@@ -217,15 +218,29 @@ class AirgapUtilities {
     return new Blob(zipParts, { type: 'application/zip' });
   }
 
-  static _crc32(uint8Array) {
-    let crc = ~0;
-    for (let i = 0; i < uint8Array.length; i++) {
-      crc ^= uint8Array[i];
-      for (let j = 0; j < 8; j++) {
-        crc = (crc >>> 1) ^ (0xEDB88320 & -(crc & 1));
-      }
+  static _getCrc32Table() {
+    if (AirgapUtilities._crc32Table) {
+      return AirgapUtilities._crc32Table;
     }
-    return (crc ^ ~0) >>> 0;
+    const table = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let j = 0; j < 8; j++) {
+        c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      }
+      table[i] = c >>> 0;
+    }
+    AirgapUtilities._crc32Table = table;
+    return table;
+  }
+
+  static _crc32(uint8Array) {
+    const table = AirgapUtilities._getCrc32Table();
+    let crc = 0xFFFFFFFF;
+    for (let i = 0; i < uint8Array.length; i++) {
+      crc = (crc >>> 8) ^ table[(crc ^ uint8Array[i]) & 0xFF];
+    }
+    return (crc ^ 0xFFFFFFFF) >>> 0;
   }
 
   /**
