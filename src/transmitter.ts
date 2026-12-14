@@ -28,7 +28,7 @@ import type {
   TxMetadata,
 } from './types.ts';
 import { WakeLockManager } from './wake-lock.ts';
-import { createZipBundle } from './zip.ts';
+import { prepareTransmitterPayload, type ZipEntrySummary } from './zip-bundle.ts';
 
 export const SOFT_LIMIT_BYTES = 512 * 1024; // 512 KB
 export const HARD_LIMIT_BYTES = 10 * 1024 * 1024; // 10 MB
@@ -121,6 +121,9 @@ export interface TransmitterControllerOptions {
 export class TransmitterController {
   private fileInput: HTMLInputElement;
   private dropzone: HTMLElement;
+  private bundleNotice: HTMLElement | null;
+  private bundleTitle: HTMLElement | null;
+  private bundleFileList: HTMLElement | null;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private standardQrStage: HTMLElement | null;
@@ -252,6 +255,9 @@ export class TransmitterController {
   constructor(options?: TransmitterControllerOptions) {
     this.fileInput = document.getElementById('txFileInput') as HTMLInputElement;
     this.dropzone = document.getElementById('txDropzone') as HTMLElement;
+    this.bundleNotice = document.getElementById('txBundleNotice');
+    this.bundleTitle = document.getElementById('txBundleTitle');
+    this.bundleFileList = document.getElementById('txBundleFileList');
     this.canvas = document.getElementById('txQrCanvas') as HTMLCanvasElement;
     this.standardQrStage = document.getElementById('txStandardQrStage');
     const ctx = this.canvas.getContext('2d');
@@ -449,6 +455,7 @@ export class TransmitterController {
       const text = e.clipboardData?.getData('text/plain');
       if (text && text.length > 0) {
         this.selectedFiles = [];
+        this.hideBundleNotice();
         const bytes = new TextEncoder().encode(text);
         this.hideRecoveryBanner();
         this.loadBytes(bytes, 'clipboard.txt', 'text/plain').catch((err) => {
@@ -839,6 +846,39 @@ export class TransmitterController {
     await this.readAndDispatchFiles(files);
   }
 
+  private renderBundleNotice(archiveName: string, files: ZipEntrySummary[]): void {
+    if (!this.bundleNotice || !this.bundleTitle || !this.bundleFileList) return;
+    this.bundleTitle.textContent = `Bundled ${files.length} files into ${archiveName}`;
+    this.bundleFileList.textContent = '';
+
+    files.forEach((entry, index) => {
+      if (index > 0) {
+        const sep = document.createElement('span');
+        sep.className = 'bundle-notice-sep';
+        sep.textContent = '·';
+        sep.setAttribute('aria-hidden', 'true');
+        this.bundleFileList!.appendChild(sep);
+      }
+      const item = document.createElement('span');
+      item.textContent = `${entry.name} (${formatBytes(entry.size)})`;
+      this.bundleFileList!.appendChild(item);
+    });
+
+    this.bundleNotice.classList.add('visible');
+  }
+
+  private hideBundleNotice(): void {
+    if (this.bundleNotice) {
+      this.bundleNotice.classList.remove('visible');
+    }
+    if (this.bundleTitle) {
+      this.bundleTitle.textContent = '';
+    }
+    if (this.bundleFileList) {
+      this.bundleFileList.textContent = '';
+    }
+  }
+
   private removeSelectedFileAt(index: number): void {
     const remaining = this.selectedFiles.filter((_, idx) => idx !== index);
     if (remaining.length === 0) {
@@ -1071,6 +1111,7 @@ export class TransmitterController {
     this.selectedFiles = [...files];
 
     if (files.length === 1) {
+      this.hideBundleNotice();
       const file = files[0];
       this.beginEncodingUi(
         file.name,
@@ -1110,23 +1151,37 @@ export class TransmitterController {
       false,
     );
 
-    let zipBytes: Uint8Array;
-    try {
-      zipBytes = await createZipBundle(files);
-    } catch (err) {
-      if (readGen !== this.generation) return;
-      this.handleEncoderFailure(
-        `Unable to bundle files: ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return;
+    const entries: Array<{ name: string; bytes: Uint8Array; mime: string; modifiedAt: Date }> = [];
+    for (const file of files) {
+      try {
+        const buffer = await file.arrayBuffer();
+        if (readGen !== this.generation) return;
+        entries.push({
+          name: file.name || 'file',
+          bytes: new Uint8Array(buffer),
+          mime: file.type || 'application/octet-stream',
+          modifiedAt: file.lastModified ? new Date(file.lastModified) : new Date(),
+        });
+      } catch (err) {
+        if (readGen !== this.generation) return;
+        this.hideBundleNotice();
+        this.handleEncoderFailure(
+          `Unable to read "${file.name || 'dropped item'}" — folders cannot be bundled directly: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return;
+      }
     }
 
     if (readGen !== this.generation) return;
 
+    const payload = prepareTransmitterPayload(entries);
+    if (!payload) return;
+
+    this.renderBundleNotice(bundleName, payload.bundledFiles);
     this.currentFile = {
-      bytes: zipBytes,
+      bytes: payload.bytes,
       name: bundleName,
-      mime: 'application/zip',
+      mime: payload.mime,
     };
     await this.initializeEncoder(false);
   }
@@ -1378,6 +1433,7 @@ export class TransmitterController {
     this.pendingInput = null;
     this.lastCanvasPhase = null;
     this.fileInput.value = '';
+    this.hideBundleNotice();
     if (this.fileListContainer) {
       this.fileListContainer.textContent = '';
     }
