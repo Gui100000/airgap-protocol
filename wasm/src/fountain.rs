@@ -262,10 +262,6 @@ impl FountainReceiver {
         self.reconstructed.take()
     }
 
-    pub fn reconstructed_ref(&self) -> Option<&[u8]> {
-        self.reconstructed.as_deref()
-    }
-
     fn build_status(
         &self,
         accepted: bool,
